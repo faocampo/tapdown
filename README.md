@@ -1,24 +1,65 @@
 # Curve
 
-A lightweight clone of one of the most popular project management tools. Built with a modern, AI-friendly tech stack to ensure quick iteration, real-time collaboration, and a smooth developer experience.
+Curve is an internal product-delivery workspace for Web, Backend, Android, iOS, Data Engineering, and AI Engineering teams. It connects initiatives, projects, issues, team workflows, delivery signals, and contextual collaboration in one desktop-first application.
 
-## 🚀 Tech Stack
+## Included product surface
 
-*   **Framework:** [Next.js (App Router)](https://nextjs.org/)
-*   **Styling & UI:** [Tailwind CSS](https://tailwindcss.com/) + [shadcn/ui](https://ui.shadcn.com/)
-*   **Database & Auth:** [Supabase](https://supabase.com/)
-*   **ORM:** [Prisma](https://www.prisma.io/) (or Drizzle)
-*   **Deployment:** [Vercel](https://vercel.com/)
+- Personal work and workspace dashboards with throughput, priorities, blockers, overdue work, and project health.
+- Issue list and board views, team grouping, instant filtering, keyboard creation (`c`), workspace search (`/`), issue detail, comments, GitLab activity, and workflow updates.
+- Initiative directory and quarter roadmap with project lanes, progress, owners, dates, and health.
+- Workspace settings for members, teams, workflows, labels, integrations, ClickUp import, API/MCP, and AI configuration.
+- Strict domain rules for workflow transitions, progress calculation, hierarchy cycles, authorization boundaries, issue-key extraction, and import identity.
+- Prisma tenant model, Supabase RLS/search foundations, versioned REST conventions, OpenAPI 3.1 contract, signed GitLab/Slack webhook adapters, idempotent worker boundary, and EKS deployment manifests.
 
-## 🛠️ Getting Started
+The complete implementation contract lives in [docs/README.md](docs/README.md).
 
-### Prerequisites
+## Stack
 
-Make sure you have [Node.js](https://nodejs.org/) installed. You will also need a [Supabase](https://supabase.com/) account to set up your PostgreSQL database and authentication.
+- Next.js App Router, React, strict TypeScript
+- Tailwind CSS and shadcn/ui-compatible local primitives
+- Supabase Auth, Postgres, Storage, Realtime, and RLS
+- Prisma ORM and checked-in SQL migrations
+- REST `/api/v1`, remote MCP boundary, asynchronous workers
+- Containerized web and worker services on AWS EKS
 
-### Installation
+## Run locally
 
-1. **Clone the repository:**
-   ```bash
-   git clone [https://github.com/faocampo/tapdown.git](https://github.com/faocampo/tapdown.git)
-   cd tapdown
+Requirements: Node.js 22+ and npm.
+
+```bash
+npm install
+cp .env.example .env.local
+npm run prisma:generate
+npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000). The product shell runs with representative seeded data. Configure Supabase and server-only values from `.env.example` to enable production persistence and identity.
+
+## Validate
+
+```bash
+npm run typecheck
+npm run lint
+npm test
+npm run build
+```
+
+Database schema validation additionally requires a syntactically valid PostgreSQL `DATABASE_URL`:
+
+```bash
+DATABASE_URL=postgresql://curve:curve@localhost:5432/curve npm run prisma:validate
+```
+
+## Architecture
+
+Routes compose the application in `src/app`. Domain modules own rules, schemas, and service boundaries under `src/modules`. Prisma and Supabase migrations define persistence and tenant isolation. Webhooks acknowledge quickly after signature validation; workers own slow, retryable processing. Every production query and mutation is scoped to an authenticated workspace membership.
+
+See [environment and operations](docs/ENVIRONMENT.md) for secret ownership, rollout, and rollback.
+
+## Security baseline
+
+Curve validates inputs at browser/API/MCP/webhook boundaries, preserves stable error codes and request IDs, uses server-only privileged credentials, verifies integration signatures before parsing or persistence, and records privileged changes through immutable activity/audit paths. RLS is a second tenant boundary alongside application-service authorization.
+
+## License
+
+See [LICENSE](LICENSE).

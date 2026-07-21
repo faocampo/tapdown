@@ -1,0 +1,71 @@
+openapi: 3.1.0
+info:
+  title: Curve API
+  version: 1.0.0
+  description: Workspace-scoped API for Curve product delivery work.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+paths:
+  /issues:
+    get:
+      operationId: listIssues
+      parameters:
+        - { name: "page[size]", in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+        - { name: q, in: query, schema: { type: string } }
+      responses:
+        "200": { description: A permitted page of issues }
+    post:
+      operationId: createIssue
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/IssueCreate" }
+      responses:
+        "201": { description: Issue created }
+        "422": { $ref: "#/components/responses/Error" }
+  /issues/{id}/transition:
+    post:
+      operationId: transitionIssue
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Issue transitioned }
+        "409": { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    IssueCreate:
+      type: object
+      required: [workspaceId, teamId, title]
+      properties:
+        workspaceId: { type: string, format: uuid }
+        teamId: { type: string, format: uuid }
+        projectId: { type: string, format: uuid }
+        title: { type: string, minLength: 1, maxLength: 240 }
+        description: { type: string }
+        priority: { enum: [urgent, high, medium, low, none] }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            requestId: { type: string }
+            details: {}
+  responses:
+    Error:
+      description: Stable Curve API error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

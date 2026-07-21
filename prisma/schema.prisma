@@ -1,0 +1,398 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum WorkspaceRole {
+  admin
+  manager
+  member
+}
+
+enum MembershipStatus {
+  invited
+  active
+  suspended
+}
+
+enum StateCategory {
+  backlog
+  unstarted
+  started
+  completed
+  cancelled
+}
+
+enum Priority {
+  urgent
+  high
+  medium
+  low
+  none
+}
+
+enum ProgressMode {
+  manual
+  automatic
+}
+
+enum JobStatus {
+  pending
+  processing
+  completed
+  failed
+  dead_letter
+}
+
+model User {
+  id          String   @id @db.Uuid
+  email       String   @unique
+  displayName String   @map("display_name")
+  avatarUrl   String?  @map("avatar_url")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  memberships Membership[]
+  teamMemberships TeamMembership[]
+  createdIssues Issue[] @relation("IssueCreator")
+  assignedIssues IssueAssignee[]
+  comments Comment[]
+
+  @@map("users")
+}
+
+model Workspace {
+  id          String   @id @default(uuid()) @db.Uuid
+  slug        String   @unique
+  name        String
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  memberships Membership[]
+  teams       Team[]
+  workflows   Workflow[]
+  initiatives Initiative[]
+  projects    Project[]
+  issues      Issue[]
+  labels      Label[]
+  activities  Activity[]
+  integrations Integration[]
+  savedViews  SavedView[]
+
+  @@map("workspaces")
+}
+
+model Membership {
+  workspaceId String           @map("workspace_id") @db.Uuid
+  userId      String           @map("user_id") @db.Uuid
+  role        WorkspaceRole    @default(member)
+  status      MembershipStatus @default(invited)
+  createdAt   DateTime         @default(now()) @map("created_at")
+  workspace   Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([workspaceId, userId])
+  @@index([userId, status])
+  @@map("memberships")
+}
+
+model Team {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  workflowId  String?  @map("workflow_id") @db.Uuid
+  key         String
+  name        String
+  color       String
+  isArchived  Boolean  @default(false) @map("is_archived")
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workflow    Workflow? @relation(fields: [workflowId], references: [id])
+  memberships TeamMembership[]
+  projects    Project[]
+  issues      Issue[]
+
+  @@unique([workspaceId, key])
+  @@index([workspaceId, isArchived])
+  @@map("teams")
+}
+
+model TeamMembership {
+  teamId String        @map("team_id") @db.Uuid
+  userId String        @map("user_id") @db.Uuid
+  role   WorkspaceRole @default(member)
+  team   Team          @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user   User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([teamId, userId])
+  @@map("team_memberships")
+}
+
+model Workflow {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  name        String
+  description String?
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  teams       Team[]
+  projects    Project[]
+  states      WorkflowState[]
+
+  @@unique([workspaceId, name])
+  @@map("workflows")
+}
+
+model WorkflowState {
+  id          String        @id @default(uuid()) @db.Uuid
+  workflowId  String        @map("workflow_id") @db.Uuid
+  name        String
+  position    Int
+  category    StateCategory
+  color       String
+  workflow    Workflow      @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  fromTransitions WorkflowTransition[] @relation("FromState")
+  toTransitions   WorkflowTransition[] @relation("ToState")
+  issues      Issue[]
+
+  @@unique([workflowId, name])
+  @@unique([workflowId, position])
+  @@map("workflow_states")
+}
+
+model WorkflowTransition {
+  workflowId String @map("workflow_id") @db.Uuid
+  fromStateId String @map("from_state_id") @db.Uuid
+  toStateId   String @map("to_state_id") @db.Uuid
+  fromState   WorkflowState @relation("FromState", fields: [fromStateId], references: [id], onDelete: Cascade)
+  toState     WorkflowState @relation("ToState", fields: [toStateId], references: [id], onDelete: Cascade)
+
+  @@id([workflowId, fromStateId, toStateId])
+  @@map("workflow_transitions")
+}
+
+model Initiative {
+  id          String       @id @default(uuid()) @db.Uuid
+  workspaceId String       @map("workspace_id") @db.Uuid
+  name        String
+  description Json?
+  state       String
+  startDate   DateTime?    @map("start_date") @db.Date
+  targetDate  DateTime?    @map("target_date") @db.Date
+  progressMode ProgressMode @default(automatic) @map("progress_mode")
+  manualProgress Int?      @map("manual_progress")
+  computedProgress Int     @default(0) @map("computed_progress")
+  version     Int          @default(1)
+  archivedAt  DateTime?    @map("archived_at")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  projects    Project[]
+
+  @@index([workspaceId, state, targetDate])
+  @@map("initiatives")
+}
+
+model Project {
+  id          String       @id @default(uuid()) @db.Uuid
+  workspaceId String       @map("workspace_id") @db.Uuid
+  teamId      String       @map("team_id") @db.Uuid
+  initiativeId String?     @map("initiative_id") @db.Uuid
+  workflowId  String       @map("workflow_id") @db.Uuid
+  name        String
+  description Json?
+  state       String
+  health      String
+  startDate   DateTime?    @map("start_date") @db.Date
+  targetDate  DateTime?    @map("target_date") @db.Date
+  progressMode ProgressMode @default(automatic) @map("progress_mode")
+  manualProgress Int?      @map("manual_progress")
+  computedProgress Int     @default(0) @map("computed_progress")
+  version     Int          @default(1)
+  archivedAt  DateTime?    @map("archived_at")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  team        Team         @relation(fields: [teamId], references: [id])
+  initiative  Initiative?  @relation(fields: [initiativeId], references: [id])
+  workflow    Workflow     @relation(fields: [workflowId], references: [id])
+  issues      Issue[]
+
+  @@index([workspaceId, state, targetDate])
+  @@index([teamId, state])
+  @@map("projects")
+}
+
+model Issue {
+  id          String    @id @default(uuid()) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  teamId      String    @map("team_id") @db.Uuid
+  projectId   String?   @map("project_id") @db.Uuid
+  parentId    String?   @map("parent_id") @db.Uuid
+  stateId     String    @map("state_id") @db.Uuid
+  creatorId   String    @map("creator_id") @db.Uuid
+  number      Int
+  identifier  String
+  title       String
+  description Json?
+  searchText  String    @default("") @map("search_text")
+  priority    Priority  @default(none)
+  estimate    Int?
+  dueDate     DateTime? @map("due_date") @db.Date
+  version     Int       @default(1)
+  archivedAt  DateTime? @map("archived_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  team        Team      @relation(fields: [teamId], references: [id])
+  project     Project?  @relation(fields: [projectId], references: [id])
+  parent      Issue?    @relation("IssueChildren", fields: [parentId], references: [id])
+  children    Issue[]   @relation("IssueChildren")
+  state       WorkflowState @relation(fields: [stateId], references: [id])
+  creator     User      @relation("IssueCreator", fields: [creatorId], references: [id])
+  assignees   IssueAssignee[]
+  labels      IssueLabel[]
+  comments    Comment[]
+  activities  Activity[]
+  links       ExternalLink[]
+
+  @@unique([workspaceId, identifier])
+  @@unique([teamId, number])
+  @@index([workspaceId, stateId])
+  @@index([teamId, stateId, updatedAt(sort: Desc)])
+  @@index([projectId, stateId])
+  @@index([workspaceId, dueDate])
+  @@map("issues")
+}
+
+model IssueAssignee {
+  issueId String @map("issue_id") @db.Uuid
+  userId  String @map("user_id") @db.Uuid
+  issue   Issue  @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  user    User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@id([issueId, userId])
+  @@index([userId, issueId])
+  @@map("issue_assignees")
+}
+
+model Label {
+  id          String @id @default(uuid()) @db.Uuid
+  workspaceId String @map("workspace_id") @db.Uuid
+  name        String
+  normalizedName String @map("normalized_name")
+  color       String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  issues      IssueLabel[]
+  @@unique([workspaceId, normalizedName])
+  @@map("labels")
+}
+
+model IssueLabel {
+  issueId String @map("issue_id") @db.Uuid
+  labelId String @map("label_id") @db.Uuid
+  issue Issue @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  label Label @relation(fields: [labelId], references: [id], onDelete: Cascade)
+  @@id([issueId, labelId])
+  @@map("issue_labels")
+}
+
+model Comment {
+  id          String @id @default(uuid()) @db.Uuid
+  workspaceId String @map("workspace_id") @db.Uuid
+  issueId     String @map("issue_id") @db.Uuid
+  authorId    String @map("author_id") @db.Uuid
+  body        Json
+  plaintext   String
+  mentions    Json @default("[]")
+  editedAt    DateTime? @map("edited_at")
+  deletedAt   DateTime? @map("deleted_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+  issue Issue @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  author User @relation(fields: [authorId], references: [id])
+  @@index([workspaceId, issueId, createdAt(sort: Desc)])
+  @@map("comments")
+}
+
+model Activity {
+  id          String @id @default(uuid()) @db.Uuid
+  workspaceId String @map("workspace_id") @db.Uuid
+  issueId     String? @map("issue_id") @db.Uuid
+  actorId     String @map("actor_id") @db.Uuid
+  eventType   String @map("event_type")
+  oldValue    Json? @map("old_value")
+  newValue    Json? @map("new_value")
+  requestId   String @map("request_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  issue       Issue? @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  @@index([workspaceId, createdAt(sort: Desc)])
+  @@index([issueId, createdAt(sort: Desc)])
+  @@map("activities")
+}
+
+model ExternalLink {
+  id          String @id @default(uuid()) @db.Uuid
+  workspaceId String @map("workspace_id") @db.Uuid
+  issueId     String @map("issue_id") @db.Uuid
+  type        String
+  title       String
+  url         String
+  provider    String?
+  externalId  String? @map("external_id")
+  metadata    Json @default("{}")
+  issue       Issue @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  @@unique([workspaceId, provider, externalId])
+  @@map("external_links")
+}
+
+model SavedView {
+  id          String @id @default(uuid()) @db.Uuid
+  workspaceId String @map("workspace_id") @db.Uuid
+  ownerId     String @map("owner_id") @db.Uuid
+  teamId      String? @map("team_id") @db.Uuid
+  name        String
+  entityType  String @map("entity_type")
+  definition  Json
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@index([workspaceId, ownerId])
+  @@map("saved_views")
+}
+
+model Integration {
+  id          String @id @default(uuid()) @db.Uuid
+  workspaceId String @map("workspace_id") @db.Uuid
+  provider    String
+  status      String
+  encryptedCredentialRef String @map("encrypted_credential_ref")
+  config      Json @default("{}")
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  webhookEvents WebhookEvent[]
+  @@unique([workspaceId, provider])
+  @@map("integrations")
+}
+
+model WebhookEvent {
+  id            String @id @default(uuid()) @db.Uuid
+  integrationId String @map("integration_id") @db.Uuid
+  providerEventId String @map("provider_event_id")
+  payloadHash   String @map("payload_hash")
+  status        JobStatus @default(pending)
+  attempts      Int @default(0)
+  receivedAt    DateTime @default(now()) @map("received_at")
+  processedAt   DateTime? @map("processed_at")
+  integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  @@unique([integrationId, providerEventId])
+  @@index([status, receivedAt])
+  @@map("webhook_events")
+}
+
+model IdempotencyKey {
+  id          String @id @default(uuid()) @db.Uuid
+  workspaceId String @map("workspace_id") @db.Uuid
+  actorId     String @map("actor_id") @db.Uuid
+  keyHash     String @map("key_hash")
+  payloadHash String @map("payload_hash")
+  response    Json
+  expiresAt   DateTime @map("expires_at")
+  @@unique([workspaceId, actorId, keyHash])
+  @@map("idempotency_keys")
+}

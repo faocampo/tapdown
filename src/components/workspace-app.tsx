@@ -1,0 +1,226 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity, Bell, Blocks, Bot, CalendarDays, Check, ChevronDown, ChevronRight, CircleDot,
+  Command, Filter, GitBranch, Inbox, LayoutDashboard, LayoutGrid, List, MessageSquare,
+  MoreHorizontal, Plus, Road, Search, Settings, SlidersHorizontal, Sparkles, Target, Users, X,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { AvatarStack, HealthBadge, PriorityIcon, ProgressBar, WorkflowStateBadge } from "@/components/domain";
+import { formatDate } from "@/lib/utils";
+import type { Issue, Priority } from "@/modules/work/domain/types";
+import { developmentWorkflow, initiatives, people, projects, seedIssues, teams } from "@/modules/work/infrastructure/seed";
+
+const navItems = [
+  { key: "my-work", label: "My work", icon: Inbox },
+  { key: "issues", label: "Issues", icon: CircleDot },
+  { key: "initiatives", label: "Initiatives", icon: Target },
+  { key: "roadmap", label: "Roadmap", icon: Road },
+  { key: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+];
+
+const stateById = new Map(developmentWorkflow.states.map((state) => [state.id, state]));
+const visibleBoardStates = developmentWorkflow.states.filter((state) => ["dev-backlog", "dev-ready", "dev-scoping", "dev-design", "dev-development", "dev-staging", "dev-blocked", "dev-done"].includes(state.id));
+
+export function WorkspaceApp() {
+  const pathname = usePathname();
+  const router = useRouter();
+  const section = pathname.split("/")[3] || "my-work";
+  const [issues, setIssues] = useState(seedIssues);
+  const [selectedIssue, setSelectedIssue] = useState<Issue | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement;
+      const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable;
+      if (!typing && event.key.toLowerCase() === "c") { event.preventDefault(); setCreateOpen(true); }
+      if (!typing && event.key === "/") { event.preventDefault(); setSearchOpen(true); }
+      if (event.key === "Escape") { setCreateOpen(false); setSearchOpen(false); setSelectedIssue(null); }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const announce = (message: string) => {
+    setToast(message);
+    window.setTimeout(() => setToast(null), 2400);
+  };
+
+  const addIssue = (draft: { title: string; teamId: string; priority: Priority; description: string }) => {
+    const team = teams.find((candidate) => candidate.id === draft.teamId) ?? teams[0];
+    const nextNumber = Math.max(...issues.filter((issue) => issue.teamId === team.id).map((issue) => Number(issue.identifier.split("-")[1]) || 0), 0) + 1;
+    const issue: Issue = {
+      id: crypto.randomUUID(), identifier: `${team.key}-${nextNumber}`, title: draft.title, description: draft.description,
+      teamId: team.id, stateId: "dev-backlog", priority: draft.priority, assignees: [people[0]], labels: [],
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), comments: [], activities: [],
+    };
+    setIssues((current) => [issue, ...current]);
+    setCreateOpen(false);
+    setSelectedIssue(issue);
+    announce(`${issue.identifier} created`);
+  };
+
+  const updateIssueState = (issueId: string, stateId: string) => {
+    setIssues((current) => current.map((issue) => issue.id === issueId ? { ...issue, stateId, updatedAt: new Date().toISOString() } : issue));
+    setSelectedIssue((current) => current?.id === issueId ? { ...current, stateId, updatedAt: new Date().toISOString() } : current);
+    announce(`Issue moved to ${stateById.get(stateId)?.name}`);
+  };
+
+  const title = section === "my-work" ? "My work" : section[0].toUpperCase() + section.slice(1);
+
+  return (
+    <div className="app-shell">
+      <Sidebar section={section} />
+      <div className="main-shell">
+        <header className="topbar">
+          <div className="breadcrumbs"><span>Curve</span><ChevronRight size={12} /><strong>{title}</strong></div>
+          <div className="topbar-spacer" />
+          <button className="search-trigger" onClick={() => setSearchOpen(true)} aria-label="Search workspace"><Search size={14} /><span>Search workspace…</span><kbd>/</kbd></button>
+          <Button variant="ghost" size="icon" aria-label="Notifications"><Bell size={16} /></Button>
+          <Button size="sm" onClick={() => setCreateOpen(true)}><Plus size={14} /> New issue <kbd style={{ background: "transparent", borderColor: "rgba(255,255,255,.3)", color: "white", boxShadow: "none" }}>C</kbd></Button>
+        </header>
+        <main className="content">
+          {section === "issues" && <IssuesView issues={issues} onSelect={setSelectedIssue} />}
+          {section === "roadmap" && <RoadmapView />}
+          {section === "initiatives" && <InitiativesView />}
+          {section === "settings" && <SettingsView announce={announce} />}
+          {(section === "dashboard" || section === "my-work") && <DashboardView issues={issues} personal={section === "my-work"} onSelect={setSelectedIssue} router={router} />}
+          {!navItems.some((item) => item.key === section) && section !== "settings" && <DashboardView issues={issues} personal onSelect={setSelectedIssue} router={router} />}
+        </main>
+      </div>
+      {createOpen && <CreateIssueDialog onClose={() => setCreateOpen(false)} onCreate={addIssue} />}
+      {searchOpen && <SearchDialog issues={issues} onClose={() => setSearchOpen(false)} onSelect={(issue) => { setSearchOpen(false); setSelectedIssue(issue); }} />}
+      {selectedIssue && <IssueDrawer issue={selectedIssue} onClose={() => setSelectedIssue(null)} onStateChange={updateIssueState} announce={announce} />}
+      {toast && <div className="toast" role="status"><Check size={13} style={{ display: "inline", marginRight: 7 }} />{toast}</div>}
+    </div>
+  );
+}
+
+function Sidebar({ section }: { section: string }) {
+  return (
+    <aside className="sidebar" aria-label="Workspace navigation">
+      <div className="workspace-switcher"><div className="brand-mark">C</div><div className="workspace-name"><strong>Curve</strong><span>Product & Engineering</span></div><ChevronDown size={14} color="#777780" /></div>
+      <nav className="sidebar-nav">
+        {navItems.map(({ key, label, icon: Icon }) => <Link key={key} href={`/w/curve/${key}`} className={`nav-item ${section === key ? "active" : ""}`}><Icon size={15} /><span>{label}</span>{key === "my-work" && <span className="badge-count">8</span>}</Link>)}
+      </nav>
+      <div className="sidebar-label">Teams</div>
+      <nav className="sidebar-nav">
+        {teams.map((team) => <Link href={`/w/curve/issues?team=${team.key}`} className="nav-item" key={team.id}><span className="team-dot" style={{ background: team.color }} /><span>{team.name}</span></Link>)}
+      </nav>
+      <div className="sidebar-bottom">
+        <Link href="/w/curve/settings" className={`nav-item ${section === "settings" ? "active" : ""}`}><Settings size={15} /><span>Settings</span></Link>
+        <button className="nav-item" style={{ border: 0, width: "100%", background: "transparent" }}><Command size={15} /><span>Keyboard shortcuts</span><kbd>?</kbd></button>
+        <div className="sidebar-profile"><span className="avatar" style={{ margin: 0, background: people[0].color }}>{people[0].initials}</span><div className="profile-text"><strong>{people[0].name}</strong><span>Workspace admin</span></div><MoreHorizontal size={14} color="#777780" /></div>
+      </div>
+    </aside>
+  );
+}
+
+function PageHeader({ eyebrow, title, description, children }: { eyebrow?: string; title: string; description: string; children?: React.ReactNode }) {
+  return <div className="page-header"><div className="page-heading">{eyebrow && <div className="eyebrow">{eyebrow}</div>}<h1>{title}</h1><p>{description}</p></div>{children && <div className="header-actions">{children}</div>}</div>;
+}
+
+function DashboardView({ issues, personal, onSelect, router }: { issues: Issue[]; personal: boolean; onSelect: (issue: Issue) => void; router: ReturnType<typeof useRouter> }) {
+  const mine = issues.filter((issue) => issue.assignees.some((person) => person.id === people[0].id));
+  const open = issues.filter((issue) => stateById.get(issue.stateId)?.category !== "completed");
+  const blocked = issues.filter((issue) => issue.stateId === "dev-blocked");
+  const overdue = issues.filter((issue) => issue.dueDate && new Date(issue.dueDate) < new Date() && stateById.get(issue.stateId)?.category !== "completed");
+  return (
+    <div className="page">
+      <PageHeader eyebrow={personal ? "Tuesday, July 21" : "Delivery overview"} title={personal ? `Good morning, ${people[0].name.split(" ")[0]}` : "Workspace dashboard"} description={personal ? "Here’s the work that needs your attention today." : "Live delivery health across six product and engineering teams."}>
+        <Button variant="secondary" size="sm"><CalendarDays size={14} /> Last 30 days</Button>
+      </PageHeader>
+      <div className="metric-grid">
+        <Metric icon={CircleDot} label={personal ? "Assigned to me" : "Open work"} value={personal ? mine.length : open.length} foot="3 updated today" onClick={() => router.push("/w/curve/issues")} />
+        <Metric icon={Activity} label="Completed this week" value="18" foot="↑ 12% from last week" positive />
+        <Metric icon={CircleDot} label="Blocked" value={blocked.length} foot={blocked.length ? "Needs attention" : "No blockers"} onClick={() => router.push("/w/curve/issues?state=blocked")} />
+        <Metric icon={CalendarDays} label="Overdue" value={overdue.length} foot="Across 3 teams" onClick={() => router.push("/w/curve/issues?due=overdue")} />
+      </div>
+      <div className="dashboard-grid">
+        <section className="panel"><div className="panel-header"><h2>Issue throughput</h2><span>Completed · last 30 days</span></div><div className="chart-area" aria-label="30-day throughput bar chart">{[28,39,32,48,44,60,52,70,63,82,74,88,68,94,81,100,76,84].map((height, index) => <span className="chart-bar" style={{ height: `${height}%` }} key={index} />)}</div><div className="chart-labels"><span>Jun 22</span><span>Jul 1</span><span>Jul 10</span><span>Today</span></div></section>
+        <section className="panel"><div className="panel-header"><h2>Open work by priority</h2><span>{open.length} issues</span></div><div className="priority-list">{(["urgent", "high", "medium", "low", "none"] as Priority[]).map((priority, index) => { const count = open.filter((issue) => issue.priority === priority).length; const colors = ["#ef4444", "#f59e0b", "#6366f1", "#60a5fa", "#b6b7bf"]; return <div className="priority-row" key={priority}><PriorityIcon priority={priority} withLabel /><div className="priority-track"><span style={{ width: `${Math.max(8, count / Math.max(open.length, 1) * 100)}%`, background: colors[index] }} /></div><strong>{count}</strong></div>; })}</div></section>
+        <section className="panel project-list"><div className="panel-header"><h2>Project health</h2><span>5 active projects</span></div>{projects.slice(0, 5).map((project) => <div className="project-row" key={project.id}><div className="project-name"><strong>{project.name}</strong><span>{teams.find((team) => team.id === project.teamId)?.name}</span></div><HealthBadge health={project.health} /><div className="progress-cell"><ProgressBar value={project.progress} /><span>{project.progress}%</span></div><AvatarStack people={[project.owner]} /><span className="date-cell">{formatDate(project.targetDate)}</span></div>)}</section>
+      </div>
+      {personal && <section className="panel" style={{ marginTop: 16 }}><div className="panel-header"><h2>My active issues</h2><span>{mine.length} assigned</span></div>{mine.slice(0, 5).map((issue) => <IssueListRow issue={issue} onSelect={onSelect} key={issue.id} />)}</section>}
+    </div>
+  );
+}
+
+function Metric({ icon: Icon, label, value, foot, positive, onClick }: { icon: typeof Activity; label: string; value: string | number; foot: string; positive?: boolean; onClick?: () => void }) {
+  return <button className="metric-card" style={{ textAlign: "left" }} onClick={onClick}><div className="metric-label"><Icon size={14} />{label}</div><div className="metric-value">{value}</div><div className={`metric-foot ${positive ? "positive" : ""}`}>{foot}</div></button>;
+}
+
+function IssuesView({ issues, onSelect }: { issues: Issue[]; onSelect: (issue: Issue) => void }) {
+  const [view, setView] = useState<"list" | "board">("list");
+  const [query, setQuery] = useState("");
+  const filtered = issues.filter((issue) => `${issue.identifier} ${issue.title}`.toLowerCase().includes(query.toLowerCase()));
+  return (
+    <div className="page page-wide">
+      <PageHeader title="Issues" description="Plan, track, and move work forward across every team.">
+        <div className="segmented"><button className={view === "list" ? "active" : ""} onClick={() => setView("list")}><List size={13} style={{ display: "inline", marginRight: 5 }} />List</button><button className={view === "board" ? "active" : ""} onClick={() => setView("board")}><LayoutGrid size={13} style={{ display: "inline", marginRight: 5 }} />Board</button></div>
+      </PageHeader>
+      <div className="toolbar"><Button variant="ghost" size="sm"><Filter size={13} /> Filter</Button><Button variant="ghost" size="sm"><SlidersHorizontal size={13} /> Display</Button><span className="toolbar-divider" /><div style={{ position: "relative" }}><Search size={13} style={{ position: "absolute", left: 9, top: 8, color: "var(--faint)" }} /><input aria-label="Filter issues" value={query} onChange={(event) => setQuery(event.target.value)} className="field" placeholder="Filter issues…" style={{ height: 30, width: 190, padding: "0 8px 0 28px", fontSize: 11 }} /></div><span className="toolbar-count">{filtered.length} issues</span></div>
+      {view === "list" ? <IssueList issues={filtered} onSelect={onSelect} /> : <IssueBoard issues={filtered} onSelect={onSelect} />}
+    </div>
+  );
+}
+
+function IssueList({ issues, onSelect }: { issues: Issue[]; onSelect: (issue: Issue) => void }) {
+  const groups = teams.map((team) => ({ team, issues: issues.filter((issue) => issue.teamId === team.id) })).filter((group) => group.issues.length);
+  return <div className="issue-table">{groups.map(({ team, issues: teamIssues }) => <div key={team.id}><div className="issue-group-header"><ChevronDown size={13} /><span className="team-dot" style={{ background: team.color }} />{team.name}<span>{teamIssues.length}</span></div>{teamIssues.map((issue) => <IssueListRow issue={issue} onSelect={onSelect} key={issue.id} />)}</div>)}</div>;
+}
+
+function IssueListRow({ issue, onSelect }: { issue: Issue; onSelect: (issue: Issue) => void }) {
+  const state = stateById.get(issue.stateId) ?? developmentWorkflow.states[0];
+  const overdue = issue.dueDate && new Date(issue.dueDate) < new Date() && state.category !== "completed";
+  return <div className="issue-row" role="button" tabIndex={0} onClick={() => onSelect(issue)} onKeyDown={(event) => event.key === "Enter" && onSelect(issue)}><WorkflowStateBadge state={state} compact /><span className="issue-id">{issue.identifier}</span><span className="issue-title">{issue.title}</span><WorkflowStateBadge state={state} />{issue.labels[0] ? <span className="label"><span className="label-dot" style={{ background: issue.labels[0].color }} />{issue.labels[0].name}</span> : <span /> }<PriorityIcon priority={issue.priority} /><AvatarStack people={issue.assignees} /><span className={`date-cell ${overdue ? "date-overdue" : ""}`}>{issue.dueDate ? formatDate(issue.dueDate) : "—"}</span></div>;
+}
+
+function IssueBoard({ issues, onSelect }: { issues: Issue[]; onSelect: (issue: Issue) => void }) {
+  return <div className="issue-table" style={{ padding: 13, borderRadius: "0 0 10px 10px", background: "#f4f4f7" }}><div className="board-scroll"><div className="board">{visibleBoardStates.map((state) => { const columnIssues = issues.filter((issue) => issue.stateId === state.id); return <div className="board-column" key={state.id}><div className="board-column-header"><WorkflowStateBadge state={state} compact />{state.name}<span className="count">{columnIssues.length}</span><MoreHorizontal size={14} style={{ marginLeft: "auto", color: "var(--faint)" }} /></div><div className="board-cards">{columnIssues.map((issue) => <button className="issue-card" style={{ textAlign: "left" }} onClick={() => onSelect(issue)} key={issue.id}><div className="issue-card-top"><span>{issue.identifier}</span><PriorityIcon priority={issue.priority} /></div><h3>{issue.title}</h3><div className="issue-card-bottom">{issue.labels[0] && <span className="label"><span className="label-dot" style={{ background: issue.labels[0].color }} />{issue.labels[0].name}</span>}<AvatarStack people={issue.assignees} /></div></button>)}</div></div>; })}</div></div></div>;
+}
+
+function RoadmapView() {
+  const palette = ["#5c5ce2", "#1586c7", "#a855f7"];
+  return <div className="page page-wide"><PageHeader eyebrow="Q3 · 2026" title="Roadmap" description="See how initiatives and projects connect across the quarter."><Button variant="secondary" size="sm"><Filter size={13} /> Active initiatives</Button><div className="segmented"><button>Month</button><button className="active">Quarter</button><button>Year</button></div></PageHeader><div className="roadmap"><div className="roadmap-head"><div>Initiative / project</div>{["Jul 6", "Jul 20", "Aug 3", "Aug 17", "Aug 31", "Sep 14"].map((date) => <div key={date}>{date}</div>)}</div>{initiatives.map((initiative, index) => <div key={initiative.id}><div className="roadmap-row"><div className="roadmap-name"><AvatarStack people={[initiative.owner]} /><div><strong>{initiative.name}</strong><span>{initiative.progress}% complete · {initiative.projectIds.length} projects</span></div></div><div className="roadmap-timeline"><div className="roadmap-bar" style={{ left: `${4 + index * 7}%`, width: `${49 + index * 6}%`, background: palette[index] }}><strong>{initiative.name}</strong><span>{formatDate(initiative.startDate)} – {formatDate(initiative.targetDate)}</span></div></div></div>{projects.filter((project) => project.initiativeId === initiative.id).map((project, projectIndex) => <div className="roadmap-row" style={{ minHeight: 55 }} key={project.id}><div className="roadmap-name" style={{ paddingLeft: 48 }}><div><strong>{project.name}</strong><span>{teams.find((team) => team.id === project.teamId)?.name} · {project.progress}%</span></div></div><div className="roadmap-timeline"><div className="roadmap-bar" style={{ top: 11, height: 32, left: `${10 + index * 7 + projectIndex * 6}%`, width: `${25 + project.progress / 5}%`, background: `${palette[index]}cc` }}><strong>{project.name}</strong></div></div></div>)}</div>)}</div></div>;
+}
+
+function InitiativesView() {
+  return <div className="page"><PageHeader title="Initiatives" description="Connect projects to the strategic outcomes your teams are driving."><Button size="sm"><Plus size={14} /> New initiative</Button></PageHeader><div className="initiative-grid">{initiatives.map((initiative, index) => <article className="initiative-card" key={initiative.id}><div style={{ display: "flex", alignItems: "center" }}><span className="label" style={{ color: "#16845b", background: "#edfbf5", borderColor: "#d6f3e6" }}><span className="label-dot" style={{ background: "#22b573" }} />Active</span><MoreHorizontal size={14} style={{ marginLeft: "auto", color: "var(--faint)" }} /></div><h2>{initiative.name}</h2><p>{initiative.summary}</p><div className="initiative-meta"><AvatarStack people={[initiative.owner]} /><div className="progress-cell"><ProgressBar value={initiative.progress} color={["#5c5ce2", "#8b5cf6", "#ec4899"][index]} /><span>{initiative.progress}%</span></div><span className="date-cell">{formatDate(initiative.targetDate)}</span></div></article>)}</div></div>;
+}
+
+function SettingsView({ announce }: { announce: (message: string) => void }) {
+  const [tab, setTab] = useState("Integrations");
+  return <div className="page"><PageHeader title="Workspace settings" description="Manage your members, workflows, integrations, and data boundaries."/><div className="settings-layout"><nav className="settings-nav">{["General", "Members", "Teams", "Workflows", "Labels", "Integrations", "Import center", "API & MCP", "AI assistant"].map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item}</button>)}</nav><section className="settings-section"><div className="settings-section-head"><h2>{tab}</h2><p>{tab === "Integrations" ? "Connect delivery signals and collaboration tools to Curve." : `Configure ${tab.toLowerCase()} for the Curve workspace.`}</p></div>{tab === "Integrations" ? <div>{[["GL", "GitLab", "Repositories, merge requests, commits, and pipeline events", "Connected"], ["S", "Slack", "Notifications and issue actions in #product-delivery", "Connected"], ["G", "Google Workspace", "Identity and document links", "Google sign-in"], ["F", "Figma", "Design and prototype links", "Configure"]].map(([icon, name, description, status]) => <div className="integration-row" key={name}><div className="integration-icon">{icon}</div><div className="integration-copy"><strong>{name}</strong><span>{description}</span></div>{status === "Connected" && <span className="health health-on_track"><span />Connected</span>}<Button variant="secondary" size="sm" onClick={() => announce(`${name} settings opened`)}>{status}</Button></div>)}</div> : <EmptySettings tab={tab} announce={announce} />}</section></div></div>;
+}
+
+function EmptySettings({ tab, announce }: { tab: string; announce: (message: string) => void }) {
+  const icons: Record<string, typeof Users> = { Members: Users, Teams: Blocks, Workflows: GitBranch, "Import center": Inbox, "API & MCP": Command, "AI assistant": Bot };
+  const Icon = icons[tab] ?? Settings;
+  return <div style={{ padding: "58px 30px", textAlign: "center" }}><div className="integration-icon" style={{ margin: "0 auto 13px", width: 42, height: 42 }}><Icon size={18} /></div><strong style={{ display: "block", marginBottom: 6 }}>{tab} are ready to configure</strong><p style={{ color: "var(--muted)", fontSize: 11, margin: "0 auto 16px", maxWidth: 360 }}>Workspace authorization and audit rules apply to every change in this area.</p><Button size="sm" onClick={() => announce(`${tab} configuration started`)}><Plus size={13} /> Configure {tab.toLowerCase()}</Button></div>;
+}
+
+function CreateIssueDialog({ onClose, onCreate }: { onClose: () => void; onCreate: (draft: { title: string; teamId: string; priority: Priority; description: string }) => void }) {
+  const [title, setTitle] = useState(""); const [description, setDescription] = useState(""); const [teamId, setTeamId] = useState(teams[0].id); const [priority, setPriority] = useState<Priority>("medium");
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => input.current?.focus(), []);
+  return <div className="overlay" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><form className="modal" role="dialog" aria-modal="true" aria-labelledby="create-title" onSubmit={(event) => { event.preventDefault(); if (title.trim()) onCreate({ title: title.trim(), description: description.trim(), teamId, priority }); }}><div className="modal-header"><div className="brand-mark" style={{ width: 26, height: 26, fontSize: 11 }}>C</div><h2 id="create-title">Create a new issue</h2><button type="button" className="icon-button" onClick={onClose} aria-label="Close"><X size={16} /></button></div><div className="modal-body"><input ref={input} className="field title-field" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Issue title" aria-label="Issue title" required /><textarea className="field description-field" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Add context, requirements, or acceptance criteria…" aria-label="Description"/><div className="form-row"><div><label htmlFor="team">Team</label><select id="team" className="field" value={teamId} onChange={(event) => setTeamId(event.target.value)}>{teams.map((team) => <option value={team.id} key={team.id}>{team.key} · {team.name}</option>)}</select></div><div><label htmlFor="priority">Priority</label><select id="priority" className="field" value={priority} onChange={(event) => setPriority(event.target.value as Priority)}>{["urgent", "high", "medium", "low", "none"].map((item) => <option value={item} key={item}>{item[0].toUpperCase() + item.slice(1)}</option>)}</select></div></div></div><div className="modal-footer"><Button type="button" variant="secondary" onClick={onClose}>Cancel</Button><Button type="submit" disabled={!title.trim()}><Plus size={14} /> Create issue</Button></div></form></div>;
+}
+
+function SearchDialog({ issues, onClose, onSelect }: { issues: Issue[]; onClose: () => void; onSelect: (issue: Issue) => void }) {
+  const [query, setQuery] = useState(""); const input = useRef<HTMLInputElement>(null); useEffect(() => input.current?.focus(), []);
+  const results = useMemo(() => { const value = query.trim().toLowerCase(); if (!value) return issues.slice(0, 7); return issues.filter((issue) => `${issue.identifier} ${issue.title} ${issue.description}`.toLowerCase().includes(value)).slice(0, 10); }, [issues, query]);
+  return <div className="overlay" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><div className="modal search-modal" role="dialog" aria-modal="true" aria-label="Search workspace"><div className="search-box"><Search size={18} color="var(--faint)"/><input ref={input} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search issues, projects, initiatives, and comments…" aria-label="Search"/><kbd>esc</kbd></div><div className="search-results">{!query && <div className="eyebrow" style={{ padding: "7px 9px 3px", color: "var(--faint)" }}>Recently updated</div>}{results.map((issue) => { const state = stateById.get(issue.stateId) ?? developmentWorkflow.states[0]; return <button className="search-result" style={{ width: "100%", border: 0, background: "transparent", textAlign: "left" }} onClick={() => onSelect(issue)} key={issue.id}><span className="search-result-icon"><CircleDot size={14} /></span><span><strong>{issue.title}</strong><span>{issue.identifier} · {teams.find((team) => team.id === issue.teamId)?.name}</span></span><WorkflowStateBadge state={state} /></button>; })}{!results.length && <div className="search-empty"><Search size={24} style={{ margin: "0 auto 9px", opacity: .4 }} /><strong>No results for “{query}”</strong><p>Try an issue identifier, title, or team name.</p></div>}</div></div></div>;
+}
+
+function IssueDrawer({ issue, onClose, onStateChange, announce }: { issue: Issue; onClose: () => void; onStateChange: (issueId: string, stateId: string) => void; announce: (message: string) => void }) {
+  const [comment, setComment] = useState(""); const [comments, setComments] = useState(issue.comments); const state = stateById.get(issue.stateId) ?? developmentWorkflow.states[0];
+  const submitComment = () => { if (!comment.trim()) return; setComments((current) => [...current, { id: crypto.randomUUID(), author: people[0], body: comment.trim(), createdAt: new Date().toISOString() }]); setComment(""); announce("Comment added"); };
+  return <><button className="drawer-backdrop" onClick={onClose} aria-label="Close issue detail" /><aside className="detail-drawer" aria-label={`${issue.identifier} details`}><div className="drawer-head"><WorkflowStateBadge state={state} compact /><span className="issue-id">{issue.identifier}</span><div className="drawer-head-spacer"/><Button variant="ghost" size="sm" onClick={() => announce("AI summary generated")}><Sparkles size={13} /> Summarize</Button><button className="icon-button" aria-label="More actions"><MoreHorizontal size={16} /></button><button className="icon-button" onClick={onClose} aria-label="Close"><X size={16} /></button></div><div className="drawer-content"><h1 className="drawer-title">{issue.title}</h1><p className="drawer-description">{issue.description || "Add a description to give the team more context."}</p><div className="properties"><div className="property"><span className="property-label">Status</span><select value={issue.stateId} onChange={(event) => onStateChange(issue.id, event.target.value)} className="field" style={{ padding: "5px 7px", fontSize: 11 }}>{developmentWorkflow.states.map((candidate) => <option value={candidate.id} key={candidate.id}>{candidate.name}</option>)}</select></div><div className="property"><span className="property-label">Priority</span><PriorityIcon priority={issue.priority} withLabel /></div><div className="property"><span className="property-label">Assignees</span><AvatarStack people={issue.assignees} /></div><div className="property"><span className="property-label">Team</span><span>{teams.find((team) => team.id === issue.teamId)?.name}</span></div><div className="property"><span className="property-label">Project</span><span>{projects.find((project) => project.id === issue.projectId)?.name ?? "No project"}</span></div><div className="property"><span className="property-label">Due date</span><span>{issue.dueDate ? formatDate(issue.dueDate) : "No due date"}</span></div></div>{issue.blockedReason && <div style={{ marginTop: 16, padding: 11, borderRadius: 8, background: "#fff1f1", color: "#b91c1c", fontSize: 11 }}><strong>Blocked:</strong> {issue.blockedReason}</div>}{issue.gitlabLinks?.map((link) => <section className="detail-section" key={link.title}><h3>GitLab activity</h3><a className="gitlab-card" href={link.url} target="_blank" rel="noreferrer"><span className="gitlab-icon">GL</span><span className="gitlab-card-copy"><strong>{link.title}</strong><span>{link.status}</span></span><ChevronRight size={14} color="var(--faint)" /></a></section>)}<section className="detail-section"><h3>Discussion · {comments.length}</h3>{comments.map((item) => <div className="comment" key={item.id}><AvatarStack people={[item.author]} /><div className="comment-body"><strong>{item.author.name}<time>{formatDate(item.createdAt)}</time></strong>{item.body}</div></div>)}<div className="comment-compose"><input className="field" placeholder="Leave a comment…" value={comment} onChange={(event) => setComment(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") submitComment(); }} aria-label="Comment"/><Button size="icon" onClick={submitComment} disabled={!comment.trim()} aria-label="Send comment"><MessageSquare size={14} /></Button></div></section><section className="detail-section"><h3>Activity</h3>{issue.activities.length ? issue.activities.map((activity) => <div className="activity-row" key={activity.id}><span className="activity-dot"/><span><strong>{activity.actor.name}</strong> {activity.action} · {activity.detail}</span></div>) : <div className="activity-row"><span className="activity-dot"/><span>{people[0].name} created this issue</span></div>}</section></div></aside></>;
+}

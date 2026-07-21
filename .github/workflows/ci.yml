@@ -1,0 +1,23 @@
+name: Curve CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run prisma:generate
+        env: { DATABASE_URL: "postgresql://curve:curve@localhost:5432/curve" }
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - name: Scan committed content for common secret formats
+        run: git grep -nE '(BEGIN (RSA|OPENSSH|EC) PRIVATE KEY|sk-[A-Za-z0-9]{20,}|xox[baprs]-)' -- ':!package-lock.json' && exit 1 || exit 0

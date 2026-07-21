@@ -1,0 +1,42 @@
+# Curve environment and operations
+
+Curve promotes the same immutable container from staging to production. Each environment has separate AWS, Supabase, Google OAuth, GitLab, and Slack credentials.
+
+## Configuration ownership
+
+| Variable | Visibility | Owner | Rotation |
+| --- | --- | --- | --- |
+| `NEXT_PUBLIC_SUPABASE_URL` | Browser-safe | Platform | When the Supabase project changes |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Browser-safe, RLS-protected | Platform | Supabase key rotation |
+| `DATABASE_URL`, `DIRECT_URL` | Server only | Database | Quarterly and after exposure |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server only | Platform security | Quarterly and after exposure |
+| `APP_ENCRYPTION_KEY` | Server only, KMS managed | Security | Annual cryptographic rotation |
+| `GITLAB_WEBHOOK_SECRET` | Server only | Integrations | Quarterly and after exposure |
+| `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` | Server only | Integrations | Quarterly and after exposure |
+| `OPENAI_API_KEY` | Worker only | AI platform | Quarterly and after exposure |
+
+Production secrets are injected from AWS Secrets Manager. They never enter images, browser bundles, source control, logs, or build arguments.
+
+## Release order
+
+1. Back up and rehearse the database migration in staging.
+2. Apply Prisma migrations followed by checked-in Supabase SQL migrations.
+3. Deploy workers, then the web service with rolling updates and zero unavailable replicas.
+4. Verify health, authentication, authorization denials, create/update flow, queue lag, and integration signatures.
+5. Enable GitLab, Slack, and AI feature flags after core work management is healthy.
+
+## Rollback
+
+Deploy the previous immutable image. Prefer forward-fix migrations; for a destructive or incompatible migration, restore from the rehearsed point-in-time recovery plan. Integration and AI features can be disabled independently while core issue management remains available.
+
+## Local development
+
+Copy `.env.example` to `.env.local`, create a development Supabase project, configure the Google OAuth callback, and set `DATABASE_URL`. Then run:
+
+```bash
+npm install
+npm run prisma:generate
+npm run dev
+```
+
+The interface includes a realistic seeded workspace so product review can begin before external credentials are configured. API writes and production persistence require the database environment.
