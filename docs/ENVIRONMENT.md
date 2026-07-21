@@ -14,6 +14,8 @@ Curve promotes the same immutable container from staging to production. Each env
 | `GITLAB_WEBHOOK_SECRET` | Server only | Integrations | Quarterly and after exposure |
 | `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` | Server only | Integrations | Quarterly and after exposure |
 | `OPENAI_API_KEY` | Worker only | AI platform | Quarterly and after exposure |
+| `KANBAN_PERSISTENCE_MODE` | Server only | Platform | Deployment configuration |
+| `KANBAN_FLOW_ENABLED`, `KANBAN_WIP_ENFORCEMENT_ENABLED` | Server only | Product operations | Controlled rollout |
 
 Production secrets are injected from AWS Secrets Manager. They never enter images, browser bundles, source control, logs, or build arguments.
 
@@ -23,7 +25,8 @@ Production secrets are injected from AWS Secrets Manager. They never enter image
 2. Apply Prisma migrations followed by checked-in Supabase SQL migrations.
 3. Deploy workers, then the web service with rolling updates and zero unavailable replicas.
 4. Verify health, authentication, authorization denials, create/update flow, queue lag, and integration signatures.
-5. Enable GitLab, Slack, and AI feature flags after core work management is healthy.
+5. Enable `KANBAN_FLOW_ENABLED` in observation mode, validate team policies and data quality, then let each manager activate enforcement.
+6. Enable GitLab, Slack, and AI feature flags after core work management is healthy.
 
 ## Rollback
 
@@ -39,4 +42,4 @@ npm run prisma:generate
 npm run dev
 ```
 
-The interface includes a realistic seeded workspace so product review can begin before external credentials are configured. API writes and production persistence require the database environment.
+Set `KANBAN_PERSISTENCE_MODE=demo` for isolated interface review. Use `KANBAN_PERSISTENCE_MODE=postgres` for application-service writes, immutable transition history, metrics, reviews, notifications, and forecasts.

@@ -1,0 +1,300 @@
+import { getPrisma } from "@/lib/db";
+import { Prisma } from "@/generated/prisma/client";
+import { calculateFlowMetrics } from "../domain/metrics";
+import { capacitySnapshot, evaluateSle, evaluateTransition, KanbanError, recommendWipLimit, validatePolicy } from "../domain/policy";
+import type { ClassOfService, FlowIssue, KanbanPolicy, TransitionActor, TransitionCommand } from "../domain/types";
+import type { KanbanPolicyInput } from "../application/schemas";
+import { rankReplenishment } from "../domain/replenishment";
+import { deterministicForecast } from "../domain/forecast";
+import { createHash } from "node:crypto";
+
+type DbClient = ReturnType<typeof getPrisma> | Prisma.TransactionClient;
+
+function toIso(value: Date | null | undefined) { return value?.toISOString(); }
+
+const policyInclude = {
+  workflow: { include: { states: { orderBy: { position: "asc" as const } } } }, statePolicies: true,
+  limits: { include: { states: true } }, sles: true, classPolicies: true,
+} satisfies Prisma.KanbanPolicyInclude;
+
+type PolicyRow = Prisma.KanbanPolicyGetPayload<{ include: typeof policyInclude }>;
+
+function mapPolicy(row: PolicyRow | null): KanbanPolicy | null {
+  if (!row?.commitmentStateId || !row.deliveryStateId) return null;
+  const mapped = {
+    id: row.id, workspaceId: row.workspaceId, workflowId: row.workflowId, version: row.version, status: row.status,
+    unitOfValueName: row.unitOfValueName, unitOfValueDescription: row.unitOfValueDescription ?? "", workingAgreement: row.workingAgreement,
+    commitmentStateId: row.commitmentStateId, deliveryStateId: row.deliveryStateId,
+    states: row.workflow.states.map((state) => ({ ...state, category: state.category })),
+    statePolicies: row.statePolicies.map((state) => ({ stateId: state.stateId, flowKind: state.flowKind, entryPolicy: state.entryPolicy, exitPolicy: state.exitPolicy, pullPolicy: state.pullPolicy, blockingPolicy: state.blockingPolicy, completionPolicy: state.completionPolicy })),
+    limits: row.limits.map((limit) => ({ id: limit.id, name: limit.name, scope: limit.scope, stateIds: limit.states.map((state) => state.stateId), maxItems: limit.maxItems, classOfService: limit.classOfService ?? undefined, allowOverride: limit.allowOverride })),
+    serviceLevels: row.sles.map((sle) => ({ id: sle.id, probability: sle.targetProbability, targetSeconds: sle.targetSeconds, classOfService: sle.classOfService ?? undefined })),
+    classPolicies: row.classPolicies.map((policy) => ({ key: policy.key, name: policy.name, color: policy.color, description: policy.description, enabled: policy.isEnabled, managerOnly: policy.managerOnly })),
+    createdAt: row.createdAt.toISOString(), effectiveAt: toIso(row.effectiveAt),
+  } satisfies KanbanPolicy;
+  if (mapped.status === "enforced" && process.env.KANBAN_WIP_ENFORCEMENT_ENABLED === "false") mapped.status = "observing";
+  return mapped;
+}
+
+async function loadPolicy(client: DbClient, workflowId: string) {
+  const row = await client.kanbanPolicy.findFirst({
+    where: { workflowId, status: { in: ["observing", "enforced"] } }, orderBy: { version: "desc" },
+    include: policyInclude,
+  });
+  return mapPolicy(row);
+}
+
+function mapIssue(row: {
+  id: string; workspaceId: string; teamId: string; stateId: string; identifier: string; title: string; classOfService: string; dueDate: Date | null;
+  version: number; archivedAt: Date | null; currentStateEnteredAt: Date | null; committedAt: Date | null; deliveredAt: Date | null; activeFlowRunId: string | null; blockedFromStateId: string | null;
+} & { team?: { workflowId: string | null } }): FlowIssue {
+  return {
+    id: row.id, workspaceId: row.workspaceId, teamId: row.teamId, workflowId: row.team?.workflowId ?? "", identifier: row.identifier, title: row.title,
+    stateId: row.stateId, blockedFromStateId: row.blockedFromStateId ?? undefined, classOfService: row.classOfService as ClassOfService,
+    dueDate: row.dueDate?.toISOString().slice(0, 10), version: row.version, archivedAt: toIso(row.archivedAt),
+    currentStateEnteredAt: (row.currentStateEnteredAt ?? new Date()).toISOString(), committedAt: toIso(row.committedAt), deliveredAt: toIso(row.deliveredAt), activeFlowRunId: row.activeFlowRunId ?? undefined, dataQuality: row.committedAt ? "exact" : "unavailable",
+  };
+}
+
+export class PostgresKanbanRepository {
+  async findIssueByIdentifier(identifier: string, actor: TransitionActor) {
+    const row = await getPrisma().issue.findFirst({ where: { identifier, workspaceId: actor.workspaceId }, include: { team: { select: { workflowId: true } } } });
+    return row ? mapIssue(row) : null;
+  }
+  async getPolicy(workflowId: string, actor: TransitionActor) { const policy = await loadPolicy(getPrisma(), workflowId); return policy?.workspaceId === actor.workspaceId ? policy : null; }
+
+  async createPolicy(workflowId: string, input: KanbanPolicyInput, actor: TransitionActor) {
+    if (actor.role === "member") throw new KanbanError("FORBIDDEN", "A manager or administrator is required.");
+    const prisma = getPrisma();
+    const workflow = await prisma.workflow.findFirst({ where: { id: workflowId, workspaceId: actor.workspaceId }, include: { states: { orderBy: { position: "asc" } } } });
+    if (!workflow) throw new KanbanError("KANBAN_POLICY_INVALID", "Workflow was not found.");
+    const aggregate = await prisma.kanbanPolicy.aggregate({ where: { workflowId }, _max: { version: true } });
+    const policy = validatePolicy({ ...input, id: crypto.randomUUID(), workspaceId: actor.workspaceId, workflowId, version: (aggregate._max.version ?? 0) + 1, status: "draft", states: workflow.states, createdAt: new Date().toISOString() });
+    const row = await prisma.kanbanPolicy.create({
+      data: {
+        id: policy.id, workspaceId: policy.workspaceId, workflowId, version: policy.version, status: "draft", unitOfValueName: policy.unitOfValueName,
+        unitOfValueDescription: policy.unitOfValueDescription, commitmentStateId: policy.commitmentStateId, deliveryStateId: policy.deliveryStateId,
+        workingAgreement: policy.workingAgreement, createdBy: actor.userId,
+        statePolicies: { create: policy.statePolicies.map((state) => ({ workspaceId: actor.workspaceId, stateId: state.stateId, flowKind: state.flowKind, entryPolicy: state.entryPolicy, exitPolicy: state.exitPolicy, pullPolicy: state.pullPolicy, blockingPolicy: state.blockingPolicy, completionPolicy: state.completionPolicy })) },
+        limits: { create: policy.limits.map((limit) => ({ id: limit.id, workspaceId: actor.workspaceId, name: limit.name, maxItems: limit.maxItems, scope: limit.scope, classOfService: limit.classOfService, allowOverride: limit.allowOverride, states: { create: limit.stateIds.map((stateId) => ({ workspaceId: actor.workspaceId, stateId })) } })) },
+        sles: { create: policy.serviceLevels.map((sle) => ({ id: sle.id, workspaceId: actor.workspaceId, classOfService: sle.classOfService, targetProbability: sle.probability, targetSeconds: sle.targetSeconds })) },
+        classPolicies: { create: policy.classPolicies.map((classPolicy) => ({ workspaceId: actor.workspaceId, key: classPolicy.key, name: classPolicy.name, color: classPolicy.color, description: classPolicy.description, isEnabled: classPolicy.enabled, managerOnly: classPolicy.managerOnly, requiresDueDate: classPolicy.key === "fixed_date" })) },
+      }, include: policyInclude,
+    });
+    await prisma.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "kanban.policy.created", newValue: { policyId: row.id, version: row.version }, requestId: crypto.randomUUID() } });
+    return mapPolicy(row)!;
+  }
+
+  async updatePolicy(policyId: string, input: Partial<KanbanPolicyInput>, actor: TransitionActor) {
+    if (actor.role === "member") throw new KanbanError("FORBIDDEN", "A manager or administrator is required.");
+    return getPrisma().$transaction(async (tx) => {
+      const row = await tx.kanbanPolicy.findFirst({ where: { id: policyId, workspaceId: actor.workspaceId }, include: policyInclude });
+      const current = mapPolicy(row);
+      if (!row || !current || row.status !== "draft") throw new KanbanError("KANBAN_POLICY_INVALID", "Only a draft policy can be edited.");
+      const policy = validatePolicy({ ...current, ...input });
+      await tx.kanbanStatePolicy.deleteMany({ where: { policyId } }); await tx.kanbanWipLimit.deleteMany({ where: { policyId } }); await tx.kanbanSle.deleteMany({ where: { policyId } }); await tx.kanbanClassPolicy.deleteMany({ where: { policyId } });
+      const updated = await tx.kanbanPolicy.update({ where: { id: policyId }, data: {
+        unitOfValueName: policy.unitOfValueName, unitOfValueDescription: policy.unitOfValueDescription, commitmentStateId: policy.commitmentStateId, deliveryStateId: policy.deliveryStateId, workingAgreement: policy.workingAgreement,
+        statePolicies: { create: policy.statePolicies.map((state) => ({ workspaceId: actor.workspaceId, stateId: state.stateId, flowKind: state.flowKind, entryPolicy: state.entryPolicy, exitPolicy: state.exitPolicy, pullPolicy: state.pullPolicy, blockingPolicy: state.blockingPolicy, completionPolicy: state.completionPolicy })) },
+        limits: { create: policy.limits.map((limit) => ({ id: limit.id, workspaceId: actor.workspaceId, name: limit.name, maxItems: limit.maxItems, scope: limit.scope, classOfService: limit.classOfService, allowOverride: limit.allowOverride, states: { create: limit.stateIds.map((stateId) => ({ workspaceId: actor.workspaceId, stateId })) } })) },
+        sles: { create: policy.serviceLevels.map((sle) => ({ id: sle.id, workspaceId: actor.workspaceId, classOfService: sle.classOfService, targetProbability: sle.probability, targetSeconds: sle.targetSeconds })) },
+        classPolicies: { create: policy.classPolicies.map((classPolicy) => ({ workspaceId: actor.workspaceId, key: classPolicy.key, name: classPolicy.name, color: classPolicy.color, description: classPolicy.description, isEnabled: classPolicy.enabled, managerOnly: classPolicy.managerOnly, requiresDueDate: classPolicy.key === "fixed_date" })) },
+      }, include: policyInclude });
+      await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "kanban.policy.updated", newValue: { policyId }, requestId: crypto.randomUUID() } });
+      return mapPolicy(updated)!;
+    });
+  }
+
+  async publishPolicy(policyId: string, actor: TransitionActor) {
+    if (actor.role === "member") throw new KanbanError("FORBIDDEN", "A manager or administrator is required.");
+    return getPrisma().$transaction(async (tx) => {
+      const row = await tx.kanbanPolicy.findFirst({ where: { id: policyId, workspaceId: actor.workspaceId }, include: policyInclude }); const policy = mapPolicy(row); if (!row || !policy || row.status !== "draft") throw new KanbanError("KANBAN_POLICY_INVALID", "A valid draft policy is required."); validatePolicy(policy);
+      await tx.kanbanPolicy.updateMany({ where: { workflowId: row.workflowId, status: { in: ["observing", "enforced"] } }, data: { status: "retired" } });
+      const updated = await tx.kanbanPolicy.update({ where: { id: policyId }, data: { status: "observing", publishedBy: actor.userId, publishedAt: new Date(), effectiveAt: new Date() }, include: policyInclude });
+      await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "kanban.policy.published", newValue: { policyId, version: row.version }, requestId: crypto.randomUUID() } }); return mapPolicy(updated)!;
+    });
+  }
+
+  async activateEnforcement(policyId: string, actor: TransitionActor) {
+    if (process.env.KANBAN_WIP_ENFORCEMENT_ENABLED === "false") throw new KanbanError("KANBAN_POLICY_INVALID", "WIP enforcement activation is disabled for this deployment.");
+    if (actor.role === "member") throw new KanbanError("FORBIDDEN", "A manager or administrator is required.");
+    const prisma = getPrisma(); const row = await prisma.kanbanPolicy.findFirst({ where: { id: policyId, workspaceId: actor.workspaceId, status: "observing" }, include: policyInclude }); const policy = mapPolicy(row); if (!row || !policy) throw new KanbanError("KANBAN_POLICY_INVALID", "An observing policy is required."); validatePolicy(policy);
+    const updated = await prisma.kanbanPolicy.update({ where: { id: policyId }, data: { status: "enforced" }, include: policyInclude }); await prisma.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "kanban.policy.enforced", newValue: { policyId, version: row.version }, requestId: crypto.randomUUID() } }); return mapPolicy(updated)!;
+  }
+
+  async getBoard(teamId: string, actor: TransitionActor) {
+    const prisma = getPrisma();
+    const team = await prisma.team.findFirst({ where: { id: teamId, workspaceId: actor.workspaceId } });
+    if (!team?.workflowId) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "The team has no workflow configured.");
+    const policy = await loadPolicy(prisma, team.workflowId);
+    if (!policy) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "The workflow has no active Kanban policy.");
+    const rows = await prisma.issue.findMany({ where: { teamId, archivedAt: null }, include: { team: { select: { workflowId: true } } }, orderBy: [{ state: { position: "asc" } }, { currentStateEnteredAt: "asc" }] });
+    const issues = rows.map(mapIssue);
+    const capacity = capacitySnapshot(policy, issues);
+    const [transitions, dailyWip] = await Promise.all([prisma.workflowTransition.findMany({ where: { workflowId: team.workflowId } }), prisma.kanbanMetricDaily.findMany({ where: { teamId, workflowId: team.workflowId, reportingDate: { gte: new Date(Date.now() - 90 * 86_400_000) } }, select: { endOfDayWip: true } })]);
+    const columns = policy.states.map((state) => ({ state, items: issues.filter((issue) => issue.stateId === state.id).map((issue) => { const sle = evaluateSle(policy, issue); const latestResponsibleStart = issue.classOfService === "fixed_date" && issue.dueDate && sle.targetSeconds ? new Date(new Date(issue.dueDate).getTime() - sle.targetSeconds * 1000).toISOString() : undefined; return { ...issue, allowedStateIds: transitions.filter((transition) => transition.fromStateId === issue.stateId).map((transition) => transition.toStateId), sle, latestResponsibleStart, fixedDateRisk: Boolean(latestResponsibleStart && new Date() >= new Date(latestResponsibleStart)) }; }) }));
+    const defaultSle = policy.serviceLevels.find((sle) => !sle.classOfService)!;
+    return { policy: { id: policy.id, version: policy.version, status: policy.status, commitmentStateId: policy.commitmentStateId, deliveryStateId: policy.deliveryStateId, sle: defaultSle }, limits: capacity.limits.map((limit) => ({ ...limit, recommendedMaxItems: recommendWipLimit(limit.currentItems, dailyWip.map((metric) => metric.endOfDayWip)) })), columns, oldestItemSeconds: Math.max(0, ...columns.flatMap((column) => column.items.map((issue) => issue.sle.ageSeconds ?? 0))), generatedAt: new Date().toISOString() };
+  }
+
+  async getMetrics(teamId: string, actor: TransitionActor, classOfService?: ClassOfService, range?: { from: Date; to: Date }) {
+    const prisma = getPrisma();
+    const team = await prisma.team.findFirst({ where: { id: teamId, workspaceId: actor.workspaceId }, select: { id: true } });
+    if (!team || (actor.role !== "admin" && !actor.teamIds.includes(teamId))) throw new KanbanError("FORBIDDEN", "You do not have access to this team.");
+    const [runs, activeRows] = await Promise.all([
+      prisma.issueFlowRun.findMany({ where: { teamId, classOfService, dataQuality: "exact", deliveredAt: range ? { gte: range.from, lte: range.to } : undefined }, orderBy: { committedAt: "asc" } }),
+      prisma.issue.findMany({ where: { teamId, archivedAt: null, committedAt: { not: null }, deliveredAt: null, classOfService }, include: { team: { select: { workflowId: true } } } }),
+    ]);
+    const [transitions, statePolicies] = await Promise.all([
+      prisma.issueStateTransition.findMany({ where: { flowRunId: { in: runs.map((run) => run.id) } }, orderBy: { occurredAt: "asc" } }),
+      prisma.kanbanStatePolicy.findMany({ where: { policyId: { in: [...new Set(runs.map((run) => run.policyId))] }, flowKind: "active" }, select: { policyId: true, stateId: true } }),
+    ]);
+    const samples = runs.map((run) => {
+      const ledger = transitions.filter((transition) => transition.flowRunId === run.id); const activeStates = new Set(statePolicies.filter((state) => state.policyId === run.policyId).map((state) => state.stateId));
+      let activeSeconds = 0; let enteredAt = run.committedAt; let currentStateId = ledger[0]?.toStateId;
+      for (const transition of ledger.slice(1)) { if (currentStateId && activeStates.has(currentStateId)) activeSeconds += Math.max(0, Math.floor((transition.occurredAt.getTime() - enteredAt.getTime()) / 1000)); enteredAt = transition.occurredAt; currentStateId = transition.toStateId; }
+      const terminal = run.deliveredAt ?? run.cancelledAt; if (terminal && currentStateId && activeStates.has(currentStateId)) activeSeconds += Math.max(0, Math.floor((terminal.getTime() - enteredAt.getTime()) / 1000));
+      if (!ledger.length) activeSeconds = Math.max(0, (run.cycleTimeSeconds ?? 0) - run.blockedTimeSeconds);
+      return { issueId: run.issueId, teamId: run.teamId, workflowId: run.workflowId, classOfService: run.classOfService, committedAt: run.committedAt.toISOString(), deliveredAt: toIso(run.deliveredAt), cancelledAt: toIso(run.cancelledAt), blockedSeconds: run.blockedTimeSeconds, activeSeconds: Math.max(0, activeSeconds - run.blockedTimeSeconds), dataQuality: run.dataQuality };
+    });
+    const metrics = calculateFlowMetrics(samples, activeRows.map(mapIssue));
+    if (range && range.to.getTime() < Date.now() - 60_000) {
+      const snapshot = await prisma.kanbanMetricDaily.findFirst({ where: { teamId, reportingDate: { lte: range.to }, classOfService }, orderBy: { reportingDate: "desc" }, select: { endOfDayWip: true } });
+      if (snapshot) metrics.wip = snapshot.endOfDayWip;
+    }
+    return metrics;
+  }
+
+  async pullNext(teamId: string, actor: TransitionActor) {
+    const prisma = getPrisma(); const team = await prisma.team.findFirst({ where: { id: teamId, workspaceId: actor.workspaceId } });
+    if (!team?.workflowId) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "The team has no active workflow.");
+    const policy = await this.getPolicy(team.workflowId, actor); if (!policy) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "The workflow has no active Kanban policy.");
+    const commitment = policy.states.find((state) => state.id === policy.commitmentStateId)!;
+    const rows = await prisma.issue.findMany({ where: { teamId, archivedAt: null }, include: { team: { select: { workflowId: true } } } });
+    const candidates = rankReplenishment(rows.map(mapIssue).filter((issue) => {
+      const state = policy.states.find((candidate) => candidate.id === issue.stateId);
+      return Boolean(state && state.position < commitment.position && (issue.classOfService !== "fixed_date" || issue.dueDate) && (issue.classOfService !== "expedite" || actor.role !== "member"));
+    }).map((issue, index) => ({ ...issue, replenishmentRank: index + 1, dependencyReady: true })));
+    const candidate = candidates[0]; if (!candidate) return null;
+    const result = await this.transition({ issueId: candidate.id, toStateId: policy.commitmentStateId, expectedVersion: candidate.version, reason: "Pulled from replenishment queue." }, actor, crypto.randomUUID());
+    await prisma.replenishmentDecision.create({ data: { workspaceId: actor.workspaceId, teamId, workflowId: team.workflowId, issueId: candidate.id, decision: "selected", rank: candidate.replenishmentRank, reason: "Selected by governed pull ordering.", actorId: actor.userId } });
+    return result;
+  }
+
+  async listCadences(actor: TransitionActor) { return getPrisma().kanbanCadenceDefinition.findMany({ where: { workspaceId: actor.workspaceId }, orderBy: { nextReviewAt: "asc" } }); }
+  async createCadence(input: Record<string, unknown>, actor: TransitionActor) {
+    if (actor.role === "member") throw new KanbanError("FORBIDDEN", "A manager or administrator is required.");
+    const row = await getPrisma().kanbanCadenceDefinition.create({ data: { workspaceId: actor.workspaceId, teamId: input.teamId as string | undefined, workflowId: input.workflowId as string | undefined, type: input.type as never, name: input.title as string, frequency: input.frequency as string, nextReviewAt: new Date(input.nextReviewAt as string), requiredMetrics: input.requiredMetrics as Prisma.InputJsonValue, savedFilters: {}, defaultAgenda: input.agenda as Prisma.InputJsonValue, facilitatorId: input.facilitatorId as string, participantIds: input.participants as Prisma.InputJsonValue, slackChannelId: input.slackChannelId as string | undefined, reminderLeadSeconds: input.reminderLeadSeconds as number } });
+    await getPrisma().activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "kanban.cadence.created", newValue: { cadenceId: row.id }, requestId: crypto.randomUUID() } }); return row;
+  }
+  async updateCadence(id: string, input: Record<string, unknown>, actor: TransitionActor) { if (actor.role === "member") throw new KanbanError("FORBIDDEN", "A manager or administrator is required."); const existing = await getPrisma().kanbanCadenceDefinition.findFirst({ where: { id, workspaceId: actor.workspaceId } }); if (!existing) throw new KanbanError("KANBAN_POLICY_INVALID", "Cadence was not found."); return getPrisma().kanbanCadenceDefinition.update({ where: { id }, data: { name: input.title as string | undefined, frequency: input.frequency as string | undefined, nextReviewAt: input.nextReviewAt ? new Date(input.nextReviewAt as string) : undefined, requiredMetrics: input.requiredMetrics as Prisma.InputJsonValue | undefined, defaultAgenda: input.agenda as Prisma.InputJsonValue | undefined, slackChannelId: input.slackChannelId as string | undefined, reminderLeadSeconds: input.reminderLeadSeconds as number | undefined } }); }
+
+  async listReviews(actor: TransitionActor) {
+    const prisma = getPrisma(); const reviews = await prisma.kanbanReviewSession.findMany({ where: { workspaceId: actor.workspaceId }, orderBy: { scheduledAt: "desc" } });
+    return Promise.all(reviews.map(async (review) => ({ ...review, snapshot: await prisma.kanbanReviewSnapshot.findUnique({ where: { reviewId: review.id } }), decisions: await prisma.kanbanDecision.findMany({ where: { reviewId: review.id } }) })));
+  }
+  async createReview(input: { cadenceId: string; title: string; scheduledAt: string }, actor: TransitionActor) { if (actor.role === "member") throw new KanbanError("FORBIDDEN", "A manager or administrator is required."); const cadence = await getPrisma().kanbanCadenceDefinition.findFirst({ where: { id: input.cadenceId, workspaceId: actor.workspaceId } }); if (!cadence) throw new KanbanError("KANBAN_POLICY_INVALID", "Cadence was not found."); return getPrisma().kanbanReviewSession.create({ data: { workspaceId: actor.workspaceId, cadenceId: cadence.id, title: input.title, scheduledAt: new Date(input.scheduledAt), facilitatorId: cadence.facilitatorId, agendaNotes: JSON.parse(JSON.stringify(cadence.defaultAgenda)) as Prisma.InputJsonValue } }); }
+  async startReview(id: string, teamId: string, actor: TransitionActor) {
+    if (actor.role === "member") throw new KanbanError("FORBIDDEN", "A manager or administrator is required."); const prisma = getPrisma(); const review = await prisma.kanbanReviewSession.findFirst({ where: { id, workspaceId: actor.workspaceId } }); if (!review) throw new KanbanError("KANBAN_POLICY_INVALID", "Review was not found.");
+    const metrics = await this.getMetrics(teamId, actor); const datasetVersion = createHash("sha256").update(JSON.stringify(metrics)).digest("hex");
+    await prisma.kanbanReviewSnapshot.upsert({ where: { reviewId: id }, update: {}, create: { workspaceId: actor.workspaceId, reviewId: id, datasetVersion, metrics: JSON.parse(JSON.stringify(metrics)) as Prisma.InputJsonValue, filters: { teamId } } });
+    return prisma.kanbanReviewSession.update({ where: { id }, data: { status: "active", startedAt: new Date() } });
+  }
+  async completeReview(id: string, actor: TransitionActor) { if (actor.role === "member") throw new KanbanError("FORBIDDEN", "A manager or administrator is required."); const row = await getPrisma().kanbanReviewSession.findFirst({ where: { id, workspaceId: actor.workspaceId } }); if (!row) throw new KanbanError("KANBAN_POLICY_INVALID", "Review was not found."); return getPrisma().kanbanReviewSession.update({ where: { id }, data: { status: "completed", completedAt: new Date() } }); }
+
+  async listExperiments(actor: TransitionActor) { return getPrisma().kanbanExperiment.findMany({ where: { workspaceId: actor.workspaceId }, orderBy: { createdAt: "desc" } }); }
+  async createExperiment(input: Record<string, unknown>, actor: TransitionActor) { if (actor.role === "member") throw new KanbanError("FORBIDDEN", "A manager or administrator is required."); const now = new Date(); return getPrisma().kanbanExperiment.create({ data: { workspaceId: actor.workspaceId, workflowId: input.workflowId as string, title: input.title as string, problemStatement: input.problem as string, hypothesis: input.hypothesis as string, baselineStart: new Date((input.baselineStart as string | undefined) ?? now), baselineEnd: new Date((input.baselineEnd as string | undefined) ?? now), baselineMetrics: input.baseline as Prisma.InputJsonValue, proposedChange: (input.proposedChange ?? {}) as Prisma.InputJsonValue, targetResult: JSON.stringify(input.target), startDate: now, reviewDate: new Date(input.reviewAt as string), ownerId: input.ownerId as string } }); }
+  async updateExperiment(id: string, input: Record<string, unknown>, actor: TransitionActor) { if (actor.role === "member") throw new KanbanError("FORBIDDEN", "A manager or administrator is required."); const row = await getPrisma().kanbanExperiment.findFirst({ where: { id, workspaceId: actor.workspaceId } }); if (!row) throw new KanbanError("KANBAN_POLICY_INVALID", "Experiment was not found."); return getPrisma().kanbanExperiment.update({ where: { id }, data: { status: input.status as never, resultSnapshot: input.resultSnapshot as Prisma.InputJsonValue | undefined, conclusion: input.conclusion as string | undefined } }); }
+
+  async forecast(input: { teamId: string; workflowId: string; classOfService?: ClassOfService; mode: "items_by_date" | "date_for_items"; historyDays: number; simulations: number; seed: number; horizonDays?: number; itemCount?: number }, actor: TransitionActor) {
+    const prisma = getPrisma(); const team = await prisma.team.findFirst({ where: { id: input.teamId, workspaceId: actor.workspaceId, workflowId: input.workflowId } }); if (!team || (actor.role !== "admin" && !actor.teamIds.includes(team.id))) throw new KanbanError("FORBIDDEN", "You do not have access to this team.");
+    const since = new Date(Date.now() - input.historyDays * 86_400_000); const runs = await prisma.issueFlowRun.findMany({ where: { teamId: input.teamId, workflowId: input.workflowId, classOfService: input.classOfService, dataQuality: "exact", deliveredAt: { gte: since }, cancelledAt: null }, select: { deliveredAt: true } });
+    if (runs.length < 20) throw new KanbanError("INSUFFICIENT_FLOW_HISTORY", "At least 20 valid deliveries are required.", { sampleSize: runs.length, minimum: 20 });
+    const counts = new Map<string, number>(); for (const run of runs) { const date = run.deliveredAt!.toISOString().slice(0, 10); counts.set(date, (counts.get(date) ?? 0) + 1); }
+    const history = Array.from({ length: input.historyDays }, (_, index) => { const date = new Date(Date.now() - (input.historyDays - 1 - index) * 86_400_000).toISOString().slice(0, 10); return { date, delivered: counts.get(date) ?? 0 }; });
+    const datasetVersion = createHash("sha256").update(runs.map((run) => run.deliveredAt!.toISOString()).sort().join("|")).digest("hex"); const inputHash = createHash("sha256").update(JSON.stringify({ ...input, datasetVersion })).digest("hex");
+    const cached = await prisma.forecastCache.findUnique({ where: { workspaceId_inputHash: { workspaceId: actor.workspaceId, inputHash } } }); if (cached && cached.expiresAt > new Date()) return cached.result;
+    const result = deterministicForecast({ history, mode: input.mode, horizonDays: input.horizonDays, itemCount: input.itemCount, simulations: input.simulations, seed: input.seed });
+    await prisma.forecastCache.upsert({ where: { workspaceId_inputHash: { workspaceId: actor.workspaceId, inputHash } }, update: { result: result as unknown as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 3_600_000), datasetVersion }, create: { workspaceId: actor.workspaceId, teamId: input.teamId, workflowId: input.workflowId, classOfService: input.classOfService, datasetVersion, inputHash, result: result as unknown as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 3_600_000) } }); return result;
+  }
+
+  async demandCapability(actor: TransitionActor) { const prisma = getPrisma(); const [arrivals, deliveries, cancellations, abandoned] = await Promise.all([prisma.issue.count({ where: { workspaceId: actor.workspaceId } }), prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, deliveredAt: { not: null } } }), prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, cancelledAt: { not: null } } }), prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, exitReason: "abandoned" } })]); return { arrivals, deliveries, cancellations, abandoned, risk: arrivals > deliveries ? "demand_exceeds_capability" : "balanced" }; }
+  async serviceNetwork(actor: TransitionActor) { const prisma = getPrisma(); const [workflows, relationships] = await Promise.all([prisma.workflow.findMany({ where: { workspaceId: actor.workspaceId }, include: { teams: { select: { id: true, name: true } } } }), prisma.serviceRelationship.findMany({ where: { workspaceId: actor.workspaceId } })]); const wip = await prisma.issue.groupBy({ by: ["teamId"], where: { workspaceId: actor.workspaceId, committedAt: { not: null }, deliveredAt: null, archivedAt: null }, _count: true }); return { workflows: workflows.map((workflow) => ({ id: workflow.id, name: workflow.name, teams: workflow.teams, wip: workflow.teams.reduce((sum, team) => sum + (wip.find((entry) => entry.teamId === team.id)?._count ?? 0), 0) })), relationships }; }
+
+  async createBlock(issueId: string, input: { category: string; reason: string; ownerId?: string; expectedResolutionAt?: string; escalationAt?: string; blockingIssueId?: string; externalUrl?: string }, actor: TransitionActor) { const prisma = getPrisma(); const issue = await prisma.issue.findFirst({ where: { id: issueId, workspaceId: actor.workspaceId } }); if (!issue || (actor.role !== "admin" && !actor.teamIds.includes(issue.teamId))) throw new KanbanError("FORBIDDEN", "You do not have access to this issue."); const block = await prisma.issueBlock.create({ data: { workspaceId: actor.workspaceId, issueId, category: input.category, reason: input.reason, ownerId: input.ownerId, expectedResolutionAt: input.expectedResolutionAt ? new Date(input.expectedResolutionAt) : undefined, escalationAt: input.escalationAt ? new Date(input.escalationAt) : undefined, blockingIssueId: input.blockingIssueId, externalUrl: input.externalUrl } }); if (!issue.blockedFromStateId) await prisma.issue.update({ where: { id: issueId }, data: { blockedFromStateId: issue.stateId } }); return block; }
+  async resolveBlock(blockId: string, resolution: string, actor: TransitionActor) { const prisma = getPrisma(); const block = await prisma.issueBlock.findFirst({ where: { id: blockId, workspaceId: actor.workspaceId } }); if (!block) throw new KanbanError("KANBAN_POLICY_INVALID", "Blocker was not found."); const now = new Date(); const resolved = await prisma.issueBlock.update({ where: { id: blockId }, data: { resolution, resolvedAt: now } }); const issue = await prisma.issue.findUnique({ where: { id: block.issueId }, select: { activeFlowRunId: true } }); if (issue?.activeFlowRunId) await prisma.issueFlowRun.update({ where: { id: issue.activeFlowRunId }, data: { blockedTimeSeconds: { increment: Math.max(0, Math.floor((now.getTime() - block.startedAt.getTime()) / 1000)) } } }); const remaining = await prisma.issueBlock.count({ where: { issueId: block.issueId, resolvedAt: null } }); if (!remaining) await prisma.issue.update({ where: { id: block.issueId }, data: { blockedFromStateId: null } }); return resolved; }
+  async createRelationship(input: { sourceId: string; targetId: string; type: string }, actor: TransitionActor) { const prisma = getPrisma(); const issues = await prisma.issue.count({ where: { id: { in: [input.sourceId, input.targetId] }, workspaceId: actor.workspaceId } }); if (issues !== 2) throw new KanbanError("FORBIDDEN", "Both issues must be visible in the workspace."); return prisma.issueRelationship.create({ data: { workspaceId: actor.workspaceId, sourceId: input.sourceId, targetId: input.targetId, type: input.type, createdBy: actor.userId } }); }
+  async listNotifications(actor: TransitionActor) { return getPrisma().kanbanNotification.findMany({ where: { workspaceId: actor.workspaceId, OR: [{ recipientId: actor.userId }, { recipientId: null }, { teamId: { in: actor.role === "admin" ? undefined : actor.teamIds } }] }, orderBy: { createdAt: "desc" }, take: 100 }); }
+
+  async transition(command: TransitionCommand, actor: TransitionActor, requestId: string) {
+    const prisma = getPrisma();
+    return prisma.$transaction(async (tx) => {
+      const previous = await tx.issueStateTransition.findUnique({ where: { workspaceId_requestId: { workspaceId: actor.workspaceId, requestId } }, include: { issue: { include: { team: { select: { workflowId: true } } } } } });
+      if (previous) return { issue: mapIssue(previous.issue), idempotentReplay: true };
+      await tx.$queryRaw`select id from issues where id = ${command.issueId}::uuid for update`;
+      const row = await tx.issue.findUnique({ where: { id: command.issueId }, include: { team: { select: { workflowId: true } } } });
+      if (!row?.team.workflowId) throw new KanbanError("KANBAN_POLICY_INVALID", "Issue or team workflow was not found.");
+      const issue = mapIssue(row);
+      if (issue.workspaceId !== actor.workspaceId || (actor.role !== "admin" && !actor.teamIds.includes(issue.teamId))) throw new KanbanError("FORBIDDEN", "You do not have access to this team.");
+      if (issue.version !== command.expectedVersion) throw new KanbanError("FLOW_VERSION_CONFLICT", "The issue changed after this board was loaded.", { expectedVersion: command.expectedVersion, currentVersion: issue.version });
+      const transition = await tx.workflowTransition.findUnique({ where: { workflowId_fromStateId_toStateId: { workflowId: row.team.workflowId, fromStateId: issue.stateId, toStateId: command.toStateId } } });
+      if (!transition && issue.stateId !== command.toStateId) throw new KanbanError("KANBAN_POLICY_INVALID", "The workflow transition is not allowed.");
+      const policy = await loadPolicy(tx, row.team.workflowId);
+      if (!policy) return { issue: mapIssue(await tx.issue.update({ where: { id: row.id }, data: { stateId: command.toStateId, version: { increment: 1 }, currentStateEnteredAt: new Date() }, include: { team: { select: { workflowId: true } } } })), capacity: null };
+      validatePolicy(policy);
+      const limitIds = Prisma.join(policy.limits.map((limit) => Prisma.sql`${limit.id}::uuid`));
+      await tx.$queryRaw(Prisma.sql`select public.lock_kanban_limits(array[${limitIds}])`);
+      const allRows = await tx.issue.findMany({ where: { teamId: issue.teamId, archivedAt: null }, include: { team: { select: { workflowId: true } } } });
+      const allIssues = allRows.map(mapIssue);
+      const decision = evaluateTransition({ policy, issue, allIssues, toStateId: command.toStateId, actor, override: command.override });
+      const now = new Date(); const fromStateId = issue.stateId;
+      const destination = policy.states.find((state) => state.id === command.toStateId)!;
+      const commitment = policy.states.find((state) => state.id === policy.commitmentStateId)!;
+      const delivery = policy.states.find((state) => state.id === policy.deliveryStateId)!;
+      const destinationIsCommitted = destination.position >= commitment.position && destination.position < delivery.position;
+      if (destinationIsCommitted && issue.classOfService === "fixed_date" && !issue.dueDate) throw new KanbanError("KANBAN_POLICY_INVALID", "Fixed Date work requires a due date before commitment.");
+      if (destinationIsCommitted && issue.classOfService === "expedite" && actor.role === "member") throw new KanbanError("FORBIDDEN", "A manager or administrator must authorize Expedite work.");
+      let activeFlowRunId = row.activeFlowRunId;
+      let committedAt = row.committedAt; let deliveredAt = row.deliveredAt;
+      if ((!committedAt || deliveredAt) && destination.position >= commitment.position && destination.position < delivery.position) {
+        const lastRun = await tx.issueFlowRun.findFirst({ where: { issueId: row.id }, orderBy: { sequence: "desc" } });
+        const run = await tx.issueFlowRun.create({ data: { workspaceId: row.workspaceId, issueId: row.id, teamId: row.teamId, workflowId: policy.workflowId, policyId: policy.id, sequence: (lastRun?.sequence ?? 0) + 1, committedAt: now, isRework: Boolean(deliveredAt), classOfService: row.classOfService, dataQuality: "exact" } });
+        activeFlowRunId = run.id; committedAt = now; deliveredAt = null;
+      }
+      let transitionFlowRunId = activeFlowRunId;
+      if (destination.position >= delivery.position && committedAt && !deliveredAt) {
+        deliveredAt = now;
+        if (activeFlowRunId) await tx.issueFlowRun.update({ where: { id: activeFlowRunId }, data: { deliveredAt: now, cycleTimeSeconds: Math.max(0, Math.floor((now.getTime() - committedAt.getTime()) / 1000)) } });
+        activeFlowRunId = null;
+      }
+      if (destination.category === "cancelled" && activeFlowRunId) {
+        transitionFlowRunId = activeFlowRunId;
+        await tx.issueFlowRun.update({ where: { id: activeFlowRunId }, data: { cancelledAt: now, exitReason: command.reason ?? "cancelled" } });
+        activeFlowRunId = null; deliveredAt = null;
+      }
+      const updated = await tx.issue.update({ where: { id: row.id }, data: { stateId: command.toStateId, blockedFromStateId: null, currentStateEnteredAt: now, version: { increment: 1 }, activeFlowRunId, committedAt, deliveredAt }, include: { team: { select: { workflowId: true } } } });
+      transitionFlowRunId ??= activeFlowRunId;
+      await tx.issueStateTransition.create({ data: { workspaceId: row.workspaceId, issueId: row.id, flowRunId: transitionFlowRunId, fromStateId, toStateId: command.toStateId, actorId: actor.userId, occurredAt: now, reason: command.reason ?? command.override?.reason, expectedVersion: command.expectedVersion, requestId, wipOverride: decision.overrideApplied, dataQuality: "exact" } });
+      const auditPayload = { issueId: row.id, teamId: row.teamId, workflowId: policy.workflowId, policyId: policy.id, policyVersion: policy.version, fromStateId, toStateId: command.toStateId, observedViolation: decision.observedViolation, overrideApplied: decision.overrideApplied, limitIds: decision.violatedLimits.map((limit) => limit.id), reason: command.reason ?? command.override?.reason };
+      const auditJson = JSON.parse(JSON.stringify(auditPayload)) as Prisma.InputJsonValue;
+      await tx.activity.create({ data: { workspaceId: row.workspaceId, issueId: row.id, actorId: actor.userId, eventType: decision.overrideApplied ? "kanban.wip.override" : "kanban.issue.transitioned", oldValue: { stateId: fromStateId }, newValue: auditJson, requestId } });
+      if (decision.overrideApplied && command.override) await tx.wipLimitOverride.createMany({ data: decision.violatedLimits.map((limit) => ({ workspaceId: row.workspaceId, limitId: limit.id, issueId: row.id, actorId: actor.userId, reason: command.override!.reason })) });
+      await tx.outboxEvent.create({ data: { workspaceId: row.workspaceId, eventType: "kanban.issue.transitioned", aggregateType: "issue", aggregateId: row.id, payload: auditJson, deduplicationKey: `transition:${requestId}` } });
+      const projected = allIssues.map((candidate) => candidate.id === issue.id ? mapIssue(updated) : candidate);
+      console.info(JSON.stringify({ event: "kanban_transition", request_id: requestId, workspace_id: row.workspaceId, team_id: row.teamId, workflow_id: policy.workflowId, issue_id: row.id, policy_version: policy.version, outcome: "accepted", override_actor_id: decision.overrideApplied ? actor.userId : undefined }));
+      return { issue: mapIssue(updated), decision, capacity: capacitySnapshot(policy, projected) };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  }
+
+  async transitionLegacy(command: TransitionCommand, actor: TransitionActor, requestId: string) {
+    return getPrisma().$transaction(async (tx) => {
+      await tx.$queryRaw`select id from issues where id = ${command.issueId}::uuid for update`;
+      const row = await tx.issue.findUnique({ where: { id: command.issueId }, include: { team: { select: { workflowId: true } } } });
+      if (!row?.team.workflowId || row.workspaceId !== actor.workspaceId || (actor.role !== "admin" && !actor.teamIds.includes(row.teamId))) throw new KanbanError("FORBIDDEN", "You do not have access to this issue.");
+      if (row.version !== command.expectedVersion) throw new KanbanError("FLOW_VERSION_CONFLICT", "The issue changed after this request was prepared.");
+      const allowed = await tx.workflowTransition.findUnique({ where: { workflowId_fromStateId_toStateId: { workflowId: row.team.workflowId, fromStateId: row.stateId, toStateId: command.toStateId } } }); if (!allowed && row.stateId !== command.toStateId) throw new KanbanError("KANBAN_POLICY_INVALID", "The workflow transition is not allowed.");
+      const updated = await tx.issue.update({ where: { id: row.id }, data: { stateId: command.toStateId, version: { increment: 1 }, currentStateEnteredAt: new Date() }, include: { team: { select: { workflowId: true } } } });
+      await tx.activity.create({ data: { workspaceId: row.workspaceId, issueId: row.id, actorId: actor.userId, eventType: "issue.transitioned.legacy", oldValue: { stateId: row.stateId }, newValue: { stateId: command.toStateId }, requestId } }); return { issue: mapIssue(updated), capacity: null };
+    });
+  }
+}

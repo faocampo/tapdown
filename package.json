@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev --turbopack",
-    "build": "next build",
+    "build": "prisma generate && next build",
     "start": "next start",
     "lint": "eslint . --max-warnings=0",
     "typecheck": "tsc --noEmit",
@@ -14,8 +14,12 @@
     "prisma:validate": "prisma validate"
   },
   "dependencies": {
+    "@dnd-kit/core": "latest",
+    "@dnd-kit/sortable": "latest",
+    "@dnd-kit/utilities": "latest",
     "@modelcontextprotocol/sdk": "latest",
     "@prisma/client": "latest",
+    "@prisma/adapter-pg": "latest",
     "@radix-ui/react-avatar": "latest",
     "@radix-ui/react-dialog": "latest",
     "@radix-ui/react-dropdown-menu": "latest",
@@ -29,6 +33,7 @@
     "clsx": "latest",
     "lucide-react": "latest",
     "next": "latest",
+    "pg": "latest",
     "react": "latest",
     "react-dom": "latest",
     "tailwind-merge": "latest",
@@ -45,6 +50,7 @@
     "eslint": "latest",
     "eslint-config-next": "latest",
     "jsdom": "latest",
+    "@types/pg": "latest",
     "postcss": "latest",
     "prisma": "latest",
     "tailwindcss": "latest",

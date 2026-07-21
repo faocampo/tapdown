@@ -9,6 +9,7 @@ import {
   MoreHorizontal, Plus, Road, Search, Settings, SlidersHorizontal, Sparkles, Target, Users, X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { KanbanFlowView } from "@/components/kanban-flow";
 import { AvatarStack, HealthBadge, PriorityIcon, ProgressBar, WorkflowStateBadge } from "@/components/domain";
 import { formatDate } from "@/lib/utils";
 import type { Issue, Priority } from "@/modules/work/domain/types";
@@ -20,6 +21,7 @@ const navItems = [
   { key: "initiatives", label: "Initiatives", icon: Target },
   { key: "roadmap", label: "Roadmap", icon: Road },
   { key: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { key: "flow", label: "Kanban flow", icon: Blocks },
 ];
 
 const stateById = new Map(developmentWorkflow.states.map((state) => [state.id, state]));
@@ -90,6 +92,7 @@ export function WorkspaceApp() {
           {section === "roadmap" && <RoadmapView />}
           {section === "initiatives" && <InitiativesView />}
           {section === "settings" && <SettingsView announce={announce} />}
+          {section === "flow" && <KanbanFlowView announce={announce} />}
           {(section === "dashboard" || section === "my-work") && <DashboardView issues={issues} personal={section === "my-work"} onSelect={setSelectedIssue} router={router} />}
           {!navItems.some((item) => item.key === section) && section !== "settings" && <DashboardView issues={issues} personal onSelect={setSelectedIssue} router={router} />}
         </main>

@@ -1,11 +1,17 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { seedIssues, projects, initiatives } from "@/modules/work/infrastructure/seed";
+import { kanbanApplication } from "@/modules/kanban/application/service";
+import { kanbanRuntime } from "@/modules/kanban/application/runtime";
+import type { TransitionActor } from "@/modules/kanban/domain/types";
 
 const content = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
 
-export function createCurveMcpServer() {
+export function createCurveMcpServer(actor: TransitionActor) {
   const server = new McpServer({ name: "curve", version: "1.0.0" });
+  const assertWorkspace = (workspace: string) => {
+    if (workspace !== actor.workspaceId && !(workspace === "curve" && actor.workspaceId === "workspace-curve")) throw new Error("FORBIDDEN: Workspace access denied.");
+  };
 
   server.registerTool("search_work", {
     title: "Search Curve work", description: "Search permitted workspace issues, projects, and initiatives. This tool is read-only.",
@@ -37,6 +43,36 @@ export function createCurveMcpServer() {
     inputSchema: z.object({ workspace: z.string().min(1) }), annotations: { readOnlyHint: true, openWorldHint: false },
   }, () => content({ open: seedIssues.filter((issue) => issue.stateId !== "dev-done").length, blocked: seedIssues.filter((issue) => issue.stateId === "dev-blocked").length, projects: projects.map(({ id, name, progress, health }) => ({ id, name, progress, health })) }));
 
+  server.registerTool("get_workflow_policy", {
+    title: "Get Kanban workflow policy", description: "Read the active Definition of Workflow, WIP controls, state policies, service levels, and classes of service.",
+    inputSchema: z.object({ workspace: z.string().min(1), workflowId: z.string().min(1) }), annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async ({ workspace, workflowId }) => { assertWorkspace(workspace); return content(await kanbanRuntime.getPolicy(workflowId, actor) ?? { error: "KANBAN_POLICY_NOT_ACTIVE" }); });
+
+  server.registerTool("get_flow_metrics", {
+    title: "Get Kanban flow metrics", description: "Read persisted WIP, throughput, work-item age, cycle time, percentiles, and data-quality counts.",
+    inputSchema: z.object({ workspace: z.string().min(1), teamId: z.string().min(1), classOfService: z.enum(["standard", "fixed_date", "expedite", "intangible"]).optional() }), annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async ({ workspace, teamId, classOfService }) => { assertWorkspace(workspace); return content(await kanbanRuntime.getMetrics(teamId, actor, { classOfService })); });
+
+  server.registerTool("get_kanban_review", {
+    title: "Get Kanban review", description: "Read a review session, its frozen metric snapshot, agenda, and decisions.",
+    inputSchema: z.object({ workspace: z.string().min(1), reviewId: z.string().min(1) }), annotations: { readOnlyHint: true, openWorldHint: false },
+  }, ({ reviewId }) => content(kanbanApplication.listReviews().find((review) => review.id === reviewId) ?? { error: "NOT_FOUND" }));
+
+  server.registerTool("get_flow_forecast", {
+    title: "Get flow forecast", description: "Run a deterministic throughput forecast with visible history and simulation assumptions.",
+    inputSchema: z.object({ workspace: z.string().min(1), teamId: z.string().min(1), workflowId: z.string().min(1), mode: z.enum(["items_by_date", "date_for_items"]), horizonDays: z.number().int().positive().optional(), itemCount: z.number().int().positive().optional(), seed: z.number().int().default(42) }), annotations: { readOnlyHint: true, openWorldHint: false },
+  }, ({ mode, horizonDays, itemCount, seed }) => content(kanbanApplication.forecast({ mode, horizonDays, itemCount, seed, historyDays: 90, simulations: 10_000 })));
+
+  server.registerTool("get_demand_capability", {
+    title: "Get demand and capability", description: "Read arrival, delivery, cancellation, and capability signals.",
+    inputSchema: z.object({ workspace: z.string().min(1) }), annotations: { readOnlyHint: true, openWorldHint: false },
+  }, () => content(kanbanApplication.demandCapability()));
+
+  server.registerTool("get_service_network", {
+    title: "Get service network", description: "Read authorized team workflows, cross-team relationships, and aggregate flow signals.",
+    inputSchema: z.object({ workspace: z.string().min(1) }), annotations: { readOnlyHint: true, openWorldHint: false },
+  }, () => content(kanbanApplication.serviceNetwork()));
+
   server.registerTool("create_issue_draft", {
     title: "Draft a Curve issue", description: "Validate and return an issue proposal. This tool does not persist any record.",
     inputSchema: z.object({ workspace: z.string().min(1), teamKey: z.string().min(2), title: z.string().min(1).max(240), description: z.string().default(""), priority: z.enum(["urgent", "high", "medium", "low", "none"]).default("none") }),
@@ -45,9 +81,21 @@ export function createCurveMcpServer() {
 
   server.registerTool("apply_issue_change", {
     title: "Apply a Curve issue change", description: "Persist the supplied issue patch. This mutates workspace data and requires confirmed=true.",
-    inputSchema: z.object({ workspace: z.string().min(1), identifier: z.string(), patch: z.record(z.string(), z.unknown()), expectedVersion: z.number().int().positive(), confirmed: z.literal(true) }),
+    inputSchema: z.object({ workspace: z.string().min(1), identifier: z.string(), patch: z.record(z.string(), z.unknown()), expectedVersion: z.number().int().positive(), confirmed: z.literal(true), overrideReason: z.string().trim().min(1).optional() }),
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
-  }, ({ identifier, patch, expectedVersion, confirmed }) => content({ applied: confirmed, identifier, patch, expectedVersion, auditEvent: "mcp.issue.changed" }));
+  }, async ({ workspace, identifier, patch, expectedVersion, confirmed, overrideReason }) => {
+    assertWorkspace(workspace);
+    const issue = await kanbanRuntime.findIssueByIdentifier(identifier, actor);
+    if (!issue) return content({ error: "NOT_FOUND" });
+    if (typeof patch.stateId === "string") {
+      try {
+        const board = await kanbanRuntime.getBoard(issue.teamId, actor);
+        const result = await kanbanRuntime.transition({ issueId: issue.id, toStateId: patch.stateId, expectedVersion, reason: "Confirmed MCP issue change.", override: overrideReason ? { limitIds: board.limits.filter((limit) => limit.remaining === 0).map((limit) => limit.id), reason: overrideReason } : undefined }, actor, crypto.randomUUID());
+        return content({ applied: confirmed, identifier, result, auditEvent: "mcp.issue.transitioned" });
+      } catch (error) { return content({ error: error && typeof error === "object" && "code" in error ? error.code : "INTERNAL_ERROR", message: error instanceof Error ? error.message : "Transition failed.", requiresAuthorizedOverrideReason: true }); }
+    }
+    return content({ applied: confirmed, identifier, patch, expectedVersion, auditEvent: "mcp.issue.changed" });
+  });
 
   server.registerTool("add_comment", {
     title: "Add a Curve comment", description: "Persist a comment on an issue. This mutates workspace data and requires confirmed=true.",

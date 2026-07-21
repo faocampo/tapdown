@@ -1,0 +1,14 @@
+import { describe, expect, it } from "vitest";
+import { forecastDateForItems, forecastItemsByDate } from "./forecast";
+
+const history = Array.from({ length: 30 }, (_, index) => ({ date: `2026-06-${String(index + 1).padStart(2, "0")}`, delivered: index % 3 }));
+
+describe("probabilistic forecasting", () => {
+  it("is deterministic for a stable dataset and seed", () => {
+    const first = forecastItemsByDate({ history, horizonDays: 10, simulations: 500, seed: 7, now: new Date("2026-07-21T00:00:00Z") });
+    const second = forecastItemsByDate({ history, horizonDays: 10, simulations: 500, seed: 7, now: new Date("2026-07-21T00:00:00Z") });
+    expect(first).toEqual(second);
+  });
+  it("returns percentile dates for target-item forecasts", () => expect(forecastDateForItems({ history, itemCount: 10, simulations: 500, seed: 8, now: new Date("2026-07-21T00:00:00Z") }).percentiles.p85).toMatch(/^2026-/));
+  it("rejects insufficient history", () => expect(() => forecastItemsByDate({ history: history.slice(0, 10), horizonDays: 10 })).toThrowError(expect.objectContaining({ code: "INSUFFICIENT_FLOW_HISTORY" })));
+});

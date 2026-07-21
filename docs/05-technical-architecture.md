@@ -14,7 +14,7 @@ flowchart LR
   APP --> RT[Supabase Realtime]
   GL[GitLab webhooks/API] --> WH[Webhook endpoint]
   SL[Slack Events/Actions/API] --> WH
-  WH --> Q[Durable job queue]
+  WH --> Q[Postgres transactional outbox]
   Q --> WK[Worker on EKS]
   WK --> PG
   MCP[MCP client] --> MCPAPI[MCP HTTP endpoint]
@@ -27,7 +27,7 @@ flowchart LR
 - **Application services** own authorization, validation, domain events, transaction boundaries, progress calculation requests, audit records, and outbox enqueueing. Shared services are used by UI, REST, MCP, webhooks, and AI.
 - **Prisma** supplies typed database access and schema migrations. Use direct SQL migrations for RLS, FTS, triggers, extensions, and performance-sensitive queries, checked into source control beside Prisma migrations.
 - **Supabase** provides Postgres, Google OAuth-backed Auth, private Storage buckets, and opt-in Realtime channels. Enable RLS on exposed schema tables. [Supabase RLS](https://supabase.com/docs/guides/database/postgres/row-level-security)
-- **Worker** consumes idempotent jobs for webhook processing, notifications, search indexing, progress recalculation, reconciliation, and AI requests.
+- **Worker** leases Postgres outbox rows with `FOR UPDATE SKIP LOCKED` for webhook processing, Kanban daily metrics, alerts, Slack reminders, search indexing, progress recalculation, reconciliation, and AI requests.
 
 ## Proposed source layout
 
@@ -56,5 +56,6 @@ workers/                             # job processors
 
 - Verify and persist inbound webhook event ID before enqueueing; unique provider event ID makes redelivery safe.
 - Use transactional outbox rows for integration notifications and asynchronous recalculations; worker retries use exponential backoff and a dead-letter state with admin visibility.
+- Kanban transitions calculate entry capacity directly inside a serializable transaction after acquiring sorted advisory locks. Board reads consume a materialized capacity shape; worker projections remain reconstructable from the immutable ledger.
 - All mutation APIs accept an idempotency key; return prior response for a matching caller/key/payload hash.
 - Use structured logs with `request_id`, `workspace_id`, `actor_id`, entity ID, integration event ID; emit traces across web, worker, and external calls.

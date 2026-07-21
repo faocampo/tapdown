@@ -10,6 +10,7 @@ Curve is an internal product-delivery workspace for Web, Backend, Android, iOS, 
 - Workspace settings for members, teams, workflows, labels, integrations, ClickUp import, API/MCP, and AI configuration.
 - Strict domain rules for workflow transitions, progress calculation, hierarchy cycles, authorization boundaries, issue-key extraction, and import identity.
 - Prisma tenant model, Supabase RLS/search foundations, versioned REST conventions, OpenAPI 3.1 contract, signed GitLab/Slack webhook adapters, idempotent worker boundary, and EKS deployment manifests.
+- Persistent Kanban Definitions of Workflow with immutable policy versions, observation-to-enforcement rollout, overlapping state/group/workflow/class WIP controls, audited overrides, replenishment, SLE aging, flow analytics, blockers, dependencies, reviews, experiments, and probabilistic forecasts.
 
 The complete implementation contract lives in [docs/README.md](docs/README.md).
 
@@ -33,7 +34,7 @@ npm run prisma:generate
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). The product shell runs with representative seeded data. Configure Supabase and server-only values from `.env.example` to enable production persistence and identity.
+Open [http://localhost:3000](http://localhost:3000). The product shell runs with representative demo data when `KANBAN_PERSISTENCE_MODE=demo`. Configure Supabase, set `KANBAN_PERSISTENCE_MODE=postgres`, and provide the server-only values from `.env.example` for authenticated persistent operation.
 
 ## Validate
 
@@ -53,6 +54,8 @@ DATABASE_URL=postgresql://curve:curve@localhost:5432/curve npm run prisma:valida
 ## Architecture
 
 Routes compose the application in `src/app`. Domain modules own rules, schemas, and service boundaries under `src/modules`. Prisma and Supabase migrations define persistence and tenant isolation. Webhooks acknowledge quickly after signature validation; workers own slow, retryable processing. Every production query and mutation is scoped to an authenticated workspace membership.
+
+Kanban reads and writes use `kanbanRuntime`: production selects the Prisma/Postgres repository; explicit demo mode selects the process-local review fixture. All transition transports call the same transactional policy decision. The generated OpenAPI 3.1 document is available at `/api/openapi`.
 
 See [environment and operations](docs/ENVIRONMENT.md) for secret ownership, rollout, and rollback.
 

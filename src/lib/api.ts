@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 
-export type ApiErrorCode = "UNAUTHENTICATED" | "FORBIDDEN" | "NOT_FOUND" | "VALIDATION_FAILED" | "CONFLICT" | "RATE_LIMITED" | "INTERNAL_ERROR";
+export type ApiErrorCode =
+  | "UNAUTHENTICATED" | "FORBIDDEN" | "NOT_FOUND" | "VALIDATION_FAILED" | "CONFLICT" | "RATE_LIMITED" | "INTERNAL_ERROR"
+  | "WIP_LIMIT_EXCEEDED" | "KANBAN_POLICY_INVALID" | "KANBAN_POLICY_NOT_ACTIVE" | "OVERRIDE_REASON_REQUIRED"
+  | "FLOW_VERSION_CONFLICT" | "SLE_NOT_CONFIGURED" | "INSUFFICIENT_FLOW_HISTORY";
 
 export function apiError(code: ApiErrorCode, message: string, status: number, requestId: string, details?: unknown) {
   return NextResponse.json({ error: { code, message, requestId, details } }, { status, headers: { "x-request-id": requestId } });
@@ -16,6 +19,11 @@ export async function withApiErrorBoundary(handler: () => Promise<NextResponse>,
   try { return await handler(); }
   catch (error) {
     if (error instanceof ZodError) return apiError("VALIDATION_FAILED", "Request validation failed.", 422, id, error.flatten());
+    if (error && typeof error === "object" && "code" in error && typeof error.code === "string") {
+      const code = error.code as ApiErrorCode;
+      const status = code === "FORBIDDEN" ? 403 : code === "FLOW_VERSION_CONFLICT" || code === "CONFLICT" ? 409 : code === "WIP_LIMIT_EXCEEDED" ? 422 : code === "KANBAN_POLICY_NOT_ACTIVE" || code === "NOT_FOUND" ? 404 : 422;
+      return apiError(code, error instanceof Error ? error.message : "The request could not be completed.", status, id, "details" in error ? error.details : undefined);
+    }
     console.error(JSON.stringify({ level: "error", request_id: id, event: "api_request_failed", error: error instanceof Error ? error.message : "Unknown error" }));
     return apiError("INTERNAL_ERROR", "The request could not be completed.", 500, id);
   }

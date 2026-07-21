@@ -10,6 +10,9 @@
 | 3. Connected work | GitLab/Slack OAuth and signed webhook/event flows, notifications | Sandbox integration tests prove link, post, action, idempotent redelivery |
 | 4. Agent and migration | REST OpenAPI, MCP, AI proposal/confirmation, ClickUp Import Center | Agent actions honor roles; representative ClickUp migration passes reconciliation |
 | 5. Hardening | Security/performance/accessibility/recovery validation, rollout | Acceptance criteria signed off; runbooks and rollback tested |
+| K0. Kanban foundation | Policy versions, transition ledger, flow runs, outbox, RLS, observation mode | Policy is valid; historical quality is visible; all transports share one transition decision |
+| K1. Operational Kanban | WIP-aware board, SLE aging, mandatory metrics, replenishment, blockers, analytics | Concurrent capacity test passes; board and metrics reconcile; alerts are idempotent |
+| K2. Organizational Kanban | Reviews, decisions, experiments, forecasts, demand/capability, service network | Snapshots are immutable; forecasts reproducible; cross-workspace access denied |
 
 ## Required automated tests
 
@@ -20,6 +23,8 @@
 - **Accessibility**: automated axe scan plus keyboard-only checks of issue create/edit, board transition, filter builder, modal, and search.
 - **Performance**: seeded representative workspace with six teams and at least 10,000 issues; verify p95 targets for list, search, dashboard, and mutations.
 - **Security**: dependency scan, secret scan, SAST, authorization matrix tests, OWASP-oriented negative tests, webhook replay/signature tests, and attachment validation tests.
+- **Kanban concurrency**: ten transitions competing for one slot; deterministic limit-lock order; exactly one accepted entry; retries return the original result.
+- **Kanban mathematics**: WIP, throughput, age, cycle time, blocked time, flow efficiency, percentiles, daily timezone buckets, and forecast fixtures reconcile.
 
 ## Release gates
 
@@ -29,3 +34,4 @@
 4. GitLab and Slack production credentials are configured, verified, and observed in a test channel/repository.
 5. Product owners validate the five acceptance criteria from the product specification.
 6. Rollback includes previous image, feature flags for integrations/AI, database migration response, and user communication owner.
+7. Kanban observation data has been reviewed by every team manager; commitment/delivery points, explicit state policies, at least one limit, and a default SLE are confirmed before enforcement.

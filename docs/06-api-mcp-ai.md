@@ -6,7 +6,7 @@
 - Authentication: Supabase access token validated server-side. Authorization occurs in application services for every resource.
 - Pagination: cursor (`page[after]`, `page[size]`, max 100); list responses include `meta.nextCursor`.
 - Mutation: `Idempotency-Key` header required for POST and external-action endpoints.
-- Errors: `{ "error": { "code", "message", "requestId", "details" } }`; stable codes include `UNAUTHENTICATED`, `FORBIDDEN`, `NOT_FOUND`, `VALIDATION_FAILED`, `CONFLICT`, `RATE_LIMITED`.
+- Errors: `{ "error": { "code", "message", "requestId", "details" } }`; stable flow codes include `WIP_LIMIT_EXCEEDED`, `KANBAN_POLICY_INVALID`, `KANBAN_POLICY_NOT_ACTIVE`, `OVERRIDE_REASON_REQUIRED`, `FLOW_VERSION_CONFLICT`, `SLE_NOT_CONFIGURED`, and `INSUFFICIENT_FLOW_HISTORY` alongside the common platform codes.
 
 ## Resource endpoints
 
@@ -18,8 +18,11 @@
 | Issues | `GET/POST /issues`, `GET/PATCH /issues/{id}`, `POST /issues/{id}/transition`, `/comments`, `/attachments`, `/links`, `/sub-issues` |
 | Views/search/dashboard | `GET/POST /saved-views`, `GET /search`, `GET /dashboard` |
 | Integrations | `GET/POST/PATCH /integrations`, OAuth start/callback paths, read-only connection health |
+| Kanban policy | `GET /workflows/{id}/kanban-policy`, `POST/PATCH /workflows/{id}/kanban-policies`, publish and enforcement actions |
+| Kanban operations | `GET /teams/{id}/kanban-board`, `GET /teams/{id}/flow-metrics`, `POST /teams/{id}/replenishment/pull`, blockers and relationships |
+| Kanban improvement | `/kanban/cadences`, `/kanban/reviews`, `/kanban/experiments`, `/kanban/forecasts`, `/kanban/demand-capability`, `/kanban/service-network` |
 
-`POST /issues/{id}/transition` takes `toStateId`, optional `reason`, and `expectedVersion`; a version mismatch returns `409 CONFLICT`. PATCH accepts an `If-Match` entity version for concurrent editing.
+`POST /issues/{id}/transition` takes `toStateId`, optional `reason`, `expectedVersion`, and an optional authorized `{limitIds, reason}` override. A stale version returns `409 FLOW_VERSION_CONFLICT`; capacity rejection returns `422 WIP_LIMIT_EXCEEDED` with the affected limit snapshots.
 
 ## MCP server
 
@@ -33,6 +36,9 @@ Expose a remote MCP endpoint at `/api/mcp` with Streamable HTTP. Authenticate us
 | `create_issue_draft` | Write proposal | fields → validated draft, no persistence |
 | `apply_issue_change` | Write | proposed patch + `confirmed: true` + version → changed issue |
 | `add_comment` | Write | issue, body, `confirmed: true` → comment |
+| `get_workflow_policy` / `get_flow_metrics` | Read | workflow/team filters → governed policy and persisted metrics |
+| `get_kanban_review` / `get_flow_forecast` | Read | review/forecast input → immutable snapshot or deterministic confidence levels |
+| `get_demand_capability` / `get_service_network` | Read | workspace scope → organizational flow signals |
 
 Tool descriptions must state mutation impact. Never expose stored integration credentials, raw attachment data, user secrets, or unrestricted database queries to MCP.
 
