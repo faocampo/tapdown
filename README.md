@@ -1,4 +1,4 @@
-# tapdown
+# Curve
 
 A lightweight clone of one of the most popular project management tools. Built with a modern, AI-friendly tech stack to ensure quick iteration, real-time collaboration, and a smooth developer experience.
 
