@@ -16,6 +16,18 @@ function validateTransition(from: RunState, to: RunState) { if (!isValidAgentRun
 
 async function authorizeTeam(actor: TransitionActor, teamId: string) { assertTeamAccess(actor, actor.workspaceId, teamId, "agent.run.start"); }
 
+export async function listAgentConfiguration(actor: TransitionActor) {
+  if (actor.role !== "admin" && actor.role !== "manager") forbidden("A team manager or workspace administrator is required.");
+  if (!isPostgresMode()) return { providers: [], environments: [], policies: [] };
+  const prisma = getPrisma();
+  const [providers, environments, policies] = await Promise.all([
+    prisma.agentProviderConnection.findMany({ where: { workspaceId: actor.workspaceId, status: "active" }, select: { id: true, name: true, provider: true }, orderBy: { name: "asc" } }),
+    prisma.agentEnvironment.findMany({ where: { workspaceId: actor.workspaceId, status: "active" }, select: { id: true, name: true, defaultRevision: true, maxBudgetCents: true }, orderBy: { name: "asc" } }),
+    prisma.executionPolicy.findMany({ where: { workspaceId: actor.workspaceId, isActive: true }, select: { id: true, name: true, version: true, maxBudgetCents: true }, orderBy: [{ name: "asc" }, { version: "desc" }] }),
+  ]);
+  return { providers, environments, policies };
+}
+
 export async function createAgentRun(actor: TransitionActor, rawInput: AgentRunCreateInput, requestId: string, idempotencyKey?: string) {
   const input = agentRunCreateSchema.parse(rawInput);
   await authorizeTeam(actor, input.teamId);

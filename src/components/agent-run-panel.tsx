@@ -30,17 +30,26 @@ type AgentEvent = { id: string; sequence: number; type: string; payload: Record<
 type AgentArtifact = { id: string; kind: string; uri: string; checksum?: string | null; metadata: Record<string, unknown>; createdAt: string };
 type AgentRunDetail = AgentRunSummary & { events: AgentEvent[]; approvals: AgentApproval[]; artifacts: AgentArtifact[] };
 type UIEvidenceSummary = { id: string; route: string; browser: string; environment: string; commitRevision: string; screenshotUri?: string | null; accessibilityUri?: string | null; traceUri?: string | null; redactionStatus: string; createdAt: string };
+type AgentConfiguration = { providers: Array<{ id: string; name: string; provider: string }>; environments: Array<{ id: string; name: string; defaultRevision?: string | null; maxBudgetCents: number }>; policies: Array<{ id: string; name: string; version: number; maxBudgetCents: number }> };
 
 function label(value: string) { return value.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()); }
 function date(value?: string | null) { return value ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : "—"; }
 function isLink(value: string) { return /^https?:\/\//i.test(value); }
 
-export function AgentRunPanel({ issueId, announce }: { issueId: string; announce: (message: string) => void }) {
+export function AgentRunPanel({ issueId, teamId, projectId, announce }: { issueId: string; teamId?: string; projectId?: string; announce: (message: string) => void }) {
   const [runs, setRuns] = useState<AgentRunSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<AgentRunDetail | null>(null);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const [configuration, setConfiguration] = useState<AgentConfiguration | null>(null);
+  const [launchOpen, setLaunchOpen] = useState(false);
+  const [resolvedTeamId, setResolvedTeamId] = useState(teamId ?? "");
+  const [providerId, setProviderId] = useState("");
+  const [environmentId, setEnvironmentId] = useState("");
+  const [policyId, setPolicyId] = useState("");
+  const [sourceRevision, setSourceRevision] = useState("");
+  const [launching, setLaunching] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const loadRuns = useCallback(async (signal?: AbortSignal) => {
@@ -68,6 +77,9 @@ export function AgentRunPanel({ issueId, announce }: { issueId: string; announce
     return () => { controller.abort(); window.clearTimeout(initialLoad); window.clearInterval(interval); };
   }, [announce, loadRuns]);
 
+  useEffect(() => { const controller = new AbortController(); const timer = window.setTimeout(() => { void fetch("/api/v1/agent/configuration", { cache: "no-store", signal: controller.signal }).then(async (response) => { if (!response.ok) return; const body = await response.json() as { data?: AgentConfiguration }; const next = body.data ?? null; setConfiguration(next); if (next) { setProviderId(next.providers[0]?.id ?? ""); setEnvironmentId(next.environments[0]?.id ?? ""); setPolicyId(next.policies[0]?.id ?? ""); setSourceRevision(next.environments[0]?.defaultRevision ?? "HEAD"); } }).catch(() => undefined); }, 0); return () => { controller.abort(); window.clearTimeout(timer); }; }, []);
+  useEffect(() => { if (teamId) return; const controller = new AbortController(); const timer = window.setTimeout(() => { void fetch(`/api/v1/issues/${issueId}`, { cache: "no-store", signal: controller.signal }).then(async (response) => { if (!response.ok) return; const body = await response.json() as { data?: { teamId?: string; projectId?: string } }; if (body.data?.teamId) setResolvedTeamId(body.data.teamId); }).catch(() => undefined); }, 0); return () => { controller.abort(); window.clearTimeout(timer); }; }, [issueId, teamId]);
+
   useEffect(() => {
     if (!selectedId) return;
     const controller = new AbortController();
@@ -94,11 +106,26 @@ export function AgentRunPanel({ issueId, announce }: { issueId: string; announce
     finally { setBusy(null); }
   };
 
+  const launch = async () => {
+    if (!providerId || !environmentId || !policyId || !sourceRevision.trim()) { announce("Choose an agent provider, environment, policy, and source revision."); return; }
+    setLaunching(true);
+    try {
+      const effectiveTeamId = teamId ?? resolvedTeamId;
+      if (!effectiveTeamId) { announce("The issue team could not be resolved."); return; }
+      const response = await fetch(`/api/v1/issues/${issueId}/agent-runs`, { method: "POST", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ teamId: effectiveTeamId, ...(projectId ? { projectId } : {}), providerConnectionId: providerId, environmentId, executionPolicyId: policyId, sourceRevision: sourceRevision.trim(), acceptanceCriteria: [] }) });
+      const body = await response.json() as { error?: { message?: string } };
+      if (!response.ok) throw new Error(body.error?.message ?? "Agent run could not be queued.");
+      setLaunchOpen(false); announce("Agent run queued for execution."); await loadRuns();
+    } catch (error) { announce(error instanceof Error ? error.message : "Agent run could not be queued."); }
+    finally { setLaunching(false); }
+  };
+
   return <><section className="detail-section" aria-labelledby="agent-runs-heading">
     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
       <h3 id="agent-runs-heading">Agent work · {runs.length}</h3>
-      {runs.some((run) => ["queued", "provisioning", "running", "awaiting_input", "awaiting_approval"].includes(run.state)) && <span className="property-hint" role="status">Live</span>}
+      <span style={{ display: "flex", alignItems: "center", gap: 7 }}>{runs.some((run) => ["queued", "provisioning", "running", "awaiting_input", "awaiting_approval"].includes(run.state)) && <span className="property-hint" role="status">Live</span>}{configuration && <Button variant="secondary" size="sm" onClick={() => setLaunchOpen((current) => !current)}>Run agent</Button>}</span>
     </div>
+    {launchOpen && configuration && <div style={{ margin: "10px 0", padding: 10, borderRadius: 8, background: "var(--surface-muted)", border: "1px solid var(--border)" }}><strong style={{ fontSize: 11 }}>Queue a governed coding task</strong><div style={{ display: "grid", gap: 6, marginTop: 8 }}><label className="property-label">Provider<select className="field" value={providerId} onChange={(event) => setProviderId(event.target.value)}><option value="">Select provider</option>{configuration.providers.map((item) => <option value={item.id} key={item.id}>{item.name} · {item.provider}</option>)}</select></label><label className="property-label">Environment<select className="field" value={environmentId} onChange={(event) => { const value = event.target.value; setEnvironmentId(value); setSourceRevision(configuration.environments.find((item) => item.id === value)?.defaultRevision ?? "HEAD"); }}><option value="">Select environment</option>{configuration.environments.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label><label className="property-label">Execution policy<select className="field" value={policyId} onChange={(event) => setPolicyId(event.target.value)}><option value="">Select policy</option>{configuration.policies.map((item) => <option value={item.id} key={item.id}>{item.name} v{item.version} · ${(item.maxBudgetCents / 100).toFixed(2)}</option>)}</select></label><label className="property-label">Source revision<input className="field" value={sourceRevision} onChange={(event) => setSourceRevision(event.target.value)} placeholder="main or commit SHA" /></label><div style={{ display: "flex", gap: 6 }}><Button size="sm" onClick={() => void launch()} disabled={launching}>{launching ? "Queueing…" : "Queue task"}</Button><Button variant="ghost" size="sm" onClick={() => setLaunchOpen(false)}>Cancel</Button></div></div></div>}
     {loading && !runs.length ? <p className="property-hint">Loading execution history…</p> : !runs.length ? <p className="property-hint">No delegated agent runs are linked to this issue.</p> : <>
       <div style={{ display: "grid", gap: 6 }}>
         {runs.map((run) => <button key={run.id} type="button" onClick={() => setSelectedId(run.id)} aria-pressed={selectedId === run.id} style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 8, textAlign: "left", width: "100%", border: selectedId === run.id ? "1px solid var(--accent)" : "1px solid var(--border)", borderRadius: 8, background: "var(--surface)", padding: "8px 10px", color: "inherit", cursor: "pointer" }}>
