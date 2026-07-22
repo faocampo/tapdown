@@ -11,4 +11,5 @@ describe("probabilistic forecasting", () => {
   });
   it("returns percentile dates for target-item forecasts", () => expect(forecastDateForItems({ history, itemCount: 10, simulations: 500, seed: 8, now: new Date("2026-07-21T00:00:00Z") }).percentiles.p85).toMatch(/^2026-/));
   it("rejects insufficient history", () => expect(() => forecastItemsByDate({ history: history.slice(0, 10), horizonDays: 10 })).toThrowError(expect.objectContaining({ code: "INSUFFICIENT_FLOW_HISTORY" })));
+  it("rejects forecasts that exceed the worker compute budget", () => expect(() => forecastItemsByDate({ history, horizonDays: 365, simulations: 10_000 })).toThrowError(expect.objectContaining({ code: "RATE_LIMITED" })));
 });

@@ -35,7 +35,7 @@ export async function withApiErrorBoundary(handler: () => Promise<NextResponse>,
     if (error instanceof ZodError) return apiError("VALIDATION_FAILED", "Request validation failed.", 422, id, error.flatten());
     if (error && typeof error === "object" && "code" in error && typeof error.code === "string") {
       const code = error.code as ApiErrorCode;
-      const status = code === "UNAUTHENTICATED" ? 401 : code === "FORBIDDEN" ? 403 : code === "CONFIGURATION_INVALID" ? 503 : code === "FLOW_VERSION_CONFLICT" || code === "CONFLICT" ? 409 : code === "WIP_LIMIT_EXCEEDED" ? 422 : code === "KANBAN_POLICY_NOT_ACTIVE" || code === "NOT_FOUND" ? 404 : 422;
+      const status = code === "UNAUTHENTICATED" ? 401 : code === "FORBIDDEN" ? 403 : code === "CONFIGURATION_INVALID" ? 503 : code === "RATE_LIMITED" ? 429 : code === "FLOW_VERSION_CONFLICT" || code === "CONFLICT" ? 409 : code === "WIP_LIMIT_EXCEEDED" ? 422 : code === "KANBAN_POLICY_NOT_ACTIVE" || code === "NOT_FOUND" ? 404 : 422;
       return apiError(code, error instanceof Error ? error.message : "The request could not be completed.", status, id, "details" in error ? error.details : undefined);
     }
     console.error(JSON.stringify({ level: "error", request_id: id, event: "api_request_failed", error: error instanceof Error ? error.message : "Unknown error" }));

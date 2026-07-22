@@ -43,7 +43,7 @@ export const flowMetricsQuerySchema = z.object({
 export const forecastSchema = z.object({
   teamId: z.string().min(1), workflowId: z.string().min(1), classOfService: classOfServiceSchema.optional(),
   mode: z.enum(["items_by_date", "date_for_items"]), historyDays: z.number().int().min(30).max(365).default(90),
-  simulations: z.number().int().min(1_000).max(50_000).default(10_000), seed: z.number().int().default(42),
+  simulations: z.number().int().min(1_000).max(10_000).default(10_000), seed: z.number().int().default(42),
   horizonDays: z.number().int().min(1).max(365).optional(), itemCount: z.number().int().min(1).max(10_000).optional(),
 }).superRefine((value, context) => {
   if (value.mode === "items_by_date" && !value.horizonDays) context.addIssue({ code: "custom", message: "horizonDays is required for items_by_date." });

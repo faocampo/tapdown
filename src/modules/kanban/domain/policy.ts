@@ -13,6 +13,7 @@ export class KanbanError extends Error {
       | "FLOW_VERSION_CONFLICT"
       | "SLE_NOT_CONFIGURED"
       | "INSUFFICIENT_FLOW_HISTORY"
+      | "RATE_LIMITED"
       | "FORBIDDEN"
       | "NOT_FOUND"
       | "VALIDATION_FAILED",

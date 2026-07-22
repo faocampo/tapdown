@@ -15,9 +15,16 @@ function quantiles(values: number[]) {
   return { p50: percentile(values, 0.5)!, p70: percentile(values, 0.7)!, p85: percentile(values, 0.85)!, p95: percentile(values, 0.95)! };
 }
 
+const MAX_FORECAST_OPERATIONS = 2_000_000;
+
+function assertForecastBudget(operations: number) {
+  if (operations > MAX_FORECAST_OPERATIONS) throw new KanbanError("RATE_LIMITED", "The requested forecast exceeds the compute budget. Reduce the horizon, item count, or simulation count.", { operations, maximum: MAX_FORECAST_OPERATIONS });
+}
+
 export function forecastItemsByDate(input: { history: DailyThroughput[]; horizonDays: number; simulations?: number; seed?: number; now?: Date }): ForecastResult {
   const { history, horizonDays, simulations = 10_000, seed = 42, now = new Date() } = input;
   if (history.length < 20) throw new KanbanError("INSUFFICIENT_FLOW_HISTORY", "At least 20 daily throughput observations are required.", { sampleSize: history.length, minimum: 20 });
+  assertForecastBudget(simulations * horizonDays);
   const random = mulberry32(seed); const samples = history.map((day) => day.delivered); const outcomes: number[] = [];
   for (let simulation = 0; simulation < simulations; simulation++) {
     let total = 0;
@@ -31,6 +38,9 @@ export function forecastDateForItems(input: { history: DailyThroughput[]; itemCo
   const { history, itemCount, simulations = 10_000, seed = 42, now = new Date() } = input;
   if (history.length < 20) throw new KanbanError("INSUFFICIENT_FLOW_HISTORY", "At least 20 daily throughput observations are required.", { sampleSize: history.length, minimum: 20 });
   const random = mulberry32(seed); const samples = history.map((day) => day.delivered); const outcomes: number[] = [];
+  const averageThroughput = samples.reduce((sum, value) => sum + value, 0) / Math.max(1, samples.length);
+  const estimatedDays = Math.min(3_650, Math.max(1, Math.ceil(itemCount / Math.max(1, averageThroughput))));
+  assertForecastBudget(simulations * estimatedDays);
   for (let simulation = 0; simulation < simulations; simulation++) {
     let delivered = 0; let days = 0;
     while (delivered < itemCount && days < 3_650) { delivered += samples[Math.floor(random() * samples.length)]; days++; }
