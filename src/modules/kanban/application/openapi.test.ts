@@ -56,6 +56,12 @@ describe("Kanban OpenAPI contract", () => {
     expect(document.components.schemas).toHaveProperty("NotificationPreferenceInput");
   });
 
+  it("publishes the HTML and PDF report preview format", () => {
+    const document = curveOpenApiDocument();
+    const preview = document.paths["/api/v1/reports/{id}/preview"].get as { parameters?: Array<{ name: string }> };
+    expect(preview.parameters?.map((parameter) => parameter.name)).toContain("format");
+  });
+
   it("publishes UI evidence redaction review", () => {
     const document = curveOpenApiDocument();
     expect(document.paths["/api/v1/ui-evidence/{id}"]).toEqual(expect.objectContaining({ patch: expect.any(Object) }));

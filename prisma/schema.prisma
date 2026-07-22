@@ -1386,6 +1386,8 @@ model ReportSnapshot {
   redactionStatus String  @default("pending") @map("redaction_status")
   renderedUri    String?  @map("rendered_uri")
   renderedHash   String?  @map("rendered_hash")
+  renderedPdfUri  String?  @map("rendered_pdf_uri")
+  renderedPdfHash String?  @map("rendered_pdf_hash")
   status         String   @default("draft")
   createdBy      String   @map("created_by") @db.Uuid
   createdAt      DateTime @default(now()) @map("created_at")

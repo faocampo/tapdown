@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Check, ExternalLink, FileText, Plus, RefreshCw, Send, ShieldCheck, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
-type Report = { id: string; teamId?: string | null; audience: string; datasetVersion: string; status: string; redactionStatus: string; renderedUri?: string | null; renderedHash?: string | null; createdAt: string; sourceData: Record<string, unknown>; narrative?: unknown };
+type Report = { id: string; teamId?: string | null; audience: string; datasetVersion: string; status: string; redactionStatus: string; renderedUri?: string | null; renderedHash?: string | null; renderedPdfUri?: string | null; renderedPdfHash?: string | null; createdAt: string; sourceData: Record<string, unknown>; narrative?: unknown };
 type Delivery = { id: string; channel: string; recipient: string; status: string; attempts: number; providerResponse?: unknown; createdAt: string; lastAttemptAt?: string | null };
 type Audience = "executive" | "product_leadership" | "engineering_leadership" | "team";
 type Dashboard = { blockedCount: number; completedCount: number; flow?: { wip: number; throughput: number; previousThroughput: number } };
