@@ -24,7 +24,8 @@ const navItems = [
   { key: "flow", label: "Kanban flow", icon: Blocks },
 ];
 
-const currentUser: Person = { id: "current-user", name: "Current user", email: "", initials: "CU", color: "#64748b" };
+const fallbackUser: Person = { id: "current-user", name: "Workspace member", email: "", initials: "WM", color: "#64748b" };
+type BootstrapData = { workspace: { id: string; slug: string; name: string; timezone: string }; actor: Person & { role: "admin" | "manager" | "member" }; capabilities: { canManagePolicies: boolean; canStartAgentRuns: boolean; canDeliverReports: boolean }; teams: Team[]; workflows: Workflow[] };
 type ActionItem = { id: string; label: string; category: string; description: string; shortcut?: string; requiresResource: boolean; available?: boolean; disabledReason?: string; reversible?: boolean };
 type IntegrationWebhookHealth = { id: string; providerEventId: string; status: string; attempts: number; receivedAt: string; processedAt?: string | null };
 type IntegrationHealth = { id: string; provider: string; status: string; credentialConfigured: boolean; lastWebhook: IntegrationWebhookHealth | null; recentWebhooks?: IntegrationWebhookHealth[] };
@@ -45,6 +46,7 @@ export function WorkspaceApp() {
   const [workspaceInitiatives, setWorkspaceInitiatives] = useState<Initiative[]>([]);
   const [actions, setActions] = useState<ActionItem[]>([]);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
+  const [currentUser, setCurrentUser] = useState<Person>(fallbackUser);
   const [selectedIssue, setSelectedIssue] = useState<Issue | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -85,10 +87,10 @@ export function WorkspaceApp() {
 
   useEffect(() => {
     let active = true;
-    void Promise.all([fetch("/api/v1/teams", { cache: "no-store" }), fetch("/api/v1/workflows", { cache: "no-store" }), fetch("/api/v1/projects", { cache: "no-store" }), fetch("/api/v1/initiatives", { cache: "no-store" }), fetch("/api/v1/actions", { cache: "no-store" })]).then(async ([teamsResponse, workflowsResponse, projectsResponse, initiativesResponse, actionsResponse]) => {
-      if (!teamsResponse.ok || !workflowsResponse.ok || !projectsResponse.ok || !initiativesResponse.ok || !actionsResponse.ok) throw new Error("Workspace context could not be loaded.");
-      const [teamsBody, workflowsBody, projectsBody, initiativesBody, actionsBody] = await Promise.all([teamsResponse.json(), workflowsResponse.json(), projectsResponse.json(), initiativesResponse.json(), actionsResponse.json()]) as [{ data?: Team[] }, { data?: Workflow[] }, { data?: Project[] }, { data?: Initiative[] }, { data?: ActionItem[] }];
-      if (active) { setWorkspaceTeams(teamsBody.data ?? []); setWorkspaceWorkflows(workflowsBody.data ?? []); setWorkspaceProjects(projectsBody.data ?? []); setWorkspaceInitiatives(initiativesBody.data ?? []); setActions(actionsBody.data ?? []); }
+    void Promise.all([fetch("/api/v1/bootstrap", { cache: "no-store" }), fetch("/api/v1/projects", { cache: "no-store" }), fetch("/api/v1/initiatives", { cache: "no-store" }), fetch("/api/v1/actions", { cache: "no-store" })]).then(async ([bootstrapResponse, projectsResponse, initiativesResponse, actionsResponse]) => {
+      if (!bootstrapResponse.ok || !projectsResponse.ok || !initiativesResponse.ok || !actionsResponse.ok) throw new Error("Workspace context could not be loaded.");
+      const [bootstrapBody, projectsBody, initiativesBody, actionsBody] = await Promise.all([bootstrapResponse.json(), projectsResponse.json(), initiativesResponse.json(), actionsResponse.json()]) as [{ data?: BootstrapData }, { data?: Project[] }, { data?: Initiative[] }, { data?: ActionItem[] }];
+      if (active) { setCurrentUser(bootstrapBody.data?.actor ?? fallbackUser); setWorkspaceTeams(bootstrapBody.data?.teams ?? []); setWorkspaceWorkflows(bootstrapBody.data?.workflows ?? []); setWorkspaceProjects(projectsBody.data ?? []); setWorkspaceInitiatives(initiativesBody.data ?? []); setActions(actionsBody.data ?? []); }
     }).catch((error) => { if (active) announce(error instanceof Error ? error.message : "Workspace context could not be loaded."); });
     return () => { active = false; };
   }, [announce]);
@@ -145,7 +147,7 @@ export function WorkspaceApp() {
 
   return (
     <div className="app-shell">
-      <Sidebar section={section} teams={workspaceTeams} />
+      <Sidebar section={section} teams={workspaceTeams} currentUser={currentUser} />
       <div className="main-shell">
         <header className="topbar">
           <div className="breadcrumbs"><span>Curve</span><ChevronRight size={12} /><strong>{title}</strong></div>
@@ -161,19 +163,19 @@ export function WorkspaceApp() {
           {section === "demand" && <DemandView teams={workspaceTeams} announce={announce} />}
           {section === "settings" && <SettingsView announce={announce} />}
           {section === "flow" && <KanbanFlowView announce={announce} />}
-          {(section === "dashboard" || section === "my-work") && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal={section === "my-work"} dashboard={dashboard} onSelect={selectIssue} router={router} />}
-          {!navItems.some((item) => item.key === section) && section !== "settings" && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal dashboard={dashboard} onSelect={selectIssue} router={router} />}
+          {(section === "dashboard" || section === "my-work") && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal={section === "my-work"} dashboard={dashboard} currentUser={currentUser} onSelect={selectIssue} router={router} />}
+          {!navItems.some((item) => item.key === section) && section !== "settings" && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal dashboard={dashboard} currentUser={currentUser} onSelect={selectIssue} router={router} />}
         </main>
       </div>
       {createOpen && <CreateIssueDialog teams={workspaceTeams} onClose={() => setCreateOpen(false)} onCreate={addIssue} />}
       {searchOpen && <SearchDialog issues={issues} teams={workspaceTeams} states={workflowStates} actions={actions} onClose={() => setSearchOpen(false)} onSelect={(issue) => { setSearchOpen(false); selectIssue(issue); }} onAction={(action) => { setSearchOpen(false); if (action.available === false) announce(action.disabledReason ?? "This action is currently unavailable."); else if (action.id === "issue.create") setCreateOpen(true); else if (action.requiresResource && !selectedIssue) announce("Select a resource before using this action."); else announce(`${action.label} is available through the shared action service.`); }} />}
-      {selectedIssue && <IssueDrawer issue={selectedIssue} teams={workspaceTeams} workflows={workspaceWorkflows} projects={workspaceProjects} states={workflowStates} onClose={closeIssue} onStateChange={updateIssueState} onComment={addComment} announce={announce} />}
+      {selectedIssue && <IssueDrawer issue={selectedIssue} teams={workspaceTeams} workflows={workspaceWorkflows} projects={workspaceProjects} states={workflowStates} currentUser={currentUser} onClose={closeIssue} onStateChange={updateIssueState} onComment={addComment} announce={announce} />}
       {toast && <div className="toast" role="status"><Check size={13} style={{ display: "inline", marginRight: 7 }} />{toast}</div>}
     </div>
   );
 }
 
-function Sidebar({ section, teams }: { section: string; teams: Team[] }) {
+function Sidebar({ section, teams, currentUser }: { section: string; teams: Team[]; currentUser: Person }) {
   return (
     <aside className="sidebar" aria-label="Workspace navigation">
       <div className="workspace-switcher"><div className="brand-mark">C</div><div className="workspace-name"><strong>Curve</strong><span>Product & Engineering</span></div><ChevronDown size={14} color="#777780" /></div>
@@ -197,7 +199,7 @@ function PageHeader({ eyebrow, title, description, children }: { eyebrow?: strin
   return <div className="page-header"><div className="page-heading">{eyebrow && <div className="eyebrow">{eyebrow}</div>}<h1>{title}</h1><p>{description}</p></div>{children && <div className="header-actions">{children}</div>}</div>;
 }
 
-function DashboardView({ issues, teams, projects, states, personal, dashboard, onSelect, router }: { issues: Issue[]; teams: Team[]; projects: Project[]; states: WorkflowState[]; personal: boolean; dashboard: DashboardData | null; onSelect: (issue: Issue) => void; router: ReturnType<typeof useRouter> }) {
+function DashboardView({ issues, teams, projects, states, personal, dashboard, currentUser, onSelect, router }: { issues: Issue[]; teams: Team[]; projects: Project[]; states: WorkflowState[]; personal: boolean; dashboard: DashboardData | null; currentUser: Person; onSelect: (issue: Issue) => void; router: ReturnType<typeof useRouter> }) {
   const mine = issues.filter((issue) => issue.assignees.some((person) => person.id === currentUser.id));
   const open = issues.filter((issue) => stateFor(issue.stateId, states).category !== "completed");
   const blocked = issues.filter((issue) => issue.blockedReason);
@@ -315,7 +317,7 @@ function SearchDialog({ issues, teams, states, actions, onClose, onSelect, onAct
 
 type IssueBlockSummary = { id: string; category: string; reason: string; startedAt: string; expectedResolutionAt?: string | null; escalationAt?: string | null; resolvedAt?: string | null; resolution?: string | null };
 
-function IssueDrawer({ issue, teams, workflows, projects, states, onClose, onStateChange, onComment, announce }: { issue: Issue; teams: Team[]; workflows: Workflow[]; projects: Project[]; states: WorkflowState[]; onClose: () => void; onStateChange: (issueId: string, stateId: string) => Promise<void>; onComment: (issueId: string, body: string) => Promise<void>; announce: (message: string) => void }) {
+function IssueDrawer({ issue, teams, workflows, projects, states, currentUser, onClose, onStateChange, onComment, announce }: { issue: Issue; teams: Team[]; workflows: Workflow[]; projects: Project[]; states: WorkflowState[]; currentUser: Person; onClose: () => void; onStateChange: (issueId: string, stateId: string) => Promise<void>; onComment: (issueId: string, body: string) => Promise<void>; announce: (message: string) => void }) {
   const [comment, setComment] = useState(""); const [comments, setComments] = useState(issue.comments); const [blocks, setBlocks] = useState<IssueBlockSummary[]>([]); const [blockReason, setBlockReason] = useState(""); const state = stateFor(issue.stateId, states);
   const workflowId = teams.find((team) => team.id === issue.teamId)?.workflowId;
   const workflow = workflows.find((candidate) => candidate.id === workflowId);
