@@ -20,6 +20,11 @@ describe("runtime environment", () => {
     expect(() => getRuntimeEnvironment({ ...validProduction, CURVE_DEMO_MODE: "true" })).toThrowError(RuntimeConfigurationError);
   });
 
+  it("rejects production when persistence mode is omitted or set to demo", () => {
+    expect(() => getRuntimeEnvironment({ ...validProduction, KANBAN_PERSISTENCE_MODE: "demo" })).toThrowError(RuntimeConfigurationError);
+    expect(() => getRuntimeEnvironment({ ...validProduction, KANBAN_PERSISTENCE_MODE: undefined })).toThrowError(RuntimeConfigurationError);
+  });
+
   it("requires a database URL for Postgres persistence", () => {
     expect(() => getRuntimeEnvironment({ ...validProduction, DATABASE_URL: undefined })).toThrowError(RuntimeConfigurationError);
   });

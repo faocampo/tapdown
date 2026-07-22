@@ -48,6 +48,7 @@ export function getRuntimeEnvironment(source: NodeJS.ProcessEnv = process.env): 
   const supabaseConfigured = Boolean(environment.NEXT_PUBLIC_SUPABASE_URL && environment.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
 
   if (environment.NODE_ENV === "production" && environment.CURVE_DEMO_MODE) issues.push("CURVE_DEMO_MODE");
+  if (environment.NODE_ENV === "production" && environment.KANBAN_PERSISTENCE_MODE !== "postgres") issues.push("KANBAN_PERSISTENCE_MODE=postgres");
   if (environment.NODE_ENV === "production" && !supabaseConfigured) issues.push("NEXT_PUBLIC_SUPABASE_URL/NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY");
   if (environment.NODE_ENV === "production" && !environment.APP_ENCRYPTION_KEY) issues.push("APP_ENCRYPTION_KEY");
   if (environment.KANBAN_PERSISTENCE_MODE === "postgres" && !environment.DATABASE_URL) issues.push("DATABASE_URL");

@@ -1,12 +1,14 @@
 import { createSupabaseServerClient } from "./server";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
-import { teams } from "@/modules/work/infrastructure/seed";
 import { getPrisma } from "@/lib/db";
 import { getRuntimeEnvironment } from "@/lib/env";
 
 export async function resolveActor(): Promise<TransitionActor> {
   const environment = getRuntimeEnvironment();
-  if (environment.CURVE_DEMO_MODE) return { userId: "u1", workspaceId: "workspace-curve", role: "admin", teamIds: teams.map((team) => team.id), teamRoles: Object.fromEntries(teams.map((team) => [team.id, "admin"])) };
+  if (environment.CURVE_DEMO_MODE) {
+    const { teams } = await import("@/modules/work/infrastructure/seed");
+    return { userId: "u1", workspaceId: "workspace-curve", role: "admin", teamIds: teams.map((team) => team.id), teamRoles: Object.fromEntries(teams.map((team) => [team.id, "admin"])) };
+  }
   const supabase = await createSupabaseServerClient();
   const { data, error } = await supabase.auth.getUser();
   if (error || !data.user) {
