@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity, Bell, Blocks, Bot, CalendarDays, Check, ChevronDown, ChevronRight, CircleDot,
+  Activity, Blocks, Bot, CalendarDays, Check, ChevronDown, ChevronRight, CircleDot,
   Command, Filter, GitBranch, Inbox, LayoutDashboard, LayoutGrid, List, MessageSquare,
   MoreHorizontal, Plus, Road, Search, Settings, Sparkles, Target, Users, FileText, X,
 } from "lucide-react";
@@ -16,6 +16,7 @@ import { AgentRunPanel } from "@/components/agent-run-panel";
 import { IssueViewControls, issueMatchesFilter } from "@/components/issue-view-controls";
 import { DemandView as PersistedDemandView } from "@/components/demand-view";
 import { ProjectUpdateComposer } from "@/components/project-update-composer";
+import { NotificationsPopover } from "@/components/notifications-popover";
 import { AvatarStack, HealthBadge, PriorityIcon, ProgressBar, WorkflowStateBadge } from "@/components/domain";
 import { formatDate } from "@/lib/utils";
 import { parseFilterAst, serializeFilterAst, type FilterAst } from "@/modules/work/application/filter";
@@ -186,7 +187,7 @@ export function WorkspaceApp() {
           <div className="breadcrumbs"><span>Curve</span><ChevronRight size={12} /><strong>{title}</strong></div>
           <div className="topbar-spacer" />
           <button className="search-trigger" onClick={() => setSearchOpen(true)} aria-label="Search workspace and actions"><Search size={14} /><span>Search workspace…</span><kbd>⌘K</kbd></button>
-          <Button variant="ghost" size="icon" aria-label="Notifications"><Bell size={16} /></Button>
+          <NotificationsPopover />
           <Button size="sm" onClick={() => setCreateOpen(true)}><Plus size={14} /> New issue <kbd style={{ background: "transparent", borderColor: "rgba(255,255,255,.3)", color: "white", boxShadow: "none" }}>C</kbd></Button>
         </header>
         <main className="content">
