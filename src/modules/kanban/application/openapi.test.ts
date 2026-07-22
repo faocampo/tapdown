@@ -21,4 +21,10 @@ describe("Kanban OpenAPI contract", () => {
     const document = curveOpenApiDocument();
     expect(document.paths["/api/v1/ui-evidence/{id}/annotations"]).toEqual(expect.objectContaining({ get: expect.any(Object), post: expect.any(Object) }));
   });
+
+  it("publishes governed agent configuration contracts", () => {
+    const document = curveOpenApiDocument();
+    expect(document.paths["/api/v1/agent/configuration"]).toEqual(expect.objectContaining({ get: expect.any(Object), post: expect.any(Object) }));
+    expect(document.components.schemas).toHaveProperty("AgentConfigurationMutation");
+  });
 });

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { forecastSchema, kanbanPolicyInputSchema, transitionIssueSchema } from "./schemas";
-import { agentRunCreateSchema, approvalDecisionSchema } from "@/modules/agent/application/schemas";
+import { agentConfigurationMutationSchema, agentRunCreateSchema, approvalDecisionSchema } from "@/modules/agent/application/schemas";
 import { filterAstSchema } from "@/modules/work/application/filter";
 import { demandCreateSchema, demandTriageSchema } from "@/modules/demand/application/schemas";
 import { customerRequestSchema, customerSchema, evidenceSchema } from "@/modules/evidence/application/customer-schemas";
@@ -20,6 +20,7 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       "/api/v1/views": { get: { operationId: "listSavedViews", summary: "List authorized saved views" }, post: { operationId: "createSavedView", summary: "Create a versioned saved view" } },
       "/api/v1/views/{id}": { patch: { operationId: "updateSavedView", summary: "Update a saved view with optimistic concurrency" } },
       "/api/v1/issues/{id}/agent-runs": { get: { operationId: "listAgentRuns", summary: "List agent runs for an issue" }, post: { operationId: "createAgentRun", summary: "Queue an isolated agent run" } },
+      "/api/v1/agent/configuration": { get: { operationId: "getAgentConfiguration", summary: "Read safe governed agent configuration" }, post: { operationId: "createAgentConfiguration", summary: "Create a provider, environment, or execution-policy version", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/AgentConfigurationMutation" } } } }, responses: { "201": { description: "Configuration created" }, "409": { description: "Configuration name or idempotency conflict" } } } },
       "/api/v1/agent-runs/{id}": { get: { operationId: "getAgentRun", summary: "Read agent run status, events, approvals, and artifacts" }, patch: { operationId: "transitionAgentRun", summary: "Transition an agent run state" } },
       "/api/v1/agent-runs/{id}/approvals": { post: { operationId: "manageAgentApproval", summary: "Request or decide a scoped agent approval" } },
       "/api/v1/architecture/snapshots": { get: { operationId: "listArchitectureSnapshots", summary: "List versioned architecture snapshots" }, post: { operationId: "createArchitectureSnapshot", summary: "Create a deterministic architecture snapshot" } },
@@ -62,6 +63,7 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       ForecastInput: z.toJSONSchema(forecastSchema, { unrepresentable: "any" }),
       SavedViewFilter: z.toJSONSchema(filterAstSchema, { unrepresentable: "any" }),
       AgentRunInput: z.toJSONSchema(agentRunCreateSchema, { unrepresentable: "any" }),
+      AgentConfigurationMutation: z.toJSONSchema(agentConfigurationMutationSchema, { unrepresentable: "any" }),
       AgentApprovalDecision: z.toJSONSchema(approvalDecisionSchema, { unrepresentable: "any" }),
       DemandCreateInput: z.toJSONSchema(demandCreateSchema, { unrepresentable: "any" }),
       DemandTriageInput: z.toJSONSchema(demandTriageSchema, { unrepresentable: "any" }),

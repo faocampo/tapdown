@@ -3,7 +3,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/lib/db";
 import { assertAuthorized, assertTeamAccess } from "@/lib/auth/authorization";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
-import { agentRunCreateSchema, approvalClassSchema, type AgentRunCreateInput } from "./schemas";
+import { agentConfigurationMutationSchema, agentRunCreateSchema, approvalClassSchema, type AgentRunCreateInput } from "./schemas";
 
 const isPostgresMode = () => process.env.KANBAN_PERSISTENCE_MODE === "postgres";
 type RunState = "queued" | "provisioning" | "running" | "awaiting_input" | "awaiting_approval" | "completed" | "failed" | "cancelled" | "expired";
@@ -16,16 +16,60 @@ function validateTransition(from: RunState, to: RunState) { if (!isValidAgentRun
 
 async function authorizeTeam(actor: TransitionActor, teamId: string) { assertTeamAccess(actor, actor.workspaceId, teamId, "agent.run.start"); }
 
+type SafeAgentConfiguration = { providers: Array<Record<string, unknown>>; environments: Array<Record<string, unknown>>; policies: Array<Record<string, unknown>> };
+const demoAgentConfiguration: SafeAgentConfiguration = { providers: [], environments: [], policies: [] };
+const configurationManager = (actor: TransitionActor) => { if (actor.role !== "admin" && actor.role !== "manager") forbidden("A team manager or workspace administrator is required."); };
+const safeProvider = (row: { id: string; name: string; provider: string; allowedScopes?: unknown; status?: string }) => ({ id: row.id, name: row.name, provider: row.provider, allowedScopes: row.allowedScopes ?? [], status: row.status ?? "active" });
+
 export async function listAgentConfiguration(actor: TransitionActor) {
-  if (actor.role !== "admin" && actor.role !== "manager") forbidden("A team manager or workspace administrator is required.");
-  if (!isPostgresMode()) return { providers: [], environments: [], policies: [] };
+  configurationManager(actor);
+  if (!isPostgresMode()) return structuredClone(demoAgentConfiguration);
   const prisma = getPrisma();
   const [providers, environments, policies] = await Promise.all([
-    prisma.agentProviderConnection.findMany({ where: { workspaceId: actor.workspaceId, status: "active" }, select: { id: true, name: true, provider: true }, orderBy: { name: "asc" } }),
-    prisma.agentEnvironment.findMany({ where: { workspaceId: actor.workspaceId, status: "active" }, select: { id: true, name: true, defaultRevision: true, maxBudgetCents: true }, orderBy: { name: "asc" } }),
-    prisma.executionPolicy.findMany({ where: { workspaceId: actor.workspaceId, isActive: true }, select: { id: true, name: true, version: true, maxBudgetCents: true }, orderBy: [{ name: "asc" }, { version: "desc" }] }),
+    prisma.agentProviderConnection.findMany({ where: { workspaceId: actor.workspaceId, status: "active" }, select: { id: true, name: true, provider: true, allowedScopes: true, status: true }, orderBy: { name: "asc" } }),
+    prisma.agentEnvironment.findMany({ where: { workspaceId: actor.workspaceId, status: "active" }, select: { id: true, name: true, repositoryUrl: true, defaultRevision: true, filesystemRoot: true, networkPolicy: true, commandPolicy: true, maxRuntimeSec: true, maxBudgetCents: true, status: true }, orderBy: { name: "asc" } }),
+    prisma.executionPolicy.findMany({ where: { workspaceId: actor.workspaceId, isActive: true }, select: { id: true, name: true, version: true, allowedProviders: true, allowedCommands: true, deniedPaths: true, approvalClasses: true, allowExternalNetwork: true, allowPullRequest: true, allowMerge: true, allowDeployment: true, maxRuntimeSec: true, maxBudgetCents: true, isActive: true }, orderBy: [{ name: "asc" }, { version: "desc" }] }),
   ]);
   return { providers, environments, policies };
+}
+
+export async function createAgentConfiguration(actor: TransitionActor, rawInput: unknown, requestId: string, idempotencyKey?: string) {
+  configurationManager(actor);
+  const input = agentConfigurationMutationSchema.parse(rawInput);
+  if (input.kind === "provider" && /(?:sk-[a-z0-9]|api[_-]?key\s*[:=]|token\s*[:=]|password\s*[:=])/i.test(input.credentialRef)) throw Object.assign(new Error("Store credentials in the configured secret manager and provide only a reference."), { code: "VALIDATION_FAILED" });
+  const payloadHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+  if (!isPostgresMode()) {
+    const id = crypto.randomUUID();
+    if (input.kind === "provider") demoAgentConfiguration.providers.push(safeProvider({ id, name: input.name, provider: input.provider, allowedScopes: input.allowedScopes }));
+    if (input.kind === "environment") demoAgentConfiguration.environments.push({ id, name: input.name, repositoryUrl: input.repositoryUrl, defaultRevision: input.defaultRevision ?? "HEAD", filesystemRoot: input.filesystemRoot, networkPolicy: input.networkPolicy, commandPolicy: input.commandPolicy, maxRuntimeSec: input.maxRuntimeSec, maxBudgetCents: input.maxBudgetCents, status: "active" });
+    if (input.kind === "policy") demoAgentConfiguration.policies.push({ id, name: input.name, version: 1, allowedProviders: input.allowedProviders, allowedCommands: input.allowedCommands, deniedPaths: input.deniedPaths, approvalClasses: input.approvalClasses, allowExternalNetwork: input.allowExternalNetwork, allowPullRequest: input.allowPullRequest, allowMerge: input.allowMerge, allowDeployment: input.allowDeployment, maxRuntimeSec: input.maxRuntimeSec, maxBudgetCents: input.maxBudgetCents, isActive: true });
+    return { id, kind: input.kind, name: input.name, status: "active" };
+  }
+  const prisma = getPrisma();
+  return prisma.$transaction(async (tx) => {
+    if (idempotencyKey) {
+      const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+      if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); }
+    }
+    const existing = input.kind === "provider" ? await tx.agentProviderConnection.findFirst({ where: { workspaceId: actor.workspaceId, name: input.name } }) : input.kind === "environment" ? await tx.agentEnvironment.findFirst({ where: { workspaceId: actor.workspaceId, name: input.name } }) : await tx.executionPolicy.findFirst({ where: { workspaceId: actor.workspaceId, name: input.name, isActive: true } });
+    if (existing) throw Object.assign(new Error("An active agent configuration with this name already exists."), { code: "CONFLICT" });
+    let response: Record<string, unknown>;
+    if (input.kind === "provider") {
+      const row = await tx.agentProviderConnection.create({ data: { workspaceId: actor.workspaceId, name: input.name, provider: input.provider, credentialRef: input.credentialRef, allowedScopes: input.allowedScopes as Prisma.InputJsonValue, createdBy: actor.userId } });
+      response = { id: row.id, kind: input.kind, name: row.name, provider: row.provider, allowedScopes: row.allowedScopes, status: row.status };
+    } else if (input.kind === "environment") {
+      const row = await tx.agentEnvironment.create({ data: { workspaceId: actor.workspaceId, name: input.name, repositoryUrl: input.repositoryUrl, defaultRevision: input.defaultRevision, filesystemRoot: input.filesystemRoot, networkPolicy: input.networkPolicy as Prisma.InputJsonValue, commandPolicy: input.commandPolicy as Prisma.InputJsonValue, maxRuntimeSec: input.maxRuntimeSec, maxBudgetCents: input.maxBudgetCents, createdBy: actor.userId } });
+      response = { id: row.id, kind: input.kind, name: row.name, repositoryUrl: row.repositoryUrl, defaultRevision: row.defaultRevision, filesystemRoot: row.filesystemRoot, networkPolicy: row.networkPolicy, commandPolicy: row.commandPolicy, maxRuntimeSec: row.maxRuntimeSec, maxBudgetCents: row.maxBudgetCents, status: row.status };
+    } else {
+      await tx.executionPolicy.updateMany({ where: { workspaceId: actor.workspaceId, name: input.name, isActive: true }, data: { isActive: false } });
+      const latest = await tx.executionPolicy.aggregate({ where: { workspaceId: actor.workspaceId, name: input.name }, _max: { version: true } });
+      const row = await tx.executionPolicy.create({ data: { workspaceId: actor.workspaceId, name: input.name, version: (latest._max.version ?? 0) + 1, isActive: true, allowedProviders: input.allowedProviders as Prisma.InputJsonValue, allowedCommands: input.allowedCommands as Prisma.InputJsonValue, deniedPaths: input.deniedPaths as Prisma.InputJsonValue, approvalClasses: input.approvalClasses as Prisma.InputJsonValue, allowExternalNetwork: input.allowExternalNetwork, allowPullRequest: input.allowPullRequest, allowMerge: input.allowMerge, allowDeployment: input.allowDeployment, maxRuntimeSec: input.maxRuntimeSec, maxBudgetCents: input.maxBudgetCents, createdBy: actor.userId } });
+      response = { id: row.id, kind: input.kind, name: row.name, version: row.version, allowedProviders: row.allowedProviders, allowedCommands: row.allowedCommands, deniedPaths: row.deniedPaths, approvalClasses: row.approvalClasses, allowExternalNetwork: row.allowExternalNetwork, allowPullRequest: row.allowPullRequest, allowMerge: row.allowMerge, allowDeployment: row.allowDeployment, maxRuntimeSec: row.maxRuntimeSec, maxBudgetCents: row.maxBudgetCents, isActive: row.isActive };
+    }
+    await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: `agent.configuration.${input.kind}.created`, newValue: { id: String(response.id), name: input.name, kind: input.kind }, requestId } });
+    if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: response as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+    return response;
+  });
 }
 
 export async function createAgentRun(actor: TransitionActor, rawInput: AgentRunCreateInput, requestId: string, idempotencyKey?: string) {
