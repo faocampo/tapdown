@@ -269,12 +269,15 @@ export class PostgresKanbanRepository {
   async demandCapability(actor: TransitionActor) { const prisma = getPrisma(); const [arrivals, deliveries, cancellations, abandoned] = await Promise.all([prisma.issue.count({ where: { workspaceId: actor.workspaceId } }), prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, deliveredAt: { not: null } } }), prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, cancelledAt: { not: null } } }), prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, exitReason: "abandoned" } })]); return { arrivals, deliveries, cancellations, abandoned, risk: arrivals > deliveries ? "demand_exceeds_capability" : "balanced" }; }
   async serviceNetwork(actor: TransitionActor) { const prisma = getPrisma(); const [workflows, relationships] = await Promise.all([prisma.workflow.findMany({ where: { workspaceId: actor.workspaceId }, include: { teams: { select: { id: true, name: true } } } }), prisma.serviceRelationship.findMany({ where: { workspaceId: actor.workspaceId } })]); const wip = await prisma.issue.groupBy({ by: ["teamId"], where: { workspaceId: actor.workspaceId, committedAt: { not: null }, deliveredAt: null, archivedAt: null }, _count: true }); return { workflows: workflows.map((workflow) => ({ id: workflow.id, name: workflow.name, teams: workflow.teams, wip: workflow.teams.reduce((sum, team) => sum + (wip.find((entry) => entry.teamId === team.id)?._count ?? 0), 0) })), relationships }; }
 
-  async createBlock(issueId: string, input: { category: string; reason: string; ownerId?: string; expectedResolutionAt?: string; escalationAt?: string; blockingIssueId?: string; externalUrl?: string }, actor: TransitionActor) {
+  async createBlock(issueId: string, input: { category: string; reason: string; ownerId?: string; expectedResolutionAt?: string; escalationAt?: string; blockingIssueId?: string; externalUrl?: string }, actor: TransitionActor, idempotencyKey?: string) {
     const prisma = getPrisma();
     return prisma.$transaction(async (tx) => {
       const issue = await tx.issue.findFirst({ where: { id: issueId, workspaceId: actor.workspaceId }, select: { id: true, teamId: true, stateId: true, blockedFromStateId: true } });
       if (!issue) throw new KanbanError("NOT_FOUND", "The issue was not found.");
       assertTeamAccess(actor, actor.workspaceId, issue.teamId, "issue.write");
+      const payloadHash = createHash("sha256").update(JSON.stringify({ issueId, input })).digest("hex");
+      if (idempotencyKey) { const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } }); if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); } }
+      if (input.ownerId) { const owner = await tx.membership.findFirst({ where: { workspaceId: actor.workspaceId, userId: input.ownerId, status: "active" }, select: { userId: true } }); if (!owner) throw new KanbanError("FORBIDDEN", "The blocker owner is not an active workspace member."); }
       if (input.blockingIssueId) {
         const linked = await tx.issue.findFirst({ where: { id: input.blockingIssueId, workspaceId: actor.workspaceId }, select: { id: true } });
         if (!linked) throw new KanbanError("FORBIDDEN", "The blocking issue is not visible in this workspace.");
@@ -283,6 +286,7 @@ export class PostgresKanbanRepository {
       if (!issue.blockedFromStateId) await tx.issue.update({ where: { id: issueId }, data: { blockedFromStateId: issue.stateId } });
       await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId, actorId: actor.userId, eventType: "issue.blocked", newValue: { blockId: block.id, category: block.category }, requestId: crypto.randomUUID() } });
       await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "kanban.block.created", aggregateType: "issue", aggregateId: issueId, payload: { issueId, blockId: block.id }, deduplicationKey: `block-created:${block.id}` } });
+      if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(block)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
       return block;
     });
   }
@@ -295,14 +299,17 @@ export class PostgresKanbanRepository {
     return prisma.issueBlock.findMany({ where: { workspaceId: actor.workspaceId, issueId }, orderBy: { startedAt: "desc" } });
   }
 
-  async resolveBlock(blockId: string, resolution: string, actor: TransitionActor) {
+  async resolveBlock(blockId: string, resolution: string, actor: TransitionActor, idempotencyKey?: string) {
     const prisma = getPrisma();
     return prisma.$transaction(async (tx) => {
       const block = await tx.issueBlock.findFirst({ where: { id: blockId, workspaceId: actor.workspaceId } });
       if (!block) throw new KanbanError("NOT_FOUND", "Blocker was not found.");
+      if (block.resolvedAt) throw new KanbanError("CONFLICT", "The blocker has already been resolved.");
       const issue = await tx.issue.findFirst({ where: { id: block.issueId, workspaceId: actor.workspaceId }, select: { id: true, teamId: true, activeFlowRunId: true } });
       if (!issue) throw new KanbanError("NOT_FOUND", "Blocked issue was not found.");
       assertTeamAccess(actor, actor.workspaceId, issue.teamId, "block.resolve");
+      const payloadHash = createHash("sha256").update(JSON.stringify({ blockId, resolution })).digest("hex");
+      if (idempotencyKey) { const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } }); if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); } }
       const now = new Date();
       const resolved = await tx.issueBlock.update({ where: { id: blockId }, data: { resolution, resolvedAt: now } });
       const remainingBlocks = await tx.issueBlock.findMany({ where: { issueId: block.issueId } });
@@ -318,18 +325,22 @@ export class PostgresKanbanRepository {
       if (!remainingBlocks.some((candidate) => !candidate.resolvedAt)) await tx.issue.update({ where: { id: block.issueId }, data: { blockedFromStateId: null } });
       await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId: block.issueId, actorId: actor.userId, eventType: "issue.unblocked", newValue: { blockId, resolution }, requestId: crypto.randomUUID() } });
       await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "kanban.block.resolved", aggregateType: "issue", aggregateId: block.issueId, payload: { issueId: block.issueId, blockId }, deduplicationKey: `block-resolved:${blockId}` } });
+      if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(resolved)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
       return resolved;
     });
   }
-  async createRelationship(input: { sourceId: string; targetId: string; type: string }, actor: TransitionActor) {
+  async createRelationship(input: { sourceId: string; targetId: string; type: string }, actor: TransitionActor, idempotencyKey?: string) {
     const prisma = getPrisma();
     return prisma.$transaction(async (tx) => {
       const issues = await tx.issue.findMany({ where: { id: { in: [input.sourceId, input.targetId] }, workspaceId: actor.workspaceId }, select: { id: true, teamId: true } });
       if (issues.length !== 2) throw new KanbanError("FORBIDDEN", "Both issues must be visible in the workspace.");
       issues.forEach((issue) => assertTeamAccess(actor, actor.workspaceId, issue.teamId, "issue.write"));
+      const payloadHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+      if (idempotencyKey) { const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } }); if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); } }
       const relationship = await tx.issueRelationship.create({ data: { workspaceId: actor.workspaceId, sourceId: input.sourceId, targetId: input.targetId, type: input.type, createdBy: actor.userId } });
       await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId: input.sourceId, actorId: actor.userId, eventType: "issue.relationship.created", newValue: { relationshipId: relationship.id, targetId: input.targetId, type: input.type }, requestId: crypto.randomUUID() } });
       await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "kanban.relationship.created", aggregateType: "issue_relationship", aggregateId: relationship.id, payload: { sourceId: input.sourceId, targetId: input.targetId, type: input.type }, deduplicationKey: `relationship-created:${relationship.id}` } });
+      if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(relationship)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
       return relationship;
     });
   }
