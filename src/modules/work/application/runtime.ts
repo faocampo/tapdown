@@ -201,7 +201,13 @@ export const workRuntime = {
       return issue;
     }
     const prisma = getPrisma();
+    const payloadHash = createHash("sha256").update(JSON.stringify({ identifier, patch, expectedVersion })).digest("hex");
     return prisma.$transaction(async (tx) => {
+      const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: requestId } } });
+      if (replay) {
+        if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" });
+        return JSON.parse(JSON.stringify(replay.response)) as Issue;
+      }
       const where: Prisma.IssueWhereInput = { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor), OR: [{ identifier }, ...(isUuid(identifier) ? [{ id: identifier }] : [])] };
       const current = await tx.issue.findFirst({ where, include: { team: { select: { id: true } } } });
       if (!current) throw Object.assign(new Error("The issue was not found."), { code: "NOT_FOUND" });
@@ -215,7 +221,9 @@ export const workRuntime = {
       const updated = await tx.issue.update({ where: { id: current.id }, data, include: issueInclude });
       await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId: current.id, actorId: actor.userId, eventType: "issue.updated", oldValue: { version: current.version }, newValue: { fields: Object.keys(patch) }, requestId } });
       await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "issue.updated", aggregateType: "issue", aggregateId: current.id, payload: { issueId: current.id, fields: Object.keys(patch) }, deduplicationKey: `issue-updated:${requestId}` } });
-      return mapIssue(updated);
+      const response = mapIssue(updated);
+      await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: requestId, payloadHash, response: JSON.parse(JSON.stringify(response)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+      return response;
     });
   },
 
@@ -228,7 +236,13 @@ export const workRuntime = {
       return comment;
     }
     const prisma = getPrisma();
+    const payloadHash = createHash("sha256").update(JSON.stringify({ identifier, body })).digest("hex");
     return prisma.$transaction(async (tx) => {
+      const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: requestId } } });
+      if (replay) {
+        if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" });
+        return JSON.parse(JSON.stringify(replay.response));
+      }
       const where: Prisma.IssueWhereInput = { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor), OR: [{ identifier }, ...(isUuid(identifier) ? [{ id: identifier }] : [])] };
       const issue = await tx.issue.findFirst({ where, select: { id: true, teamId: true } });
       if (!issue) throw Object.assign(new Error("The issue was not found."), { code: "NOT_FOUND" });
@@ -236,6 +250,7 @@ export const workRuntime = {
       const comment = await tx.comment.create({ data: { workspaceId: actor.workspaceId, issueId: issue.id, authorId: actor.userId, body: { text: body }, plaintext: body } });
       await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId: issue.id, actorId: actor.userId, eventType: "comment.created", newValue: { commentId: comment.id }, requestId } });
       await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "comment.created", aggregateType: "issue", aggregateId: issue.id, payload: { issueId: issue.id, commentId: comment.id }, deduplicationKey: `comment-created:${comment.id}` } });
+      await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: requestId, payloadHash, response: JSON.parse(JSON.stringify(comment)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
       return comment;
     });
   },
