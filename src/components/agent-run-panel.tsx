@@ -29,6 +29,7 @@ type AgentApproval = {
 type AgentEvent = { id: string; sequence: number; type: string; payload: Record<string, unknown>; createdAt: string };
 type AgentArtifact = { id: string; kind: string; uri: string; checksum?: string | null; metadata: Record<string, unknown>; createdAt: string };
 type AgentRunDetail = AgentRunSummary & { events: AgentEvent[]; approvals: AgentApproval[]; artifacts: AgentArtifact[] };
+type UIEvidenceSummary = { id: string; route: string; browser: string; environment: string; commitRevision: string; screenshotUri?: string | null; accessibilityUri?: string | null; traceUri?: string | null; redactionStatus: string; createdAt: string };
 
 function label(value: string) { return value.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()); }
 function date(value?: string | null) { return value ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : "—"; }
@@ -93,7 +94,7 @@ export function AgentRunPanel({ issueId, announce }: { issueId: string; announce
     finally { setBusy(null); }
   };
 
-  return <section className="detail-section" aria-labelledby="agent-runs-heading">
+  return <><section className="detail-section" aria-labelledby="agent-runs-heading">
     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
       <h3 id="agent-runs-heading">Agent work · {runs.length}</h3>
       {runs.some((run) => ["queued", "provisioning", "running", "awaiting_input", "awaiting_approval"].includes(run.state)) && <span className="property-hint" role="status">Live</span>}
@@ -121,5 +122,11 @@ export function AgentRunPanel({ issueId, announce }: { issueId: string; announce
         <details style={{ marginTop: 12 }}><summary style={{ cursor: "pointer", fontSize: 11, color: "var(--muted)" }}><Clock3 size={12} style={{ verticalAlign: "-2px", marginRight: 4 }} />Event trail · {selectedDetail.events.length}</summary><div style={{ marginTop: 6, display: "grid", gap: 4 }}>{selectedDetail.events.slice().reverse().map((event) => <div key={event.id} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 10, color: "var(--muted)" }}><span>{event.sequence}. {event.type}</span><time>{date(event.createdAt)}</time></div>)}</div></details>
       </div>}
     </>}
-  </section>;
+  </section><UIEvidencePanel issueId={issueId} announce={announce} /></>;
+}
+
+function UIEvidencePanel({ issueId, announce }: { issueId: string; announce: (message: string) => void }) {
+  const [evidence, setEvidence] = useState<UIEvidenceSummary[]>([]);
+  useEffect(() => { const controller = new AbortController(); const timer = window.setTimeout(() => { void fetch(`/api/v1/ui-evidence?issueId=${encodeURIComponent(issueId)}`, { cache: "no-store", signal: controller.signal }).then(async (response) => { const body = await response.json() as { data?: UIEvidenceSummary[]; error?: { message?: string } }; if (!response.ok) throw new Error(body.error?.message ?? "UI evidence could not be loaded."); setEvidence(body.data ?? []); }).catch((error) => { if (error instanceof Error && error.name !== "AbortError") announce(error.message); }); }, 0); return () => { controller.abort(); window.clearTimeout(timer); }; }, [announce, issueId]);
+  return <section className="detail-section" aria-labelledby="ui-evidence-heading"><div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}><h3 id="ui-evidence-heading">UI evidence · {evidence.length}</h3>{evidence.length > 0 && <span className="property-hint">Review before coding</span>}</div>{evidence.length === 0 ? <p className="property-hint">No screenshots, accessibility reports, or traces are linked to this issue.</p> : <div style={{ display: "grid", gap: 6 }}>{evidence.map((item) => <article className="activity-row" key={item.id}><span className="activity-dot"/><span style={{ minWidth: 0 }}><strong>{item.route}</strong><small style={{ display: "block", color: "var(--muted)" }}>{item.environment} · {item.browser} · {item.commitRevision} · {item.redactionStatus}</small><small style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 3 }}>{item.screenshotUri && <a href={item.screenshotUri} target="_blank" rel="noreferrer">Screenshot</a>}{item.accessibilityUri && <a href={item.accessibilityUri} target="_blank" rel="noreferrer">Accessibility</a>}{item.traceUri && <a href={item.traceUri} target="_blank" rel="noreferrer">Trace</a>}</small></span></article>)}</div>}</section>;
 }
