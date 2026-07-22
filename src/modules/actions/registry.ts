@@ -5,11 +5,16 @@ export type ActionContext = {
   actor: TransitionActor;
   resource: { workspaceId: string; teamId?: string; id?: string };
   requestId: string;
+  idempotencyKey?: string;
 };
 
 export type ActionDefinition<TInput extends z.ZodTypeAny = z.ZodTypeAny, TResult = unknown> = {
   id: string;
+  label: string;
+  category: "issue" | "project" | "initiative" | "view" | "kanban" | "demand" | "agent";
   description: string;
+  shortcut?: string;
+  requiresResource?: boolean;
   input: TInput;
   authorize: (context: ActionContext) => void | Promise<void>;
   execute: (input: z.infer<TInput>, context: ActionContext) => TResult | Promise<TResult>;
@@ -33,7 +38,10 @@ export function registerAction<TInput extends z.ZodTypeAny, TResult>(definition:
 }
 
 export function getAction(id: string) { return definitions.get(id); }
-export async function listActions() { await ensureCoreActions(); return [...definitions.values()].map((definition) => ({ id: definition.id, description: definition.description, reversible: definition.reversible, undo: definition.undo })); }
+export async function listActions(context?: ActionContext) {
+  await ensureCoreActions();
+  return [...definitions.values()].filter((definition) => !definition.requiresResource || context?.resource.id || context?.resource.teamId || !context).map((definition) => ({ id: definition.id, label: definition.label, category: definition.category, description: definition.description, shortcut: definition.shortcut, requiresResource: definition.requiresResource ?? false, reversible: definition.reversible, undo: definition.undo }));
+}
 
 export async function executeAction(id: string, rawInput: unknown, context: ActionContext) {
   await ensureCoreActions();

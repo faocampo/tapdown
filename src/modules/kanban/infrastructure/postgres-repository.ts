@@ -1,6 +1,6 @@
 import { getPrisma } from "@/lib/db";
 import { Prisma } from "@/generated/prisma/client";
-import { calculateFlowMetrics } from "../domain/metrics";
+import { calculateFlowMetrics, consolidateDailyMetrics } from "../domain/metrics";
 import { capacitySnapshot, evaluateSle, evaluateTransition, KanbanError, recommendWipLimit, validatePolicy } from "../domain/policy";
 import type { ClassOfService, FlowIssue, KanbanPolicy, TransitionActor, TransitionCommand } from "../domain/types";
 import type { KanbanPolicyInput } from "../application/schemas";
@@ -151,15 +151,23 @@ export class PostgresKanbanRepository {
     return { policy: { id: policy.id, version: policy.version, status: policy.status, commitmentStateId: policy.commitmentStateId, deliveryStateId: policy.deliveryStateId, sle: defaultSle }, limits: capacity.limits.map((limit) => ({ ...limit, recommendedMaxItems: recommendWipLimit(limit.currentItems, dailyWip.map((metric) => metric.endOfDayWip)) })), columns, oldestItemSeconds: Math.max(0, ...columns.flatMap((column) => column.items.map((issue) => issue.sle.ageSeconds ?? 0))), generatedAt: new Date().toISOString() };
   }
 
-  async getMetrics(teamId: string, actor: TransitionActor, classOfService?: ClassOfService, range?: { from: Date; to: Date }) {
+  async getMetrics(teamId: string, actor: TransitionActor, classOfService?: ClassOfService, range?: { from: Date; to: Date }, projectId?: string, workflowId?: string) {
     const prisma = getPrisma();
-    const team = await prisma.team.findFirst({ where: { id: teamId, workspaceId: actor.workspaceId }, select: { id: true } });
+    const team = await prisma.team.findFirst({ where: { id: teamId, workspaceId: actor.workspaceId }, select: { id: true, workflowId: true } });
     if (!team) throw new KanbanError("FORBIDDEN", "You do not have access to this team.");
+    if (!team.workflowId) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "The team has no workflow configured.");
+    if (workflowId && workflowId !== team.workflowId) throw new KanbanError("FORBIDDEN", "The requested workflow is not assigned to this team.");
     assertTeamAccess(actor, actor.workspaceId, teamId);
+    const dailyFrom = range?.from ?? new Date(Date.now() - 90 * 86_400_000);
     const [runs, activeRows] = await Promise.all([
-      prisma.issueFlowRun.findMany({ where: { teamId, classOfService, dataQuality: "exact", deliveredAt: range ? { gte: range.from, lte: range.to } : undefined }, orderBy: { committedAt: "asc" } }),
-      prisma.issue.findMany({ where: { teamId, archivedAt: null, committedAt: { not: null }, deliveredAt: null, classOfService }, include: { team: { select: { workflowId: true } } } }),
+      prisma.issueFlowRun.findMany({ where: { teamId, classOfService, dataQuality: "exact", issue: projectId ? { projectId } : undefined, deliveredAt: range ? { gte: range.from, lte: range.to } : undefined }, orderBy: { committedAt: "asc" } }),
+      prisma.issue.findMany({ where: { teamId, projectId: projectId ?? undefined, archivedAt: null, committedAt: { not: null }, deliveredAt: null, classOfService }, include: { team: { select: { workflowId: true } } } }),
     ]);
+    const dailyRows = projectId ? [] : await prisma.kanbanMetricDaily.findMany({
+      where: { teamId, workflowId: team.workflowId, classOfService, reportingDate: { gte: dailyFrom, ...(range?.to ? { lte: range.to } : {}) } },
+      select: { reportingDate: true, endOfDayWip: true, arrivals: true, commitments: true, deliveries: true, cancellations: true, blockedItems: true, accumulatedBlockedSeconds: true, lastObservedAt: true },
+      orderBy: [{ reportingDate: "asc" }, { lastObservedAt: "asc" }],
+    });
     const [transitions, statePolicies] = await Promise.all([
       prisma.issueStateTransition.findMany({ where: { flowRunId: { in: runs.map((run) => run.id) } }, orderBy: { occurredAt: "asc" } }),
       prisma.kanbanStatePolicy.findMany({ where: { policyId: { in: [...new Set(runs.map((run) => run.policyId))] }, flowKind: "active" }, select: { policyId: true, stateId: true } }),
@@ -173,8 +181,9 @@ export class PostgresKanbanRepository {
       return { issueId: run.issueId, teamId: run.teamId, workflowId: run.workflowId, classOfService: run.classOfService, committedAt: run.committedAt.toISOString(), deliveredAt: toIso(run.deliveredAt), cancelledAt: toIso(run.cancelledAt), blockedSeconds: run.blockedTimeSeconds, activeSeconds: Math.max(0, activeSeconds - run.blockedTimeSeconds), dataQuality: run.dataQuality };
     });
     const metrics = calculateFlowMetrics(samples, activeRows.map(mapIssue));
+    metrics.daily = consolidateDailyMetrics(dailyRows);
     if (range && range.to.getTime() < Date.now() - 60_000) {
-      const snapshot = await prisma.kanbanMetricDaily.findFirst({ where: { teamId, reportingDate: { lte: range.to }, classOfService }, orderBy: { reportingDate: "desc" }, select: { endOfDayWip: true } });
+      const snapshot = projectId ? null : await prisma.kanbanMetricDaily.findFirst({ where: { teamId, workflowId: team.workflowId, reportingDate: { lte: range.to }, classOfService }, orderBy: [{ reportingDate: "desc" }, { lastObservedAt: "desc" }], select: { endOfDayWip: true } });
       if (snapshot) metrics.wip = snapshot.endOfDayWip;
     }
     return metrics;
@@ -253,6 +262,14 @@ export class PostgresKanbanRepository {
       await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "kanban.block.created", aggregateType: "issue", aggregateId: issueId, payload: { issueId, blockId: block.id }, deduplicationKey: `block-created:${block.id}` } });
       return block;
     });
+  }
+
+  async listBlocks(issueId: string, actor: TransitionActor) {
+    const prisma = getPrisma();
+    const issue = await prisma.issue.findFirst({ where: { id: issueId, workspaceId: actor.workspaceId }, select: { teamId: true } });
+    if (!issue) throw new KanbanError("NOT_FOUND", "The issue was not found.");
+    assertTeamAccess(actor, actor.workspaceId, issue.teamId, "issue.read");
+    return prisma.issueBlock.findMany({ where: { workspaceId: actor.workspaceId, issueId }, orderBy: { startedAt: "desc" } });
   }
 
   async resolveBlock(blockId: string, resolution: string, actor: TransitionActor) {

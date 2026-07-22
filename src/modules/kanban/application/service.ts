@@ -158,8 +158,8 @@ export class KanbanApplicationService {
 
   private legacyTransition(issue: FlowIssue, toStateId: string) { issue.stateId = toStateId; issue.version += 1; issue.currentStateEnteredAt = new Date().toISOString(); return { issue, decision: null, capacity: null }; }
 
-  getMetrics(teamId: string, filters: { classOfService?: string; from?: Date; to?: Date } = {}) {
-    const issues = kanbanStore.issues.filter((issue) => issue.teamId === teamId && (!filters.classOfService || issue.classOfService === filters.classOfService));
+  getMetrics(teamId: string, filters: { workflowId?: string; projectId?: string; classOfService?: string; from?: Date; to?: Date } = {}) {
+    const issues = kanbanStore.issues.filter((issue) => issue.teamId === teamId && (!filters.projectId || (issue as FlowIssue & { projectId?: string }).projectId === filters.projectId) && (!filters.classOfService || issue.classOfService === filters.classOfService));
     const samples = kanbanStore.metricSamples.filter((sample) => sample.teamId === teamId && (!filters.classOfService || sample.classOfService === filters.classOfService));
     const metrics = calculateFlowMetrics(samples, issues);
     const previous = calculateFlowMetrics(samples.slice(0, Math.floor(samples.length / 2)), []);

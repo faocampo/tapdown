@@ -26,14 +26,15 @@ async function projectKanbanTransition(event: ClaimedEvent) {
       const payload = event.payload as { occurredAt?: string; openedFlowRun?: boolean; delivered?: boolean; cancelled?: boolean };
       const occurredAt = payload.occurredAt ? new Date(payload.occurredAt) : new Date();
       const reportingDate = new Date(`${bucketDate(occurredAt, issue.workspace.timezone)}T00:00:00.000Z`);
-      const [wip, blocked] = await Promise.all([
+      const [wip, blockedItems, blockedSeconds] = await Promise.all([
         tx.issue.count({ where: { teamId: issue.teamId, committedAt: { not: null }, deliveredAt: null, archivedAt: null } }),
-        tx.issueBlock.count({ where: { workspaceId: issue.workspaceId, issueId: issue.id, resolvedAt: null } }),
+        tx.issueBlock.count({ where: { workspaceId: issue.workspaceId, issue: { teamId: issue.teamId }, resolvedAt: null } }),
+        tx.issueFlowRun.aggregate({ where: { teamId: issue.teamId }, _sum: { blockedTimeSeconds: true } }),
       ]);
       await tx.kanbanMetricDaily.upsert({
         where: { workspaceId_teamId_workflowId_reportingDate_stateId_classOfService: { workspaceId: issue.workspaceId, teamId: issue.teamId, workflowId: issue.team.workflowId, reportingDate, stateId: issue.stateId, classOfService: issue.classOfService } },
-        update: { endOfDayWip: wip, commitments: { increment: payload.openedFlowRun ? 1 : 0 }, deliveries: { increment: payload.delivered ? 1 : 0 }, cancellations: { increment: payload.cancelled ? 1 : 0 }, blockedItems: blocked },
-        create: { workspaceId: issue.workspaceId, teamId: issue.teamId, workflowId: issue.team.workflowId, reportingDate, stateId: issue.stateId, classOfService: issue.classOfService, endOfDayWip: wip, commitments: payload.openedFlowRun ? 1 : 0, deliveries: payload.delivered ? 1 : 0, cancellations: payload.cancelled ? 1 : 0, blockedItems: blocked },
+        update: { endOfDayWip: wip, commitments: { increment: payload.openedFlowRun ? 1 : 0 }, deliveries: { increment: payload.delivered ? 1 : 0 }, cancellations: { increment: payload.cancelled ? 1 : 0 }, blockedItems, accumulatedBlockedSeconds: blockedSeconds._sum.blockedTimeSeconds ?? 0, lastObservedAt: occurredAt },
+        create: { workspaceId: issue.workspaceId, teamId: issue.teamId, workflowId: issue.team.workflowId, reportingDate, stateId: issue.stateId, classOfService: issue.classOfService, endOfDayWip: wip, commitments: payload.openedFlowRun ? 1 : 0, deliveries: payload.delivered ? 1 : 0, cancellations: payload.cancelled ? 1 : 0, blockedItems, accumulatedBlockedSeconds: blockedSeconds._sum.blockedTimeSeconds ?? 0, lastObservedAt: occurredAt },
       });
       if (payload.delivered) await tx.forecastCache.deleteMany({ where: { workspaceId: issue.workspaceId, teamId: issue.teamId, workflowId: issue.team.workflowId } });
       if (issue.committedAt && !issue.deliveredAt) {
@@ -51,6 +52,24 @@ async function projectKanbanTransition(event: ClaimedEvent) {
   }
 }
 
+async function projectIssueArrival(event: ClaimedEvent) {
+  const prisma = getPrisma();
+  await prisma.$transaction(async (tx) => {
+    const issue = await tx.issue.findUnique({ where: { id: event.aggregate_id }, include: { workspace: { select: { timezone: true } }, team: { select: { id: true, workflowId: true } } } });
+    if (!issue?.team.workflowId) return;
+    const policy = await tx.kanbanPolicy.findFirst({ where: { workspaceId: issue.workspaceId, workflowId: issue.team.workflowId, status: { in: ["observing", "enforced"] } }, orderBy: { version: "desc" } });
+    if (!policy) return;
+    await tx.workerCheckpoint.create({ data: { workspaceId: issue.workspaceId, key: `outbox:${event.id}`, cursor: { eventId: event.id, eventType: event.event_type } } });
+    const reportingDate = new Date(`${bucketDate(issue.createdAt, issue.workspace.timezone)}T00:00:00.000Z`);
+    const wip = await tx.issue.count({ where: { teamId: issue.team.id, committedAt: { not: null }, deliveredAt: null, archivedAt: null } });
+    await tx.kanbanMetricDaily.upsert({
+      where: { workspaceId_teamId_workflowId_reportingDate_stateId_classOfService: { workspaceId: issue.workspaceId, teamId: issue.team.id, workflowId: issue.team.workflowId, reportingDate, stateId: issue.stateId, classOfService: issue.classOfService } },
+      update: { arrivals: { increment: 1 }, endOfDayWip: wip, lastObservedAt: issue.createdAt },
+      create: { workspaceId: issue.workspaceId, teamId: issue.team.id, workflowId: issue.team.workflowId, reportingDate, stateId: issue.stateId, classOfService: issue.classOfService, arrivals: 1, endOfDayWip: wip, lastObservedAt: issue.createdAt },
+    });
+  });
+}
+
 export async function pollOutboxOnce(workerId: string, batchSize = 50) {
   const prisma = getPrisma();
   const events = await prisma.$queryRaw<ClaimedEvent[]>(Prisma.sql`select * from public.claim_outbox_events(${workerId}, ${batchSize}, 30)`);
@@ -66,6 +85,7 @@ export async function pollOutboxOnce(workerId: string, batchSize = 50) {
     };
     try {
       if (event.event_type === "kanban.issue.transitioned") await projectKanbanTransition(event);
+      if (event.event_type === "issue.created") await projectIssueArrival(event);
       await processJob({ id: event.id, type: event.event_type, attempt: event.attempts, workspaceId: event.workspace_id, payload: event.payload } satisfies Job, context);
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown projection error";

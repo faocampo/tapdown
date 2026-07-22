@@ -23,6 +23,7 @@ const handlers: Record<string, (job: Job, context: JobContext) => Promise<void>>
   "search.index": async (job, context) => context.log({ event: "search_index_requested", workspace_id: job.workspaceId, job_id: job.id }),
   "saved_view.created": async (job, context) => context.log({ event: "saved_view_created", workspace_id: job.workspaceId, job_id: job.id }),
   "saved_view.updated": async (job, context) => context.log({ event: "saved_view_updated", workspace_id: job.workspaceId, job_id: job.id }),
+  "issue.created": async (job, context) => context.log({ event: "issue_arrival_projected", workspace_id: job.workspaceId, job_id: job.id }),
   "gitlab.event": async (job, context) => context.log({ event: "gitlab_event_processing", workspace_id: job.workspaceId, job_id: job.id }),
   "slack.delivery": async (job, context) => context.log({ event: "slack_delivery_processing", workspace_id: job.workspaceId, job_id: job.id }),
   "integration.webhook.received": async (job, context) => context.log({ event: "integration_webhook_normalized", workspace_id: job.workspaceId, job_id: job.id, provider: (job.payload as { provider?: string }).provider, normalized: (job.payload as { normalized?: unknown }).normalized }),

@@ -188,6 +188,19 @@ export interface FlowMetrics {
   flowEfficiency: number | null;
   percentiles: Record<"p50" | "p70" | "p85" | "p95", number | null>;
   dataQuality: { exact: number; estimated: number; unavailable: number };
+  daily: DailyFlowMetric[];
+}
+
+export interface DailyFlowMetric {
+  date: string;
+  wip: number;
+  arrivals: number;
+  commitments: number;
+  deliveries: number;
+  cancellations: number;
+  blockedItems: number;
+  blockedSeconds: number;
+  dataQuality: DataQuality;
 }
 
 export interface DailyThroughput {
