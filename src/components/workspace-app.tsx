@@ -47,6 +47,7 @@ export function WorkspaceApp() {
   const [actions, setActions] = useState<ActionItem[]>([]);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [currentUser, setCurrentUser] = useState<Person>(fallbackUser);
+  const [workspace, setWorkspace] = useState(() => ({ name: "Curve", slug: pathname.split("/")[2] || "curve" }));
   const [selectedIssue, setSelectedIssue] = useState<Issue | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -90,7 +91,7 @@ export function WorkspaceApp() {
     void Promise.all([fetch("/api/v1/bootstrap", { cache: "no-store" }), fetch("/api/v1/projects", { cache: "no-store" }), fetch("/api/v1/initiatives", { cache: "no-store" }), fetch("/api/v1/actions", { cache: "no-store" })]).then(async ([bootstrapResponse, projectsResponse, initiativesResponse, actionsResponse]) => {
       if (!bootstrapResponse.ok || !projectsResponse.ok || !initiativesResponse.ok || !actionsResponse.ok) throw new Error("Workspace context could not be loaded.");
       const [bootstrapBody, projectsBody, initiativesBody, actionsBody] = await Promise.all([bootstrapResponse.json(), projectsResponse.json(), initiativesResponse.json(), actionsResponse.json()]) as [{ data?: BootstrapData }, { data?: Project[] }, { data?: Initiative[] }, { data?: ActionItem[] }];
-      if (active) { setCurrentUser(bootstrapBody.data?.actor ?? fallbackUser); setWorkspaceTeams(bootstrapBody.data?.teams ?? []); setWorkspaceWorkflows(bootstrapBody.data?.workflows ?? []); setWorkspaceProjects(projectsBody.data ?? []); setWorkspaceInitiatives(initiativesBody.data ?? []); setActions(actionsBody.data ?? []); }
+      if (active) { if (bootstrapBody.data?.workspace) setWorkspace((current) => ({ ...current, name: bootstrapBody.data!.workspace.name })); setCurrentUser(bootstrapBody.data?.actor ?? fallbackUser); setWorkspaceTeams(bootstrapBody.data?.teams ?? []); setWorkspaceWorkflows(bootstrapBody.data?.workflows ?? []); setWorkspaceProjects(projectsBody.data ?? []); setWorkspaceInitiatives(initiativesBody.data ?? []); setActions(actionsBody.data ?? []); }
     }).catch((error) => { if (active) announce(error instanceof Error ? error.message : "Workspace context could not be loaded."); });
     return () => { active = false; };
   }, [announce]);
@@ -147,7 +148,7 @@ export function WorkspaceApp() {
 
   return (
     <div className="app-shell">
-      <Sidebar section={section} teams={workspaceTeams} currentUser={currentUser} />
+      <Sidebar section={section} teams={workspaceTeams} currentUser={currentUser} workspace={workspace} />
       <div className="main-shell">
         <header className="topbar">
           <div className="breadcrumbs"><span>Curve</span><ChevronRight size={12} /><strong>{title}</strong></div>
@@ -157,14 +158,14 @@ export function WorkspaceApp() {
           <Button size="sm" onClick={() => setCreateOpen(true)}><Plus size={14} /> New issue <kbd style={{ background: "transparent", borderColor: "rgba(255,255,255,.3)", color: "white", boxShadow: "none" }}>C</kbd></Button>
         </header>
         <main className="content">
-          {section === "issues" && <IssuesView issues={issues} teams={workspaceTeams} states={workflowStates} onSelect={selectIssue} />}
+          {section === "issues" && <IssuesView issues={issues} teams={workspaceTeams} states={workflowStates} workspaceSlug={workspace.slug} onSelect={selectIssue} />}
           {section === "roadmap" && <RoadmapView initiatives={workspaceInitiatives} projects={workspaceProjects} teams={workspaceTeams} />}
           {section === "initiatives" && <InitiativesView initiatives={workspaceInitiatives} />}
           {section === "demand" && <DemandView teams={workspaceTeams} announce={announce} />}
           {section === "settings" && <SettingsView announce={announce} />}
           {section === "flow" && <KanbanFlowView announce={announce} />}
-          {(section === "dashboard" || section === "my-work") && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal={section === "my-work"} dashboard={dashboard} currentUser={currentUser} onSelect={selectIssue} router={router} />}
-          {!navItems.some((item) => item.key === section) && section !== "settings" && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal dashboard={dashboard} currentUser={currentUser} onSelect={selectIssue} router={router} />}
+          {(section === "dashboard" || section === "my-work") && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal={section === "my-work"} dashboard={dashboard} currentUser={currentUser} workspaceSlug={workspace.slug} workspaceTeamCount={workspaceTeams.length} onSelect={selectIssue} router={router} />}
+          {!navItems.some((item) => item.key === section) && section !== "settings" && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal dashboard={dashboard} currentUser={currentUser} workspaceSlug={workspace.slug} workspaceTeamCount={workspaceTeams.length} onSelect={selectIssue} router={router} />}
         </main>
       </div>
       {createOpen && <CreateIssueDialog teams={workspaceTeams} onClose={() => setCreateOpen(false)} onCreate={addIssue} />}
@@ -175,19 +176,19 @@ export function WorkspaceApp() {
   );
 }
 
-function Sidebar({ section, teams, currentUser }: { section: string; teams: Team[]; currentUser: Person }) {
+function Sidebar({ section, teams, currentUser, workspace }: { section: string; teams: Team[]; currentUser: Person; workspace: { name: string; slug: string } }) {
   return (
     <aside className="sidebar" aria-label="Workspace navigation">
-      <div className="workspace-switcher"><div className="brand-mark">C</div><div className="workspace-name"><strong>Curve</strong><span>Product & Engineering</span></div><ChevronDown size={14} color="#777780" /></div>
+      <div className="workspace-switcher"><div className="brand-mark">C</div><div className="workspace-name"><strong>{workspace.name}</strong><span>Product & Engineering</span></div><ChevronDown size={14} color="#777780" /></div>
       <nav className="sidebar-nav">
-        {navItems.map(({ key, label, icon: Icon }) => <Link key={key} href={`/w/curve/${key}`} className={`nav-item ${section === key ? "active" : ""}`}><Icon size={15} /><span>{label}</span>{key === "my-work" && <span className="badge-count">8</span>}</Link>)}
+        {navItems.map(({ key, label, icon: Icon }) => <Link key={key} href={`/w/${workspace.slug}/${key}`} className={`nav-item ${section === key ? "active" : ""}`}><Icon size={15} /><span>{label}</span></Link>)}
       </nav>
       <div className="sidebar-label">Teams</div>
       <nav className="sidebar-nav">
-        {teams.map((team) => <Link href={`/w/curve/issues?team=${team.key}`} className="nav-item" key={team.id}><span className="team-dot" style={{ background: team.color }} /><span>{team.name}</span></Link>)}
+        {teams.map((team) => <Link href={`/w/${workspace.slug}/issues?team=${team.key}`} className="nav-item" key={team.id}><span className="team-dot" style={{ background: team.color }} /><span>{team.name}</span></Link>)}
       </nav>
       <div className="sidebar-bottom">
-        <Link href="/w/curve/settings" className={`nav-item ${section === "settings" ? "active" : ""}`}><Settings size={15} /><span>Settings</span></Link>
+        <Link href={`/w/${workspace.slug}/settings`} className={`nav-item ${section === "settings" ? "active" : ""}`}><Settings size={15} /><span>Settings</span></Link>
         <button className="nav-item" style={{ border: 0, width: "100%", background: "transparent" }}><Command size={15} /><span>Keyboard shortcuts</span><kbd>?</kbd></button>
         <div className="sidebar-profile"><span className="avatar" style={{ margin: 0, background: currentUser.color }}>{currentUser.initials}</span><div className="profile-text"><strong>{currentUser.name}</strong><span>Authenticated workspace member</span></div><MoreHorizontal size={14} color="#777780" /></div>
       </div>
@@ -199,7 +200,7 @@ function PageHeader({ eyebrow, title, description, children }: { eyebrow?: strin
   return <div className="page-header"><div className="page-heading">{eyebrow && <div className="eyebrow">{eyebrow}</div>}<h1>{title}</h1><p>{description}</p></div>{children && <div className="header-actions">{children}</div>}</div>;
 }
 
-function DashboardView({ issues, teams, projects, states, personal, dashboard, currentUser, onSelect, router }: { issues: Issue[]; teams: Team[]; projects: Project[]; states: WorkflowState[]; personal: boolean; dashboard: DashboardData | null; currentUser: Person; onSelect: (issue: Issue) => void; router: ReturnType<typeof useRouter> }) {
+function DashboardView({ issues, teams, projects, states, personal, dashboard, currentUser, workspaceSlug, workspaceTeamCount, onSelect, router }: { issues: Issue[]; teams: Team[]; projects: Project[]; states: WorkflowState[]; personal: boolean; dashboard: DashboardData | null; currentUser: Person; workspaceSlug: string; workspaceTeamCount: number; onSelect: (issue: Issue) => void; router: ReturnType<typeof useRouter> }) {
   const mine = issues.filter((issue) => issue.assignees.some((person) => person.id === currentUser.id));
   const open = issues.filter((issue) => stateFor(issue.stateId, states).category !== "completed");
   const blocked = issues.filter((issue) => issue.blockedReason);
@@ -213,10 +214,10 @@ function DashboardView({ issues, teams, projects, states, personal, dashboard, c
         <Button variant="secondary" size="sm"><CalendarDays size={14} /> Last 30 days</Button>
       </PageHeader>
       <div className="metric-grid">
-        <Metric icon={CircleDot} label={personal ? "Assigned to me" : "Open work"} value={personal ? mine.length : open.length} foot="Live workspace query" onClick={() => router.push("/w/curve/issues")} />
+        <Metric icon={CircleDot} label={personal ? "Assigned to me" : "Open work"} value={personal ? mine.length : open.length} foot="Live workspace query" onClick={() => router.push(`/w/${workspaceSlug}/issues`)} />
         <Metric icon={Activity} label="Completed in loaded window" value={dashboard?.completedCount ?? completed.length} foot={dashboard ? "Authoritative workspace query" : "Loading workspace query"} positive />
-        <Metric icon={CircleDot} label="Blocked" value={dashboard?.blockedCount ?? blocked.length} foot={(dashboard?.blockedCount ?? blocked.length) ? "Needs attention" : "No blockers"} onClick={() => router.push("/w/curve/issues?state=blocked")} />
-        <Metric icon={CalendarDays} label="Overdue" value={overdue.length} foot="Across 3 teams" onClick={() => router.push("/w/curve/issues?due=overdue")} />
+        <Metric icon={CircleDot} label="Blocked" value={dashboard?.blockedCount ?? blocked.length} foot={(dashboard?.blockedCount ?? blocked.length) ? "Needs attention" : "No blockers"} onClick={() => router.push(`/w/${workspaceSlug}/issues?state=blocked`)} />
+        <Metric icon={CalendarDays} label="Overdue" value={overdue.length} foot={`Across ${workspaceTeamCount} team${workspaceTeamCount === 1 ? "" : "s"}`} onClick={() => router.push(`/w/${workspaceSlug}/issues?due=overdue`)} />
       </div>
       <div className="dashboard-grid">
         <section className="panel"><div className="panel-header"><h2>Issue throughput</h2><span>{dashboard ? `Completed · last 30 days · ${dashboard.flow.throughput}` : "Loading persisted history"}</span></div>{daily.length ? <><div className="chart-area" aria-label="30-day throughput bar chart">{daily.map((day) => <span className="chart-bar" title={`${day.date}: ${day.deliveries} deliveries`} style={{ height: `${Math.max(4, day.deliveries / maxDeliveries * 100)}%` }} key={day.date} />)}</div><div className="chart-labels"><span>{daily[0]?.date}</span><span>{daily[Math.floor(daily.length / 3)]?.date}</span><span>{daily[Math.floor(daily.length * 2 / 3)]?.date}</span><span>{daily[daily.length - 1]?.date}</span></div></> : <div className="empty-chart">No persisted daily delivery history is available yet.</div>}</section>
@@ -232,19 +233,19 @@ function Metric({ icon: Icon, label, value, foot, positive, onClick }: { icon: t
   return <button className="metric-card" style={{ textAlign: "left" }} onClick={onClick}><div className="metric-label"><Icon size={14} />{label}</div><div className="metric-value">{value}</div><div className={`metric-foot ${positive ? "positive" : ""}`}>{foot}</div></button>;
 }
 
-function IssuesView({ issues, teams, states, onSelect }: { issues: Issue[]; teams: Team[]; states: WorkflowState[]; onSelect: (issue: Issue) => void }) {
+function IssuesView({ issues, teams, states, workspaceSlug, onSelect }: { issues: Issue[]; teams: Team[]; states: WorkflowState[]; workspaceSlug: string; onSelect: (issue: Issue) => void }) {
   const router = useRouter(); const params = useSearchParams();
   const query = params.get("q") ?? ""; const teamFilter = params.get("team");
   const [view, setView] = useState<"list" | "board">(params.get("layout") === "board" ? "board" : "list");
   const filtered = issues.filter((issue) => (!teamFilter || issue.teamId === teamFilter || teams.find((team) => team.id === issue.teamId)?.key === teamFilter) && `${issue.identifier} ${issue.title}`.toLowerCase().includes(query.toLowerCase()));
-  const updateQuery = (value: string) => { const next = new URLSearchParams(params.toString()); if (value.trim()) next.set("q", value); else next.delete("q"); router.replace(`/w/curve/issues${next.toString() ? `?${next.toString()}` : ""}`, { scroll: false }); };
-  const updateLayout = (value: "list" | "board") => { setView(value); const next = new URLSearchParams(params.toString()); next.set("layout", value); router.replace(`/w/curve/issues?${next.toString()}`, { scroll: false }); };
+  const updateQuery = (value: string) => { const next = new URLSearchParams(params.toString()); if (value.trim()) next.set("q", value); else next.delete("q"); router.replace(`/w/${workspaceSlug}/issues${next.toString() ? `?${next.toString()}` : ""}`, { scroll: false }); };
+  const updateLayout = (value: "list" | "board") => { setView(value); const next = new URLSearchParams(params.toString()); next.set("layout", value); router.replace(`/w/${workspaceSlug}/issues?${next.toString()}`, { scroll: false }); };
   return (
     <div className="page page-wide">
       <PageHeader title="Issues" description="Plan, track, and move work forward across every team.">
         <div className="segmented"><button className={view === "list" ? "active" : ""} onClick={() => updateLayout("list")}><List size={13} style={{ display: "inline", marginRight: 5 }} />List</button><button className={view === "board" ? "active" : ""} onClick={() => updateLayout("board")}><LayoutGrid size={13} style={{ display: "inline", marginRight: 5 }} />Board</button></div>
       </PageHeader>
-      <div className="toolbar"><Button variant="ghost" size="sm"><Filter size={13} /> Filter</Button><Button variant="ghost" size="sm"><SlidersHorizontal size={13} /> Display</Button><span className="toolbar-divider" /><div style={{ position: "relative" }}><Search size={13} style={{ position: "absolute", left: 9, top: 8, color: "var(--faint)" }} /><input aria-label="Filter issues" value={query} onChange={(event) => updateQuery(event.target.value)} className="field" placeholder="Filter issues…" style={{ height: 30, width: 190, padding: "0 8px 0 28px", fontSize: 11 }} /></div>{teamFilter && <button className="filter-chip" onClick={() => { const next = new URLSearchParams(params.toString()); next.delete("team"); router.replace(`/w/curve/issues${next.toString() ? `?${next.toString()}` : ""}`, { scroll: false }); }}>Team filter <X size={11} /></button>}<span className="toolbar-count">{filtered.length} issues</span></div>
+      <div className="toolbar"><Button variant="ghost" size="sm"><Filter size={13} /> Filter</Button><Button variant="ghost" size="sm"><SlidersHorizontal size={13} /> Display</Button><span className="toolbar-divider" /><div style={{ position: "relative" }}><Search size={13} style={{ position: "absolute", left: 9, top: 8, color: "var(--faint)" }} /><input aria-label="Filter issues" value={query} onChange={(event) => updateQuery(event.target.value)} className="field" placeholder="Filter issues…" style={{ height: 30, width: 190, padding: "0 8px 0 28px", fontSize: 11 }} /></div>{teamFilter && <button className="filter-chip" onClick={() => { const next = new URLSearchParams(params.toString()); next.delete("team"); router.replace(`/w/${workspaceSlug}/issues${next.toString() ? `?${next.toString()}` : ""}`, { scroll: false }); }}>Team filter <X size={11} /></button>}<span className="toolbar-count">{filtered.length} issues</span></div>
       {view === "list" ? <IssueList issues={filtered} teams={teams} states={states} onSelect={onSelect} /> : <IssueBoard issues={filtered} states={states} onSelect={onSelect} />}
     </div>
   );
