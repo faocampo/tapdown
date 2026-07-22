@@ -47,7 +47,7 @@ export function getAction(id: string) { return definitions.get(id); }
 export async function listActions(context?: ActionContext) {
   await ensureCoreActions();
   return Promise.all([...definitions.values()].map(async (definition) => {
-    const availability = context && definition.availability ? await definition.availability(context) : context && definition.requiresResource && !context.resource.id && !context.resource.teamId ? { available: false as const, reason: "Select a workspace resource first." } : { available: true as const };
+    const availability = context && definition.availability ? await definition.availability(context) : context && definition.requiresResource && !context.resource.id ? { available: false as const, reason: "Select a workspace resource first." } : { available: true as const };
     return { id: definition.id, label: definition.label, category: definition.category, description: definition.description, shortcut: definition.shortcut, requiresResource: definition.requiresResource ?? false, available: availability.available, disabledReason: availability.available ? undefined : availability.reason, auditEventType: definition.auditEventType, optimisticPolicy: definition.optimisticPolicy ?? "none", reversible: definition.reversible, undo: definition.undo, compensatingAction: definition.compensatingAction };
   }));
 }

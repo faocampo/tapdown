@@ -118,6 +118,19 @@ export function WorkspaceApp() {
     return () => { active = false; };
   }, [announce]);
 
+  useEffect(() => {
+    const teamId = selectedIssue?.teamId ?? workspaceTeams[0]?.id;
+    if (!teamId) return;
+    let active = true;
+    const params = new URLSearchParams({ teamId });
+    if (selectedIssue?.id) params.set("resourceId", selectedIssue.id);
+    void fetch(`/api/v1/actions?${params.toString()}`, { cache: "no-store" }).then(async (response) => {
+      const body = await response.json() as { data?: ActionItem[] };
+      if (active && response.ok) setActions(body.data ?? []);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [selectedIssue?.id, selectedIssue?.teamId, workspaceTeams]);
+
   useEffect(() => { let active = true; void fetch("/api/v1/dashboard", { cache: "no-store" }).then(async (response) => { if (!response.ok) return; const body = await response.json() as { data?: DashboardData }; if (active && body.data) setDashboard(body.data); }).catch(() => undefined); return () => { active = false; }; }, []);
 
   useEffect(() => {
@@ -147,12 +160,19 @@ export function WorkspaceApp() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [closeIssue]);
 
+  const executeWorkspaceAction = async (actionId: string, input: unknown, resource: { teamId?: string; id?: string } = {}) => {
+    const response = await fetch("/api/v1/actions", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ actionId, input, resource }) });
+    const body = await response.json() as { data?: unknown; error?: { message?: string } };
+    if (!response.ok) throw new Error(body.error?.message ?? `${actionId} failed.`);
+    return body.data;
+  };
+
   const addIssue = async (draft: { title: string; teamId: string; priority: Priority; description: string }) => {
     try {
-      const response = await fetch("/api/v1/issues", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ teamId: draft.teamId, title: draft.title, description: draft.description, priority: draft.priority, assigneeIds: [], labelIds: [] }) });
-      const body = await response.json() as { data?: Issue; error?: { message?: string } };
-      if (!response.ok || !body.data) throw new Error(body.error?.message ?? "Issue creation failed.");
-      setIssues((current) => [body.data!, ...current]); setCreateOpen(false); setSelectedIssue(body.data); announce(`${body.data.identifier} created`);
+      const data = await executeWorkspaceAction("issue.create", { teamId: draft.teamId, title: draft.title, description: draft.description, priority: draft.priority, assigneeIds: [], labelIds: [] }, { teamId: draft.teamId });
+      const created = data as Issue;
+      if (!created?.id) throw new Error("Issue creation returned no issue.");
+      setIssues((current) => [created, ...current]); setCreateOpen(false); setSelectedIssue(created); announce(`${created.identifier} created`);
     } catch (error) { announce(error instanceof Error ? error.message : "Issue creation failed."); }
   };
 
@@ -163,9 +183,9 @@ export function WorkspaceApp() {
     setIssues((current) => current.map((issue) => issue.id === issueId ? optimistic : issue));
     setSelectedIssue((current) => current?.id === issueId ? optimistic : current);
     try {
-      const response = await fetch(`/api/v1/issues/${issueId}/transition`, { method: "POST", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ toStateId: stateId, expectedVersion: original.version ?? 1 }) });
-      const body = await response.json() as { error?: { message?: string } };
-      if (!response.ok) throw new Error(body.error?.message ?? "The transition was rejected.");
+      const data = await executeWorkspaceAction("issue.transition", { issueId, toStateId: stateId, expectedVersion: original.version ?? 1 }, { teamId: original.teamId, id: issueId }) as { issue?: Issue };
+      const updated = data.issue;
+      if (updated) { setIssues((current) => current.map((issue) => issue.id === issueId ? updated : issue)); setSelectedIssue((current) => current?.id === issueId ? updated : current); }
       announce(`Issue moved to ${stateFor(stateId, workflowStates).name}`);
     } catch (error) {
       setIssues((current) => current.map((issue) => issue.id === issueId ? original : issue));
@@ -175,9 +195,36 @@ export function WorkspaceApp() {
   };
 
   const addComment = async (issueId: string, body: string) => {
-    const response = await fetch(`/api/v1/issues/${issueId}/comments`, { method: "POST", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ body }) });
-    const payload = await response.json() as { error?: { message?: string } };
-    if (!response.ok) throw new Error(payload.error?.message ?? "Comment creation failed.");
+    const issue = issues.find((candidate) => candidate.id === issueId) ?? selectedIssue;
+    await executeWorkspaceAction("issue.comment", { identifier: issue?.identifier ?? issueId, body }, { teamId: issue?.teamId, id: issueId });
+  };
+
+  const handleAction = async (action: ActionItem) => {
+    setSearchOpen(false);
+    if (action.available === false) { announce(action.disabledReason ?? "This action is currently unavailable."); return; }
+    if (action.id === "issue.create") { setCreateOpen(true); return; }
+    if (["issue.update", "issue.comment", "issue.transition"].includes(action.id)) {
+      if (!selectedIssue) { announce("Select an issue before using this action."); return; }
+      selectIssue(selectedIssue);
+      announce(`${action.label} is ready in the issue drawer.`);
+      return;
+    }
+    if (action.id === "kanban.pull-next") {
+      const teamId = selectedIssue?.teamId ?? workspaceTeams[0]?.id;
+      if (!teamId) { announce("Select a team before pulling work."); return; }
+      try {
+        const data = await executeWorkspaceAction(action.id, { teamId }, { teamId }) as { issue?: Issue } | null;
+        if (!data?.issue) { announce("No eligible replenishment candidate is available."); return; }
+        setIssues((current) => current.map((issue) => issue.id === data.issue!.id ? data.issue! : issue));
+        setSelectedIssue((current) => current?.id === data.issue!.id ? data.issue! : current);
+        announce(`${data.issue.identifier} pulled into commitment.`);
+      } catch (error) { announce(error instanceof Error ? error.message : "Pull next failed."); }
+      return;
+    }
+    if (action.id === "demand.triage") { router.push(`/w/${workspace.slug}/demand`); announce("Demand inbox opened for triage."); return; }
+    if (["review.create", "policy.activate"].includes(action.id)) { router.push(`/w/${workspace.slug}/flow`); announce("Kanban flow opened for this action."); return; }
+    if (action.id === "view.create") { router.push(`/w/${workspace.slug}/issues`); announce("Issues opened so you can save the current view."); return; }
+    announce(`${action.label} requires its governed workspace surface.`);
   };
 
   const title = section === "my-work" ? "My work" : section[0].toUpperCase() + section.slice(1);
@@ -208,7 +255,7 @@ export function WorkspaceApp() {
         </main>
       </div>
       {createOpen && <CreateIssueDialog teams={workspaceTeams} onClose={() => setCreateOpen(false)} onCreate={addIssue} />}
-      {searchOpen && <SearchDialog issues={issues} teams={workspaceTeams} states={workflowStates} actions={actions} onClose={() => setSearchOpen(false)} onSelect={(issue) => { setSearchOpen(false); selectIssue(issue); }} onAction={(action) => { setSearchOpen(false); if (action.available === false) announce(action.disabledReason ?? "This action is currently unavailable."); else if (action.id === "issue.create") setCreateOpen(true); else if (action.requiresResource && !selectedIssue) announce("Select a resource before using this action."); else announce(`${action.label} is available through the shared action service.`); }} />}
+      {searchOpen && <SearchDialog issues={issues} teams={workspaceTeams} states={workflowStates} actions={actions} onClose={() => setSearchOpen(false)} onSelect={(issue) => { setSearchOpen(false); selectIssue(issue); }} onAction={(action) => void handleAction(action)} />}
       {selectedIssue && <IssueDrawer issue={selectedIssue} teams={workspaceTeams} workflows={workspaceWorkflows} projects={workspaceProjects} states={workflowStates} currentUser={currentUser} onClose={closeIssue} onStateChange={updateIssueState} onComment={addComment} announce={announce} />}
       {toast && <div className="toast" role="status"><Check size={13} style={{ display: "inline", marginRight: 7 }} />{toast}</div>}
     </div>
