@@ -14,29 +14,40 @@ interface ClaimedEvent {
 
 async function projectKanbanTransition(event: ClaimedEvent) {
   const prisma = getPrisma();
-  const issue = await prisma.issue.findUnique({ where: { id: event.aggregate_id }, include: { workspace: { select: { timezone: true } }, team: { select: { workflowId: true } }, state: { select: { id: true } } } });
-  if (!issue?.team.workflowId) return;
-  const policy = await prisma.kanbanPolicy.findFirst({ where: { workflowId: issue.team.workflowId, status: { in: ["observing", "enforced"] } }, orderBy: { version: "desc" } });
-  if (!policy) return;
-  const payload = event.payload as { toStateId?: string };
-  const reportingDate = new Date(`${bucketDate(new Date(), issue.workspace.timezone)}T00:00:00.000Z`);
-  const [wip, blocked] = await Promise.all([
-    prisma.issue.count({ where: { teamId: issue.teamId, committedAt: { not: null }, deliveredAt: null, archivedAt: null } }),
-    prisma.issueBlock.count({ where: { workspaceId: issue.workspaceId, issueId: issue.id, resolvedAt: null } }),
-  ]);
-  await prisma.kanbanMetricDaily.upsert({
-    where: { workspaceId_teamId_workflowId_reportingDate_stateId_classOfService: { workspaceId: issue.workspaceId, teamId: issue.teamId, workflowId: issue.team.workflowId, reportingDate, stateId: issue.stateId, classOfService: issue.classOfService } },
-    update: { endOfDayWip: wip, commitments: { increment: payload.toStateId === policy.commitmentStateId ? 1 : 0 }, deliveries: { increment: payload.toStateId === policy.deliveryStateId ? 1 : 0 }, blockedItems: blocked },
-    create: { workspaceId: issue.workspaceId, teamId: issue.teamId, workflowId: issue.team.workflowId, reportingDate, stateId: issue.stateId, classOfService: issue.classOfService, endOfDayWip: wip, commitments: payload.toStateId === policy.commitmentStateId ? 1 : 0, deliveries: payload.toStateId === policy.deliveryStateId ? 1 : 0, blockedItems: blocked },
-  });
-  if (issue.deliveredAt) await prisma.forecastCache.deleteMany({ where: { workspaceId: issue.workspaceId, teamId: issue.teamId, workflowId: issue.team.workflowId } });
-  if (issue.committedAt && !issue.deliveredAt) {
-    const sle = await prisma.kanbanSle.findFirst({ where: { policyId: policy.id, OR: [{ classOfService: issue.classOfService }, { classOfService: null }] }, orderBy: { classOfService: "desc" } });
-    if (sle) {
-      const progress = (Date.now() - issue.committedAt.getTime()) / 1000 / sle.targetSeconds;
-      const status = progress >= 1 ? "breached" : progress >= .7 ? "warning" : null;
-      if (status) await prisma.kanbanNotification.upsert({ where: { deduplicationKey: `sle:${issue.id}:${policy.version}:${status}` }, update: {}, create: { workspaceId: issue.workspaceId, teamId: issue.teamId, issueId: issue.id, type: `sle_${status}`, title: `${issue.identifier} is ${status === "breached" ? "past" : "approaching"} its SLE`, body: `${Math.round(progress * 100)}% of the ${sle.targetProbability}% in ${Math.round(sle.targetSeconds / 86_400)} days expectation has elapsed.`, actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `sle:${issue.id}:${policy.version}:${status}` } });
-    }
+  try {
+    await prisma.$transaction(async (tx) => {
+      const issue = await tx.issue.findUnique({ where: { id: event.aggregate_id }, include: { workspace: { select: { timezone: true } }, team: { select: { workflowId: true } } } });
+      if (!issue?.team.workflowId) return;
+      const policy = await tx.kanbanPolicy.findFirst({ where: { workflowId: issue.team.workflowId, status: { in: ["observing", "enforced"] } }, orderBy: { version: "desc" } });
+      if (!policy) return;
+      // The checkpoint and every projection write share one transaction. A retry after a
+      // worker crash therefore either replays nothing or replays the complete projection.
+      await tx.workerCheckpoint.create({ data: { workspaceId: issue.workspaceId, key: `outbox:${event.id}`, cursor: { eventId: event.id, eventType: event.event_type } } });
+      const payload = event.payload as { occurredAt?: string; openedFlowRun?: boolean; delivered?: boolean; cancelled?: boolean };
+      const occurredAt = payload.occurredAt ? new Date(payload.occurredAt) : new Date();
+      const reportingDate = new Date(`${bucketDate(occurredAt, issue.workspace.timezone)}T00:00:00.000Z`);
+      const [wip, blocked] = await Promise.all([
+        tx.issue.count({ where: { teamId: issue.teamId, committedAt: { not: null }, deliveredAt: null, archivedAt: null } }),
+        tx.issueBlock.count({ where: { workspaceId: issue.workspaceId, issueId: issue.id, resolvedAt: null } }),
+      ]);
+      await tx.kanbanMetricDaily.upsert({
+        where: { workspaceId_teamId_workflowId_reportingDate_stateId_classOfService: { workspaceId: issue.workspaceId, teamId: issue.teamId, workflowId: issue.team.workflowId, reportingDate, stateId: issue.stateId, classOfService: issue.classOfService } },
+        update: { endOfDayWip: wip, commitments: { increment: payload.openedFlowRun ? 1 : 0 }, deliveries: { increment: payload.delivered ? 1 : 0 }, cancellations: { increment: payload.cancelled ? 1 : 0 }, blockedItems: blocked },
+        create: { workspaceId: issue.workspaceId, teamId: issue.teamId, workflowId: issue.team.workflowId, reportingDate, stateId: issue.stateId, classOfService: issue.classOfService, endOfDayWip: wip, commitments: payload.openedFlowRun ? 1 : 0, deliveries: payload.delivered ? 1 : 0, cancellations: payload.cancelled ? 1 : 0, blockedItems: blocked },
+      });
+      if (payload.delivered) await tx.forecastCache.deleteMany({ where: { workspaceId: issue.workspaceId, teamId: issue.teamId, workflowId: issue.team.workflowId } });
+      if (issue.committedAt && !issue.deliveredAt) {
+        const sle = await tx.kanbanSle.findFirst({ where: { policyId: policy.id, OR: [{ classOfService: issue.classOfService }, { classOfService: null }] }, orderBy: { classOfService: "desc" } });
+        if (sle) {
+          const progress = (Date.now() - issue.committedAt.getTime()) / 1000 / sle.targetSeconds;
+          const status = progress >= 1 ? "breached" : progress >= .7 ? "warning" : null;
+          if (status) await tx.kanbanNotification.upsert({ where: { deduplicationKey: `sle:${issue.id}:${policy.version}:${status}` }, update: {}, create: { workspaceId: issue.workspaceId, teamId: issue.teamId, issueId: issue.id, type: `sle_${status}`, title: `${issue.identifier} is ${status === "breached" ? "past" : "approaching"} its SLE`, body: `${Math.round(progress * 100)}% of the ${sle.targetProbability}% in ${Math.round(sle.targetSeconds / 86_400)} days expectation has elapsed.`, actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `sle:${issue.id}:${policy.version}:${status}` } });
+        }
+      }
+    });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return;
+    throw error;
   }
 }
 
@@ -53,8 +64,14 @@ export async function pollOutboxOnce(workerId: string, batchSize = 50) {
       },
       enqueue: async (job) => { await prisma.outboxEvent.upsert({ where: { deduplicationKey: job.id }, update: {}, create: { workspaceId: job.workspaceId, eventType: job.type, aggregateType: "worker_job", aggregateId: job.id, payload: JSON.parse(JSON.stringify(job.payload)) as Prisma.InputJsonValue, deduplicationKey: job.id } }); },
     };
-    if (event.event_type === "kanban.issue.transitioned") await projectKanbanTransition(event);
-    await processJob({ id: event.id, type: event.event_type, attempt: event.attempts, workspaceId: event.workspace_id, payload: event.payload } satisfies Job, context);
+    try {
+      if (event.event_type === "kanban.issue.transitioned") await projectKanbanTransition(event);
+      await processJob({ id: event.id, type: event.event_type, attempt: event.attempts, workspaceId: event.workspace_id, payload: event.payload } satisfies Job, context);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Unknown projection error";
+      const retryAt = event.attempts < 8 ? new Date(Date.now() + Math.min(300_000, 1_000 * 2 ** event.attempts)) : undefined;
+      await context.markFailed(event.id, message, retryAt);
+    }
   }
   return events.length;
 }

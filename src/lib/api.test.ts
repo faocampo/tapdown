@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { idempotencyKey, scopedIdempotencyKey } from "./api";
+import { idempotencyKey, idempotencyKeyHash, scopedIdempotencyKey } from "./api";
 
 describe("API request identity", () => {
   it("accepts bounded idempotency keys and rejects malformed values", () => {
@@ -13,5 +13,10 @@ describe("API request identity", () => {
     expect(scopedIdempotencyKey("same-key", scope)).toHaveLength(64);
     expect(scopedIdempotencyKey("same-key", scope)).not.toBe(scopedIdempotencyKey("same-key", { ...scope, actorId: "user-2" }));
     expect(scopedIdempotencyKey("same-key", scope)).not.toBe(scopedIdempotencyKey("same-key", { ...scope, resourceId: "issue-2" }));
+  });
+
+  it("keeps the key identity stable so payload changes can be rejected", () => {
+    expect(idempotencyKeyHash("same-key")).toBe(idempotencyKeyHash("same-key"));
+    expect(idempotencyKeyHash("same-key")).not.toBe(idempotencyKeyHash("other-key"));
   });
 });

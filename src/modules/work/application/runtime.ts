@@ -1,0 +1,267 @@
+import { createHash } from "node:crypto";
+import { Prisma } from "@/generated/prisma/client";
+import { getPrisma } from "@/lib/db";
+import { assertAuthorized, assertTeamAccess } from "@/lib/auth/authorization";
+import type { TransitionActor } from "@/modules/kanban/domain/types";
+import type { Issue, Person } from "../domain/types";
+import { developmentWorkflow as demoWorkflow, initiatives as demoInitiatives, projects as demoProjects, seedIssues, teams as demoTeams } from "../infrastructure/seed";
+import type { IssueCreateInput } from "./schemas";
+
+const isPostgresMode = () => process.env.KANBAN_PERSISTENCE_MODE === "postgres";
+const isUuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+const demoIssues = [...seedIssues];
+
+const issueInclude = {
+  team: { select: { id: true, key: true, name: true, workflowId: true } },
+  project: { select: { id: true, name: true, initiativeId: true } },
+  state: { select: { id: true, name: true, category: true, color: true, position: true } },
+  assignees: { include: { user: true } },
+  labels: { include: { label: true } },
+  comments: { where: { deletedAt: null }, orderBy: { createdAt: "asc" as const }, include: { author: true } },
+  activities: { orderBy: { createdAt: "asc" as const } },
+  links: true,
+} satisfies Prisma.IssueInclude;
+
+type IssueRow = Prisma.IssueGetPayload<{ include: typeof issueInclude }>;
+
+function person(user: { id: string; displayName: string; email: string; avatarUrl: string | null }): Person {
+  const name = user.displayName || user.email;
+  const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]?.toUpperCase()).join("") || "?";
+  return { id: user.id, name, email: user.email, initials, color: "#64748b" };
+}
+
+function actorPerson(userId: string): Person {
+  return { id: userId, name: userId, email: "", initials: "?", color: "#64748b" };
+}
+
+const unassignedPerson: Person = { id: "unassigned", name: "Unassigned", email: "", initials: "—", color: "#94a3b8" };
+
+function textFromJson(value: Prisma.JsonValue | null | undefined) {
+  if (typeof value === "string") return value;
+  if (value && typeof value === "object" && !Array.isArray(value) && typeof value.text === "string") return value.text;
+  return "";
+}
+
+function mapIssue(row: IssueRow): Issue {
+  return {
+    id: row.id,
+    identifier: row.identifier,
+    title: row.title,
+    description: textFromJson(row.description),
+    teamId: row.teamId,
+    projectId: row.projectId ?? undefined,
+    stateId: row.stateId,
+    version: row.version,
+    priority: row.priority,
+    assignees: row.assignees.map((entry) => person(entry.user)),
+    labels: row.labels.map((entry) => ({ id: entry.label.id, name: entry.label.name, color: entry.label.color })),
+    estimate: row.estimate ?? undefined,
+    dueDate: row.dueDate?.toISOString().slice(0, 10),
+    updatedAt: row.updatedAt.toISOString(),
+    createdAt: row.createdAt.toISOString(),
+    blockedReason: row.blockedFromStateId ? "This work is blocked." : undefined,
+    comments: row.comments.map((comment) => ({ id: comment.id, author: person(comment.author), body: comment.plaintext, createdAt: comment.createdAt.toISOString(), editedAt: comment.editedAt?.toISOString() })),
+    activities: row.activities.map((activity) => ({ id: activity.id, actor: actorPerson(activity.actorId), action: activity.eventType, detail: textFromJson(activity.newValue), createdAt: activity.createdAt.toISOString() })),
+    gitlabLinks: row.links.map((link) => ({ type: link.type as "merge_request" | "branch" | "commit", title: link.title, status: "linked", url: link.url })),
+  };
+}
+
+function visibleTeamWhere(actor: TransitionActor) {
+  return actor.role === "admin" ? {} : { teamId: { in: actor.teamIds } };
+}
+
+function demoVisibleIssues(actor: TransitionActor) {
+  return demoIssues.filter((issue) => actor.role === "admin" || actor.teamIds.includes(issue.teamId));
+}
+
+export interface IssueListResult { records: Issue[]; nextCursor: string | null }
+
+export const workRuntime = {
+  async listProjects(actor: TransitionActor) {
+    if (!isPostgresMode()) return demoProjects.filter((project) => actor.role === "admin" || actor.teamIds.includes(project.teamId));
+    const rows = await getPrisma().project.findMany({ where: { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) }, orderBy: { updatedAt: "desc" }, select: { id: true, teamId: true, initiativeId: true, name: true, description: true, state: true, health: true, startDate: true, targetDate: true, progressMode: true, manualProgress: true, computedProgress: true } });
+    return rows.map((row) => ({ id: row.id, name: row.name, summary: textFromJson(row.description), teamId: row.teamId, initiativeId: row.initiativeId ?? undefined, state: row.state as "planned" | "active" | "paused" | "completed" | "cancelled", health: row.health as "on_track" | "at_risk" | "off_track", owner: unassignedPerson, startDate: row.startDate?.toISOString().slice(0, 10) ?? "", targetDate: row.targetDate?.toISOString().slice(0, 10) ?? "", progressMode: row.progressMode, progress: row.progressMode === "manual" ? row.manualProgress ?? 0 : row.computedProgress }));
+  },
+
+  async listInitiatives(actor: TransitionActor) {
+    if (!isPostgresMode()) return demoInitiatives;
+    const rows = await getPrisma().initiative.findMany({ where: { workspaceId: actor.workspaceId, archivedAt: null }, include: { projects: { select: { id: true } } }, orderBy: { updatedAt: "desc" } });
+    return rows.map((row) => ({ id: row.id, name: row.name, summary: textFromJson(row.description), state: row.state as "planned" | "active" | "completed" | "cancelled", owner: unassignedPerson, startDate: row.startDate?.toISOString().slice(0, 10) ?? "", targetDate: row.targetDate?.toISOString().slice(0, 10) ?? "", progress: row.progressMode === "manual" ? row.manualProgress ?? 0 : row.computedProgress, projectIds: row.projects.map((project) => project.id) }));
+  },
+
+  async listTeams(actor: TransitionActor) {
+    if (!isPostgresMode()) return demoTeams.filter((team) => actor.role === "admin" || actor.teamIds.includes(team.id));
+    const teams = await getPrisma().team.findMany({ where: { workspaceId: actor.workspaceId, isArchived: false, ...visibleTeamWhere(actor) }, orderBy: { name: "asc" }, select: { id: true, key: true, name: true, color: true, workflowId: true } });
+    return teams.filter((team): team is typeof team & { workflowId: string } => Boolean(team.workflowId));
+  },
+
+  async listWorkflows(actor: TransitionActor) {
+    if (!isPostgresMode()) return [{ ...demoWorkflow, transitions: demoWorkflow.transitions }];
+    const prisma = getPrisma();
+    const workflows = await prisma.workflow.findMany({ where: { workspaceId: actor.workspaceId, teams: actor.role === "admin" ? undefined : { some: { id: { in: actor.teamIds }, isArchived: false } } }, include: { states: { orderBy: { position: "asc" } }, teams: { where: { isArchived: false }, select: { id: true } } }, orderBy: { name: "asc" } });
+    const transitions = await prisma.workflowTransition.findMany({ where: { workflowId: { in: workflows.map((workflow) => workflow.id) } } });
+    return workflows.map((workflow) => ({ id: workflow.id, name: workflow.name, description: workflow.description ?? "", states: workflow.states, transitions: transitions.filter((transition) => transition.workflowId === workflow.id).map((transition) => ({ from: transition.fromStateId, to: transition.toStateId })), teamIds: workflow.teams.map((team) => team.id) }));
+  },
+
+  async listIssues(actor: TransitionActor, input: { query?: string; size: number; cursor?: string }): Promise<IssueListResult> {
+    if (!isPostgresMode()) {
+      const visible = demoVisibleIssues(actor);
+      const query = input.query?.toLowerCase();
+      const filtered = query ? visible.filter((issue) => `${issue.identifier} ${issue.title} ${issue.description}`.toLowerCase().includes(query)) : visible;
+      const start = input.cursor ? Math.max(0, filtered.findIndex((issue) => issue.id === input.cursor) + 1) : 0;
+      const page = filtered.slice(start, start + input.size);
+      return { records: page, nextCursor: filtered.length > start + input.size ? page.at(-1)?.id ?? null : null };
+    }
+    const prisma = getPrisma();
+    const where: Prisma.IssueWhereInput = { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) };
+    if (input.query) where.OR = [{ identifier: { contains: input.query, mode: "insensitive" } }, { title: { contains: input.query, mode: "insensitive" } }, { searchText: { contains: input.query, mode: "insensitive" } }];
+    const rows = await prisma.issue.findMany({ where, include: issueInclude, orderBy: [{ updatedAt: "desc" }, { id: "desc" }], take: input.size + 1, ...(input.cursor ? { skip: 1, cursor: { id: input.cursor } } : {}) });
+    const page = rows.slice(0, input.size).map(mapIssue);
+    return { records: page, nextCursor: rows.length > input.size ? page.at(-1)?.id ?? null : null };
+  },
+
+  async findIssue(actor: TransitionActor, identifier: string) {
+    if (!isPostgresMode()) return demoVisibleIssues(actor).find((issue) => issue.id === identifier || issue.identifier === identifier) ?? null;
+    const prisma = getPrisma();
+    const row = await prisma.issue.findFirst({ where: { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor), OR: [{ identifier }, ...(isUuid(identifier) ? [{ id: identifier }] : [])] }, include: issueInclude });
+    return row ? mapIssue(row) : null;
+  },
+
+  async createIssue(actor: TransitionActor, input: IssueCreateInput, idempotencyKey: string, requestId: string) {
+    assertAuthorized(actor, "issue.write", { workspaceId: actor.workspaceId, teamId: input.teamId });
+    if (input.workspaceId !== actor.workspaceId) throw new Error("Workspace scope does not match the authenticated actor.");
+    if (!isPostgresMode()) {
+      const team = demoTeams.find((candidate) => candidate.id === input.teamId);
+      if (!team) throw Object.assign(new Error("The team was not found."), { code: "NOT_FOUND" });
+      const number = Math.max(0, ...demoIssues.filter((issue) => issue.teamId === team.id).map((issue) => Number(issue.identifier.split("-").at(-1)) || 0)) + 1;
+      const issue: Issue = { id: crypto.randomUUID(), identifier: `${team.key}-${number}`, title: input.title, description: input.description, teamId: team.id, projectId: input.projectId, stateId: input.stateId ?? demoWorkflow.states.find((state) => state.category === "backlog")?.id ?? demoWorkflow.states[0].id, priority: input.priority, version: 1, assignees: [], labels: [], dueDate: input.dueDate, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), comments: [], activities: [] };
+      demoIssues.unshift(issue);
+      return issue;
+    }
+    if (!isUuid(input.workspaceId) || !isUuid(input.teamId) || (input.projectId && !isUuid(input.projectId)) || (input.stateId && !isUuid(input.stateId)) || input.assigneeIds.some((id) => !isUuid(id)) || input.labelIds.some((id) => !isUuid(id))) {
+      throw Object.assign(new Error("Persistent issue identifiers must be UUIDs."), { code: "VALIDATION_FAILED" });
+    }
+    const prisma = getPrisma();
+    const payloadHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+    return prisma.$transaction(async (tx) => {
+      const existing = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+      if (existing) {
+        if (existing.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" });
+        return JSON.parse(JSON.stringify(existing.response)) as Issue;
+      }
+      const team = await tx.team.findFirst({ where: { id: input.teamId, workspaceId: actor.workspaceId, isArchived: false }, select: { id: true, key: true, workflowId: true } });
+      if (!team) throw Object.assign(new Error("The team was not found."), { code: "NOT_FOUND" });
+      if (!team.workflowId) throw Object.assign(new Error("The team has no workflow configured."), { code: "KANBAN_POLICY_INVALID" });
+      const defaultState = input.stateId ? null : await tx.workflowState.findFirst({ where: { workflowId: team.workflowId, category: { in: ["unstarted", "backlog"] } }, orderBy: { position: "asc" }, select: { id: true } });
+      const stateId = input.stateId ?? defaultState?.id;
+      if (!stateId) throw Object.assign(new Error("The team has no initial workflow state."), { code: "KANBAN_POLICY_INVALID" });
+      const state = await tx.workflowState.findFirst({ where: { id: stateId, workflowId: team.workflowId }, select: { id: true } });
+      if (!state) throw Object.assign(new Error("The workflow state is not available to this team."), { code: "FORBIDDEN" });
+      if (input.projectId) {
+        const project = await tx.project.findFirst({ where: { id: input.projectId, workspaceId: actor.workspaceId, teamId: input.teamId, archivedAt: null } });
+        if (!project) throw Object.assign(new Error("The project is not available in this team."), { code: "FORBIDDEN" });
+      }
+      if (input.assigneeIds.length) {
+        const assigneeCount = await tx.user.count({ where: { id: { in: input.assigneeIds }, memberships: { some: { workspaceId: actor.workspaceId, status: "active" } } } });
+        if (assigneeCount !== new Set(input.assigneeIds).size) throw Object.assign(new Error("Every assignee must be an active workspace member."), { code: "FORBIDDEN" });
+      }
+      if (input.labelIds.length) {
+        const labelCount = await tx.label.count({ where: { id: { in: input.labelIds }, workspaceId: actor.workspaceId } });
+        if (labelCount !== new Set(input.labelIds).size) throw Object.assign(new Error("Every label must belong to the workspace."), { code: "FORBIDDEN" });
+      }
+      const nextNumberRows = await tx.$queryRaw<Array<{ next_number: number }>>(Prisma.sql`select public.allocate_issue_number(${input.teamId}::uuid) as next_number`);
+      const number = Number(nextNumberRows[0]?.next_number);
+      if (!Number.isInteger(number) || number < 1) throw Object.assign(new Error("The team issue number could not be allocated."), { code: "INTERNAL_ERROR" });
+      const issueId = crypto.randomUUID();
+      const row = await tx.issue.create({ data: { id: issueId, workspaceId: actor.workspaceId, teamId: input.teamId, projectId: input.projectId, stateId, creatorId: actor.userId, number, identifier: `${team.key}-${number}`, title: input.title, description: { text: input.description }, searchText: `${input.title} ${input.description}`, priority: input.priority, dueDate: input.dueDate ? new Date(input.dueDate) : undefined, currentStateEnteredAt: new Date(), assignees: { create: input.assigneeIds.map((userId) => ({ userId })) }, labels: { create: input.labelIds.map((labelId) => ({ labelId })) } }, include: issueInclude });
+      const response = mapIssue(row);
+      await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId, actorId: actor.userId, eventType: "issue.created", newValue: { identifier: response.identifier }, requestId } });
+      await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "issue.created", aggregateType: "issue", aggregateId: issueId, payload: { issueId, identifier: response.identifier }, deduplicationKey: `issue-created:${idempotencyKey}` } });
+      await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(response)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+      return response;
+    });
+  },
+
+  async updateIssue(actor: TransitionActor, identifier: string, patch: { title?: string; description?: string; priority?: "urgent" | "high" | "medium" | "low" | "none"; dueDate?: string | null }, expectedVersion: number, requestId: string) {
+    if (!isPostgresMode()) {
+      const issue = demoVisibleIssues(actor).find((candidate) => candidate.id === identifier || candidate.identifier === identifier);
+      if (!issue) throw Object.assign(new Error("The issue was not found."), { code: "NOT_FOUND" });
+      if (patch.title !== undefined) issue.title = patch.title;
+      if (patch.description !== undefined) issue.description = patch.description;
+      if (patch.priority !== undefined) issue.priority = patch.priority;
+      if (patch.dueDate !== undefined) issue.dueDate = patch.dueDate ?? undefined;
+      issue.updatedAt = new Date().toISOString();
+      return issue;
+    }
+    const prisma = getPrisma();
+    return prisma.$transaction(async (tx) => {
+      const where: Prisma.IssueWhereInput = { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor), OR: [{ identifier }, ...(isUuid(identifier) ? [{ id: identifier }] : [])] };
+      const current = await tx.issue.findFirst({ where, include: { team: { select: { id: true } } } });
+      if (!current) throw Object.assign(new Error("The issue was not found."), { code: "NOT_FOUND" });
+      assertTeamAccess(actor, actor.workspaceId, current.teamId, "issue.write");
+      if (current.version !== expectedVersion) throw Object.assign(new Error("The issue changed after this request was prepared."), { code: "FLOW_VERSION_CONFLICT", details: { expectedVersion, currentVersion: current.version } });
+      const data: Prisma.IssueUpdateInput = { version: { increment: 1 } };
+      if (patch.title !== undefined) data.title = patch.title;
+      if (patch.description !== undefined) { data.description = { text: patch.description }; data.searchText = `${patch.title ?? current.title} ${patch.description}`; }
+      if (patch.priority !== undefined) data.priority = patch.priority;
+      if (patch.dueDate !== undefined) data.dueDate = patch.dueDate ? new Date(patch.dueDate) : null;
+      const updated = await tx.issue.update({ where: { id: current.id }, data, include: issueInclude });
+      await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId: current.id, actorId: actor.userId, eventType: "issue.updated", oldValue: { version: current.version }, newValue: { fields: Object.keys(patch) }, requestId } });
+      await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "issue.updated", aggregateType: "issue", aggregateId: current.id, payload: { issueId: current.id, fields: Object.keys(patch) }, deduplicationKey: `issue-updated:${requestId}` } });
+      return mapIssue(updated);
+    });
+  },
+
+  async addComment(actor: TransitionActor, identifier: string, body: string, requestId: string) {
+    if (!isPostgresMode()) {
+      const issue = demoVisibleIssues(actor).find((candidate) => candidate.id === identifier || candidate.identifier === identifier);
+      if (!issue) throw Object.assign(new Error("The issue was not found."), { code: "NOT_FOUND" });
+      const comment = { id: crypto.randomUUID(), author: { id: actor.userId, name: "Demo administrator", email: "", initials: "DA", color: "#64748b" }, body, createdAt: new Date().toISOString() };
+      issue.comments.push(comment);
+      return comment;
+    }
+    const prisma = getPrisma();
+    return prisma.$transaction(async (tx) => {
+      const where: Prisma.IssueWhereInput = { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor), OR: [{ identifier }, ...(isUuid(identifier) ? [{ id: identifier }] : [])] };
+      const issue = await tx.issue.findFirst({ where, select: { id: true, teamId: true } });
+      if (!issue) throw Object.assign(new Error("The issue was not found."), { code: "NOT_FOUND" });
+      assertTeamAccess(actor, actor.workspaceId, issue.teamId, "issue.write");
+      const comment = await tx.comment.create({ data: { workspaceId: actor.workspaceId, issueId: issue.id, authorId: actor.userId, body: { text: body }, plaintext: body } });
+      await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId: issue.id, actorId: actor.userId, eventType: "comment.created", newValue: { commentId: comment.id }, requestId } });
+      await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "comment.created", aggregateType: "issue", aggregateId: issue.id, payload: { issueId: issue.id, commentId: comment.id }, deduplicationKey: `comment-created:${comment.id}` } });
+      return comment;
+    });
+  },
+
+  async search(actor: TransitionActor, query: string) {
+    if (!isPostgresMode()) {
+      const normalized = query.toLowerCase();
+      return demoVisibleIssues(actor).filter((issue) => `${issue.identifier} ${issue.title} ${issue.description}`.toLowerCase().includes(normalized)).slice(0, 50).map((issue) => ({ type: "issue", id: issue.identifier, title: issue.title, highlight: issue.title }));
+    }
+    const prisma = getPrisma();
+    const [issues, projects, initiatives] = await Promise.all([
+      prisma.issue.findMany({ where: { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor), OR: [{ identifier: { contains: query, mode: "insensitive" } }, { title: { contains: query, mode: "insensitive" } }, { searchText: { contains: query, mode: "insensitive" } }] }, select: { identifier: true, title: true }, take: 50 }),
+      prisma.project.findMany({ where: { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor), name: { contains: query, mode: "insensitive" } }, select: { id: true, name: true }, take: 50 }),
+      prisma.initiative.findMany({ where: { workspaceId: actor.workspaceId, archivedAt: null, name: { contains: query, mode: "insensitive" } }, select: { id: true, name: true }, take: 50 }),
+    ]);
+    return [...issues.map((issue) => ({ type: "issue", id: issue.identifier, title: issue.title, highlight: issue.title })), ...projects.map((project) => ({ type: "project", id: project.id, title: project.name, highlight: project.name })), ...initiatives.map((initiative) => ({ type: "initiative", id: initiative.id, title: initiative.name, highlight: initiative.name }))].slice(0, 50);
+  },
+
+  async dashboard(actor: TransitionActor) {
+    if (!isPostgresMode()) {
+      const visible = demoVisibleIssues(actor);
+      const openByState = visible.reduce<Record<string, number>>((groups, issue) => ({ ...groups, [issue.stateId]: (groups[issue.stateId] ?? 0) + 1 }), {});
+      return { openByState, blockedCount: visible.filter((issue) => issue.blockedReason).length, completedCount: visible.filter((issue) => issue.stateId === "dev-done").length, projects: demoProjects.map(({ id, name, progress, health }) => ({ id, name, progress, health })), initiatives: demoInitiatives.map(({ id, name, progress }) => ({ id, name, progress })) };
+    }
+    const prisma = getPrisma();
+    const where: Prisma.IssueWhereInput = { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) };
+    const [groups, blockedCount, completedCount, projects, initiatives] = await Promise.all([
+      prisma.issue.groupBy({ by: ["stateId"], where, _count: { _all: true } }),
+      prisma.issue.count({ where: { ...where, blockedFromStateId: { not: null } } }),
+      prisma.issue.count({ where: { ...where, state: { category: "completed" } } }),
+      prisma.project.findMany({ where: { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) }, select: { id: true, name: true, computedProgress: true, manualProgress: true, health: true, progressMode: true } }),
+      prisma.initiative.findMany({ where: { workspaceId: actor.workspaceId, archivedAt: null }, select: { id: true, name: true, computedProgress: true, manualProgress: true, progressMode: true } }),
+    ]);
+    return { openByState: Object.fromEntries(groups.map((group) => [group.stateId, group._count._all])), blockedCount, completedCount, projects: projects.map((project) => ({ id: project.id, name: project.name, progress: project.progressMode === "manual" ? project.manualProgress ?? 0 : project.computedProgress, health: project.health })), initiatives: initiatives.map((initiative) => ({ id: initiative.id, name: initiative.name, progress: initiative.progressMode === "manual" ? initiative.manualProgress ?? 0 : initiative.computedProgress })) };
+  },
+};

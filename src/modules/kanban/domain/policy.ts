@@ -13,7 +13,9 @@ export class KanbanError extends Error {
       | "FLOW_VERSION_CONFLICT"
       | "SLE_NOT_CONFIGURED"
       | "INSUFFICIENT_FLOW_HISTORY"
-      | "FORBIDDEN",
+      | "FORBIDDEN"
+      | "NOT_FOUND"
+      | "VALIDATION_FAILED",
     message: string,
     public readonly details?: Record<string, unknown>,
   ) { super(message); }

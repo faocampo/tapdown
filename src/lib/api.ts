@@ -25,6 +25,10 @@ export function scopedIdempotencyKey(rawKey: string, scope: { actorId: string; w
   return createHash("sha256").update(JSON.stringify({ rawKey, ...scope })).digest("hex");
 }
 
+export function idempotencyKeyHash(rawKey: string) {
+  return createHash("sha256").update(rawKey).digest("hex");
+}
+
 export async function withApiErrorBoundary(handler: () => Promise<NextResponse>, id: string) {
   try { return await handler(); }
   catch (error) {

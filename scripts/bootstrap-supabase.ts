@@ -18,6 +18,7 @@ const ids = {
   policy: "00000000-0000-4000-8000-000000000003",
   workflowLimit: "00000000-0000-4000-8000-000000000004",
   activeLimit: "00000000-0000-4000-8000-000000000005",
+  expediteLimit: "00000000-0000-4000-8000-000000000006",
   teams: [
     "00000000-0000-4000-8000-000000000101",
     "00000000-0000-4000-8000-000000000102",
@@ -231,13 +232,14 @@ async function bootstrap() {
     const limits = [
       [ids.workflowLimit, 'Workflow WIP', 12, 'workflow', []],
       [ids.activeLimit, 'Active delivery WIP', 6, 'state_group', ids.states.slice(2, 7)],
+      [ids.expediteLimit, 'Expedite WIP', 1, 'class_of_service', []],
     ] as const;
     for (const limit of limits) {
       await client.query(
-        `INSERT INTO public.kanban_wip_limits (id, workspace_id, policy_id, name, max_items, scope, allow_override)
-         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::"KanbanLimitScope", true)
-         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, max_items = EXCLUDED.max_items, scope = EXCLUDED.scope`,
-        [limit[0], ids.workspace, ids.policy, limit[1], limit[2], limit[3]],
+        `INSERT INTO public.kanban_wip_limits (id, workspace_id, policy_id, name, max_items, scope, class_of_service, allow_override)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5, $6::"KanbanLimitScope", $7::"ClassOfService", true)
+         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, max_items = EXCLUDED.max_items, scope = EXCLUDED.scope, class_of_service = EXCLUDED.class_of_service`,
+        [limit[0], ids.workspace, ids.policy, limit[1], limit[2], limit[3], limit[3] === 'class_of_service' ? 'expedite' : null],
       );
       for (const stateId of limit[4]) {
         await client.query(

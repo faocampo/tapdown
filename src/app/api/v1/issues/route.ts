@@ -1,28 +1,31 @@
 import { NextRequest, NextResponse } from "next/server";
-import { apiError, requestId, withApiErrorBoundary } from "@/lib/api";
+import { apiError, idempotencyKey, idempotencyKeyHash, requestId, withApiErrorBoundary } from "@/lib/api";
 import { resolveActor } from "@/lib/auth/actor";
 import { issueCreateSchema } from "@/modules/work/application/schemas";
-import { seedIssues } from "@/modules/work/infrastructure/seed";
+import { workRuntime } from "@/modules/work/application/runtime";
 
 export async function GET(request: NextRequest) {
   const id = requestId(request.headers);
   return withApiErrorBoundary(async () => {
-    await resolveActor();
+    const actor = await resolveActor();
     const size = Math.min(Math.max(Number(request.nextUrl.searchParams.get("page[size]") ?? 50), 1), 100);
-    const query = request.nextUrl.searchParams.get("q")?.trim().toLowerCase();
-    const records = query ? seedIssues.filter((issue) => `${issue.identifier} ${issue.title} ${issue.description}`.toLowerCase().includes(query)) : seedIssues;
-    return NextResponse.json({ data: records.slice(0, size), meta: { nextCursor: records.length > size ? records[size - 1].id : null }, requestId: id }, { headers: { "x-request-id": id } });
+    const query = request.nextUrl.searchParams.get("q")?.trim() || undefined;
+    const cursor = request.nextUrl.searchParams.get("after") || undefined;
+    const page = await workRuntime.listIssues(actor, { size, query, cursor });
+    return NextResponse.json({ data: page.records, meta: { nextCursor: page.nextCursor }, requestId: id }, { headers: { "x-request-id": id, "cache-control": "private, no-store" } });
   }, id);
 }
 
 export async function POST(request: NextRequest) {
   const id = requestId(request.headers);
   return withApiErrorBoundary(async () => {
-    await resolveActor();
-    const idempotencyKey = request.headers.get("idempotency-key");
-    if (!idempotencyKey) return apiError("VALIDATION_FAILED", "Idempotency-Key header is required.", 422, id);
+    const actor = await resolveActor();
+    const rawIdempotencyKey = idempotencyKey(request.headers);
+    if (!rawIdempotencyKey) return apiError("VALIDATION_FAILED", "A valid Idempotency-Key header is required.", 422, id);
     const input = issueCreateSchema.parse(await request.json());
-    // The production repository allocates identifiers transactionally and persists activity/outbox rows atomically.
-    return NextResponse.json({ data: { id: crypto.randomUUID(), identifier: "PENDING", ...input, version: 1 }, requestId: id }, { status: 201, headers: { "x-request-id": id } });
+    const scopedInput = { ...input, workspaceId: actor.workspaceId };
+    const key = idempotencyKeyHash(rawIdempotencyKey);
+    const issue = await workRuntime.createIssue(actor, scopedInput, key, id);
+    return NextResponse.json({ data: issue, requestId: id }, { status: 201, headers: { "x-request-id": id } });
   }, id);
 }

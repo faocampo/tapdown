@@ -54,6 +54,8 @@ export interface KanbanClassPolicy {
   description: string;
   enabled: boolean;
   managerOnly: boolean;
+  requiresDueDate?: boolean;
+  inactivityThresholdSeconds?: number;
 }
 
 export interface KanbanPolicy {

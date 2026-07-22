@@ -7,7 +7,7 @@ import type { KanbanPolicyInput } from "../application/schemas";
 import { rankReplenishment } from "../domain/replenishment";
 import { deterministicForecast } from "../domain/forecast";
 import { createHash } from "node:crypto";
-import { assertTeamAccess } from "@/lib/auth/authorization";
+import { assertManager, assertTeamAccess, effectiveTeamRole } from "@/lib/auth/authorization";
 
 type DbClient = ReturnType<typeof getPrisma> | Prisma.TransactionClient;
 
@@ -30,7 +30,7 @@ function mapPolicy(row: PolicyRow | null): KanbanPolicy | null {
     statePolicies: row.statePolicies.map((state) => ({ stateId: state.stateId, flowKind: state.flowKind, entryPolicy: state.entryPolicy, exitPolicy: state.exitPolicy, pullPolicy: state.pullPolicy, blockingPolicy: state.blockingPolicy, completionPolicy: state.completionPolicy })),
     limits: row.limits.map((limit) => ({ id: limit.id, name: limit.name, scope: limit.scope, stateIds: limit.states.map((state) => state.stateId), maxItems: limit.maxItems, classOfService: limit.classOfService ?? undefined, allowOverride: limit.allowOverride })),
     serviceLevels: row.sles.map((sle) => ({ id: sle.id, probability: sle.targetProbability, targetSeconds: sle.targetSeconds, classOfService: sle.classOfService ?? undefined })),
-    classPolicies: row.classPolicies.map((policy) => ({ key: policy.key, name: policy.name, color: policy.color, description: policy.description, enabled: policy.isEnabled, managerOnly: policy.managerOnly })),
+    classPolicies: row.classPolicies.map((policy) => ({ key: policy.key, name: policy.name, color: policy.color, description: policy.description, enabled: policy.isEnabled, managerOnly: policy.managerOnly, requiresDueDate: policy.requiresDueDate, inactivityThresholdSeconds: policy.inactivityThresholdSeconds ?? undefined })),
     createdAt: row.createdAt.toISOString(), effectiveAt: toIso(row.effectiveAt),
   } satisfies KanbanPolicy;
   if (mapped.status === "enforced" && process.env.KANBAN_WIP_ENFORCEMENT_ENABLED === "false") mapped.status = "observing";
@@ -43,6 +43,13 @@ async function loadPolicy(client: DbClient, workflowId: string) {
     include: policyInclude,
   });
   return mapPolicy(row);
+}
+
+async function authorizeWorkflowManager(client: DbClient, workflowId: string, actor: TransitionActor) {
+  const team = await client.team.findFirst({ where: { workflowId, workspaceId: actor.workspaceId, isArchived: false }, select: { id: true } });
+  if (!team) throw new KanbanError("KANBAN_POLICY_INVALID", "The workflow is not assigned to an active team.");
+  try { assertManager(actor, actor.workspaceId, team.id); } catch { throw new KanbanError("FORBIDDEN", "A manager assigned to this workflow or a workspace administrator is required."); }
+  return team.id;
 }
 
 function mapIssue(row: {
@@ -62,13 +69,19 @@ export class PostgresKanbanRepository {
     const row = await getPrisma().issue.findFirst({ where: { identifier, workspaceId: actor.workspaceId }, include: { team: { select: { workflowId: true } } } });
     return row ? mapIssue(row) : null;
   }
-  async getPolicy(workflowId: string, actor: TransitionActor) { const policy = await loadPolicy(getPrisma(), workflowId); return policy?.workspaceId === actor.workspaceId ? policy : null; }
+  async getPolicy(workflowId: string, actor: TransitionActor) {
+    const prisma = getPrisma();
+    const team = await prisma.team.findFirst({ where: { workflowId, workspaceId: actor.workspaceId, isArchived: false }, select: { id: true } });
+    if (!team || (actor.role !== "admin" && !actor.teamIds.includes(team.id))) return null;
+    const policy = await loadPolicy(prisma, workflowId);
+    return policy?.workspaceId === actor.workspaceId ? policy : null;
+  }
 
   async createPolicy(workflowId: string, input: KanbanPolicyInput, actor: TransitionActor) {
-    if (actor.role === "member") throw new KanbanError("FORBIDDEN", "A manager or administrator is required.");
     const prisma = getPrisma();
     const workflow = await prisma.workflow.findFirst({ where: { id: workflowId, workspaceId: actor.workspaceId }, include: { states: { orderBy: { position: "asc" } } } });
     if (!workflow) throw new KanbanError("KANBAN_POLICY_INVALID", "Workflow was not found.");
+    await authorizeWorkflowManager(prisma, workflowId, actor);
     const aggregate = await prisma.kanbanPolicy.aggregate({ where: { workflowId }, _max: { version: true } });
     const policy = validatePolicy({ ...input, id: crypto.randomUUID(), workspaceId: actor.workspaceId, workflowId, version: (aggregate._max.version ?? 0) + 1, status: "draft", states: workflow.states, createdAt: new Date().toISOString() });
     const row = await prisma.kanbanPolicy.create({
@@ -87,11 +100,11 @@ export class PostgresKanbanRepository {
   }
 
   async updatePolicy(policyId: string, input: Partial<KanbanPolicyInput>, actor: TransitionActor) {
-    if (actor.role === "member") throw new KanbanError("FORBIDDEN", "A manager or administrator is required.");
     return getPrisma().$transaction(async (tx) => {
       const row = await tx.kanbanPolicy.findFirst({ where: { id: policyId, workspaceId: actor.workspaceId }, include: policyInclude });
       const current = mapPolicy(row);
       if (!row || !current || row.status !== "draft") throw new KanbanError("KANBAN_POLICY_INVALID", "Only a draft policy can be edited.");
+      await authorizeWorkflowManager(tx, row.workflowId, actor);
       const policy = validatePolicy({ ...current, ...input });
       await tx.kanbanStatePolicy.deleteMany({ where: { policyId } }); await tx.kanbanWipLimit.deleteMany({ where: { policyId } }); await tx.kanbanSle.deleteMany({ where: { policyId } }); await tx.kanbanClassPolicy.deleteMany({ where: { policyId } });
       const updated = await tx.kanbanPolicy.update({ where: { id: policyId }, data: {
@@ -107,9 +120,9 @@ export class PostgresKanbanRepository {
   }
 
   async publishPolicy(policyId: string, actor: TransitionActor) {
-    if (actor.role === "member") throw new KanbanError("FORBIDDEN", "A manager or administrator is required.");
     return getPrisma().$transaction(async (tx) => {
       const row = await tx.kanbanPolicy.findFirst({ where: { id: policyId, workspaceId: actor.workspaceId }, include: policyInclude }); const policy = mapPolicy(row); if (!row || !policy || row.status !== "draft") throw new KanbanError("KANBAN_POLICY_INVALID", "A valid draft policy is required."); validatePolicy(policy);
+      await authorizeWorkflowManager(tx, row.workflowId, actor);
       await tx.kanbanPolicy.updateMany({ where: { workflowId: row.workflowId, status: { in: ["observing", "enforced"] } }, data: { status: "retired" } });
       const updated = await tx.kanbanPolicy.update({ where: { id: policyId }, data: { status: "observing", publishedBy: actor.userId, publishedAt: new Date(), effectiveAt: new Date() }, include: policyInclude });
       await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "kanban.policy.published", newValue: { policyId, version: row.version }, requestId: crypto.randomUUID() } }); return mapPolicy(updated)!;
@@ -118,8 +131,7 @@ export class PostgresKanbanRepository {
 
   async activateEnforcement(policyId: string, actor: TransitionActor) {
     if (process.env.KANBAN_WIP_ENFORCEMENT_ENABLED === "false") throw new KanbanError("KANBAN_POLICY_INVALID", "WIP enforcement activation is disabled for this deployment.");
-    if (actor.role === "member") throw new KanbanError("FORBIDDEN", "A manager or administrator is required.");
-    const prisma = getPrisma(); const row = await prisma.kanbanPolicy.findFirst({ where: { id: policyId, workspaceId: actor.workspaceId, status: "observing" }, include: policyInclude }); const policy = mapPolicy(row); if (!row || !policy) throw new KanbanError("KANBAN_POLICY_INVALID", "An observing policy is required."); validatePolicy(policy);
+    const prisma = getPrisma(); const row = await prisma.kanbanPolicy.findFirst({ where: { id: policyId, workspaceId: actor.workspaceId, status: "observing" }, include: policyInclude }); const policy = mapPolicy(row); if (!row || !policy) throw new KanbanError("KANBAN_POLICY_INVALID", "An observing policy is required."); await authorizeWorkflowManager(prisma, row.workflowId, actor); validatePolicy(policy);
     const updated = await prisma.kanbanPolicy.update({ where: { id: policyId }, data: { status: "enforced" }, include: policyInclude }); await prisma.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "kanban.policy.enforced", newValue: { policyId, version: row.version }, requestId: crypto.randomUUID() } }); return mapPolicy(updated)!;
   }
 
@@ -127,6 +139,7 @@ export class PostgresKanbanRepository {
     const prisma = getPrisma();
     const team = await prisma.team.findFirst({ where: { id: teamId, workspaceId: actor.workspaceId } });
     if (!team?.workflowId) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "The team has no workflow configured.");
+    assertTeamAccess(actor, actor.workspaceId, teamId);
     const policy = await loadPolicy(prisma, team.workflowId);
     if (!policy) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "The workflow has no active Kanban policy.");
     const rows = await prisma.issue.findMany({ where: { teamId, archivedAt: null }, include: { team: { select: { workflowId: true } } }, orderBy: [{ state: { position: "asc" } }, { currentStateEnteredAt: "asc" }] });
@@ -141,7 +154,8 @@ export class PostgresKanbanRepository {
   async getMetrics(teamId: string, actor: TransitionActor, classOfService?: ClassOfService, range?: { from: Date; to: Date }) {
     const prisma = getPrisma();
     const team = await prisma.team.findFirst({ where: { id: teamId, workspaceId: actor.workspaceId }, select: { id: true } });
-    if (!team || (actor.role !== "admin" && !actor.teamIds.includes(teamId))) throw new KanbanError("FORBIDDEN", "You do not have access to this team.");
+    if (!team) throw new KanbanError("FORBIDDEN", "You do not have access to this team.");
+    assertTeamAccess(actor, actor.workspaceId, teamId);
     const [runs, activeRows] = await Promise.all([
       prisma.issueFlowRun.findMany({ where: { teamId, classOfService, dataQuality: "exact", deliveredAt: range ? { gte: range.from, lte: range.to } : undefined }, orderBy: { committedAt: "asc" } }),
       prisma.issue.findMany({ where: { teamId, archivedAt: null, committedAt: { not: null }, deliveredAt: null, classOfService }, include: { team: { select: { workflowId: true } } } }),
@@ -169,6 +183,7 @@ export class PostgresKanbanRepository {
   async pullNext(teamId: string, actor: TransitionActor) {
     const prisma = getPrisma(); const team = await prisma.team.findFirst({ where: { id: teamId, workspaceId: actor.workspaceId } });
     if (!team?.workflowId) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "The team has no active workflow.");
+    assertTeamAccess(actor, actor.workspaceId, teamId, "issue.transition");
     const policy = await this.getPolicy(team.workflowId, actor); if (!policy) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "The workflow has no active Kanban policy.");
     const commitment = policy.states.find((state) => state.id === policy.commitmentStateId)!;
     const rows = await prisma.issue.findMany({ where: { teamId, archivedAt: null }, include: { team: { select: { workflowId: true } } } });
@@ -222,9 +237,62 @@ export class PostgresKanbanRepository {
   async demandCapability(actor: TransitionActor) { const prisma = getPrisma(); const [arrivals, deliveries, cancellations, abandoned] = await Promise.all([prisma.issue.count({ where: { workspaceId: actor.workspaceId } }), prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, deliveredAt: { not: null } } }), prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, cancelledAt: { not: null } } }), prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, exitReason: "abandoned" } })]); return { arrivals, deliveries, cancellations, abandoned, risk: arrivals > deliveries ? "demand_exceeds_capability" : "balanced" }; }
   async serviceNetwork(actor: TransitionActor) { const prisma = getPrisma(); const [workflows, relationships] = await Promise.all([prisma.workflow.findMany({ where: { workspaceId: actor.workspaceId }, include: { teams: { select: { id: true, name: true } } } }), prisma.serviceRelationship.findMany({ where: { workspaceId: actor.workspaceId } })]); const wip = await prisma.issue.groupBy({ by: ["teamId"], where: { workspaceId: actor.workspaceId, committedAt: { not: null }, deliveredAt: null, archivedAt: null }, _count: true }); return { workflows: workflows.map((workflow) => ({ id: workflow.id, name: workflow.name, teams: workflow.teams, wip: workflow.teams.reduce((sum, team) => sum + (wip.find((entry) => entry.teamId === team.id)?._count ?? 0), 0) })), relationships }; }
 
-  async createBlock(issueId: string, input: { category: string; reason: string; ownerId?: string; expectedResolutionAt?: string; escalationAt?: string; blockingIssueId?: string; externalUrl?: string }, actor: TransitionActor) { const prisma = getPrisma(); const issue = await prisma.issue.findFirst({ where: { id: issueId, workspaceId: actor.workspaceId } }); if (!issue || (actor.role !== "admin" && !actor.teamIds.includes(issue.teamId))) throw new KanbanError("FORBIDDEN", "You do not have access to this issue."); const block = await prisma.issueBlock.create({ data: { workspaceId: actor.workspaceId, issueId, category: input.category, reason: input.reason, ownerId: input.ownerId, expectedResolutionAt: input.expectedResolutionAt ? new Date(input.expectedResolutionAt) : undefined, escalationAt: input.escalationAt ? new Date(input.escalationAt) : undefined, blockingIssueId: input.blockingIssueId, externalUrl: input.externalUrl } }); if (!issue.blockedFromStateId) await prisma.issue.update({ where: { id: issueId }, data: { blockedFromStateId: issue.stateId } }); return block; }
-  async resolveBlock(blockId: string, resolution: string, actor: TransitionActor) { const prisma = getPrisma(); const block = await prisma.issueBlock.findFirst({ where: { id: blockId, workspaceId: actor.workspaceId } }); if (!block) throw new KanbanError("KANBAN_POLICY_INVALID", "Blocker was not found."); const issue = await prisma.issue.findFirst({ where: { id: block.issueId, workspaceId: actor.workspaceId }, select: { teamId: true, activeFlowRunId: true } }); if (!issue) throw new KanbanError("KANBAN_POLICY_INVALID", "Blocked issue was not found."); assertTeamAccess(actor, actor.workspaceId, issue.teamId, "block.resolve"); const now = new Date(); const resolved = await prisma.issueBlock.update({ where: { id: blockId }, data: { resolution, resolvedAt: now } }); if (issue.activeFlowRunId) await prisma.issueFlowRun.update({ where: { id: issue.activeFlowRunId }, data: { blockedTimeSeconds: { increment: Math.max(0, Math.floor((now.getTime() - block.startedAt.getTime()) / 1000)) } } }); const remaining = await prisma.issueBlock.count({ where: { issueId: block.issueId, resolvedAt: null } }); if (!remaining) await prisma.issue.update({ where: { id: block.issueId }, data: { blockedFromStateId: null } }); return resolved; }
-  async createRelationship(input: { sourceId: string; targetId: string; type: string }, actor: TransitionActor) { const prisma = getPrisma(); const issues = await prisma.issue.count({ where: { id: { in: [input.sourceId, input.targetId] }, workspaceId: actor.workspaceId } }); if (issues !== 2) throw new KanbanError("FORBIDDEN", "Both issues must be visible in the workspace."); return prisma.issueRelationship.create({ data: { workspaceId: actor.workspaceId, sourceId: input.sourceId, targetId: input.targetId, type: input.type, createdBy: actor.userId } }); }
+  async createBlock(issueId: string, input: { category: string; reason: string; ownerId?: string; expectedResolutionAt?: string; escalationAt?: string; blockingIssueId?: string; externalUrl?: string }, actor: TransitionActor) {
+    const prisma = getPrisma();
+    return prisma.$transaction(async (tx) => {
+      const issue = await tx.issue.findFirst({ where: { id: issueId, workspaceId: actor.workspaceId }, select: { id: true, teamId: true, stateId: true, blockedFromStateId: true } });
+      if (!issue) throw new KanbanError("NOT_FOUND", "The issue was not found.");
+      assertTeamAccess(actor, actor.workspaceId, issue.teamId, "issue.write");
+      if (input.blockingIssueId) {
+        const linked = await tx.issue.findFirst({ where: { id: input.blockingIssueId, workspaceId: actor.workspaceId }, select: { id: true } });
+        if (!linked) throw new KanbanError("FORBIDDEN", "The blocking issue is not visible in this workspace.");
+      }
+      const block = await tx.issueBlock.create({ data: { workspaceId: actor.workspaceId, issueId, category: input.category, reason: input.reason, ownerId: input.ownerId, expectedResolutionAt: input.expectedResolutionAt ? new Date(input.expectedResolutionAt) : undefined, escalationAt: input.escalationAt ? new Date(input.escalationAt) : undefined, blockingIssueId: input.blockingIssueId, externalUrl: input.externalUrl } });
+      if (!issue.blockedFromStateId) await tx.issue.update({ where: { id: issueId }, data: { blockedFromStateId: issue.stateId } });
+      await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId, actorId: actor.userId, eventType: "issue.blocked", newValue: { blockId: block.id, category: block.category }, requestId: crypto.randomUUID() } });
+      await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "kanban.block.created", aggregateType: "issue", aggregateId: issueId, payload: { issueId, blockId: block.id }, deduplicationKey: `block-created:${block.id}` } });
+      return block;
+    });
+  }
+
+  async resolveBlock(blockId: string, resolution: string, actor: TransitionActor) {
+    const prisma = getPrisma();
+    return prisma.$transaction(async (tx) => {
+      const block = await tx.issueBlock.findFirst({ where: { id: blockId, workspaceId: actor.workspaceId } });
+      if (!block) throw new KanbanError("NOT_FOUND", "Blocker was not found.");
+      const issue = await tx.issue.findFirst({ where: { id: block.issueId, workspaceId: actor.workspaceId }, select: { id: true, teamId: true, activeFlowRunId: true } });
+      if (!issue) throw new KanbanError("NOT_FOUND", "Blocked issue was not found.");
+      assertTeamAccess(actor, actor.workspaceId, issue.teamId, "block.resolve");
+      const now = new Date();
+      const resolved = await tx.issueBlock.update({ where: { id: blockId }, data: { resolution, resolvedAt: now } });
+      const remainingBlocks = await tx.issueBlock.findMany({ where: { issueId: block.issueId } });
+      if (issue.activeFlowRunId) {
+        const run = await tx.issueFlowRun.findUnique({ where: { id: issue.activeFlowRunId }, select: { committedAt: true } });
+        if (run) {
+          const intervals = remainingBlocks.filter((candidate) => candidate.startedAt >= run.committedAt).map((candidate) => ({ start: candidate.startedAt.getTime(), end: (candidate.resolvedAt ?? now).getTime() })).sort((left, right) => left.start - right.start);
+          let blockedMs = 0; let end = 0;
+          for (const interval of intervals) { if (interval.start > end) blockedMs += Math.max(0, interval.end - interval.start); else if (interval.end > end) blockedMs += interval.end - end; end = Math.max(end, interval.end); }
+          await tx.issueFlowRun.update({ where: { id: issue.activeFlowRunId }, data: { blockedTimeSeconds: Math.floor(blockedMs / 1000) } });
+        }
+      }
+      if (!remainingBlocks.some((candidate) => !candidate.resolvedAt)) await tx.issue.update({ where: { id: block.issueId }, data: { blockedFromStateId: null } });
+      await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId: block.issueId, actorId: actor.userId, eventType: "issue.unblocked", newValue: { blockId, resolution }, requestId: crypto.randomUUID() } });
+      await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "kanban.block.resolved", aggregateType: "issue", aggregateId: block.issueId, payload: { issueId: block.issueId, blockId }, deduplicationKey: `block-resolved:${blockId}` } });
+      return resolved;
+    });
+  }
+  async createRelationship(input: { sourceId: string; targetId: string; type: string }, actor: TransitionActor) {
+    const prisma = getPrisma();
+    return prisma.$transaction(async (tx) => {
+      const issues = await tx.issue.findMany({ where: { id: { in: [input.sourceId, input.targetId] }, workspaceId: actor.workspaceId }, select: { id: true, teamId: true } });
+      if (issues.length !== 2) throw new KanbanError("FORBIDDEN", "Both issues must be visible in the workspace.");
+      issues.forEach((issue) => assertTeamAccess(actor, actor.workspaceId, issue.teamId, "issue.write"));
+      const relationship = await tx.issueRelationship.create({ data: { workspaceId: actor.workspaceId, sourceId: input.sourceId, targetId: input.targetId, type: input.type, createdBy: actor.userId } });
+      await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId: input.sourceId, actorId: actor.userId, eventType: "issue.relationship.created", newValue: { relationshipId: relationship.id, targetId: input.targetId, type: input.type }, requestId: crypto.randomUUID() } });
+      await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "kanban.relationship.created", aggregateType: "issue_relationship", aggregateId: relationship.id, payload: { sourceId: input.sourceId, targetId: input.targetId, type: input.type }, deduplicationKey: `relationship-created:${relationship.id}` } });
+      return relationship;
+    });
+  }
   async listNotifications(actor: TransitionActor) { return getPrisma().kanbanNotification.findMany({ where: { workspaceId: actor.workspaceId, OR: [{ recipientId: actor.userId }, { recipientId: null }, { teamId: { in: actor.role === "admin" ? undefined : actor.teamIds } }] }, orderBy: { createdAt: "desc" }, take: 100 }); }
 
   async transition(command: TransitionCommand, actor: TransitionActor, requestId: string) {
@@ -236,7 +304,7 @@ export class PostgresKanbanRepository {
       const row = await tx.issue.findUnique({ where: { id: command.issueId }, include: { team: { select: { workflowId: true } } } });
       if (!row?.team.workflowId) throw new KanbanError("KANBAN_POLICY_INVALID", "Issue or team workflow was not found.");
       const issue = mapIssue(row);
-      if (issue.workspaceId !== actor.workspaceId || (actor.role !== "admin" && !actor.teamIds.includes(issue.teamId))) throw new KanbanError("FORBIDDEN", "You do not have access to this team.");
+      assertTeamAccess(actor, issue.workspaceId, issue.teamId, "issue.transition");
       if (issue.version !== command.expectedVersion) throw new KanbanError("FLOW_VERSION_CONFLICT", "The issue changed after this board was loaded.", { expectedVersion: command.expectedVersion, currentVersion: issue.version });
       const transition = await tx.workflowTransition.findUnique({ where: { workflowId_fromStateId_toStateId: { workflowId: row.team.workflowId, fromStateId: issue.stateId, toStateId: command.toStateId } } });
       if (!transition && issue.stateId !== command.toStateId) throw new KanbanError("KANBAN_POLICY_INVALID", "The workflow transition is not allowed.");
@@ -247,20 +315,24 @@ export class PostgresKanbanRepository {
       await tx.$queryRaw(Prisma.sql`select public.lock_kanban_limits(array[${limitIds}])`);
       const allRows = await tx.issue.findMany({ where: { teamId: issue.teamId, archivedAt: null }, include: { team: { select: { workflowId: true } } } });
       const allIssues = allRows.map(mapIssue);
-      const decision = evaluateTransition({ policy, issue, allIssues, toStateId: command.toStateId, actor, override: command.override });
+      const effectiveActor = { ...actor, role: effectiveTeamRole(actor, issue.teamId) ?? "member" } satisfies TransitionActor;
+      const decision = evaluateTransition({ policy, issue, allIssues, toStateId: command.toStateId, actor: effectiveActor, override: command.override });
       const now = new Date(); const fromStateId = issue.stateId;
       const destination = policy.states.find((state) => state.id === command.toStateId)!;
       const commitment = policy.states.find((state) => state.id === policy.commitmentStateId)!;
       const delivery = policy.states.find((state) => state.id === policy.deliveryStateId)!;
       const destinationIsCommitted = destination.position >= commitment.position && destination.position < delivery.position;
-      if (destinationIsCommitted && issue.classOfService === "fixed_date" && !issue.dueDate) throw new KanbanError("KANBAN_POLICY_INVALID", "Fixed Date work requires a due date before commitment.");
-      if (destinationIsCommitted && issue.classOfService === "expedite" && actor.role === "member") throw new KanbanError("FORBIDDEN", "A manager or administrator must authorize Expedite work.");
+      const classPolicy = policy.classPolicies.find((candidate) => candidate.key === issue.classOfService);
+      if (classPolicy && !classPolicy.enabled) throw new KanbanError("KANBAN_POLICY_INVALID", "This class of service is disabled for the active policy.");
+      if (destinationIsCommitted && classPolicy?.requiresDueDate && !issue.dueDate) throw new KanbanError("KANBAN_POLICY_INVALID", "Fixed Date work requires a due date before commitment.");
+      if (destinationIsCommitted && classPolicy?.managerOnly && effectiveActor.role === "member") throw new KanbanError("FORBIDDEN", "A manager or administrator must authorize this class of service.");
       let activeFlowRunId = row.activeFlowRunId;
+      let openedFlowRun = false;
       let committedAt = row.committedAt; let deliveredAt = row.deliveredAt;
       if ((!committedAt || deliveredAt) && destination.position >= commitment.position && destination.position < delivery.position) {
         const lastRun = await tx.issueFlowRun.findFirst({ where: { issueId: row.id }, orderBy: { sequence: "desc" } });
         const run = await tx.issueFlowRun.create({ data: { workspaceId: row.workspaceId, issueId: row.id, teamId: row.teamId, workflowId: policy.workflowId, policyId: policy.id, sequence: (lastRun?.sequence ?? 0) + 1, committedAt: now, isRework: Boolean(deliveredAt), classOfService: row.classOfService, dataQuality: "exact" } });
-        activeFlowRunId = run.id; committedAt = now; deliveredAt = null;
+        activeFlowRunId = run.id; committedAt = now; deliveredAt = null; openedFlowRun = true;
       }
       let transitionFlowRunId = activeFlowRunId;
       if (destination.position >= delivery.position && committedAt && !deliveredAt) {
@@ -276,7 +348,7 @@ export class PostgresKanbanRepository {
       const updated = await tx.issue.update({ where: { id: row.id }, data: { stateId: command.toStateId, blockedFromStateId: null, currentStateEnteredAt: now, version: { increment: 1 }, activeFlowRunId, committedAt, deliveredAt }, include: { team: { select: { workflowId: true } } } });
       transitionFlowRunId ??= activeFlowRunId;
       await tx.issueStateTransition.create({ data: { workspaceId: row.workspaceId, issueId: row.id, flowRunId: transitionFlowRunId, fromStateId, toStateId: command.toStateId, actorId: actor.userId, occurredAt: now, reason: command.reason ?? command.override?.reason, expectedVersion: command.expectedVersion, requestId, wipOverride: decision.overrideApplied, dataQuality: "exact" } });
-      const auditPayload = { issueId: row.id, teamId: row.teamId, workflowId: policy.workflowId, policyId: policy.id, policyVersion: policy.version, fromStateId, toStateId: command.toStateId, observedViolation: decision.observedViolation, overrideApplied: decision.overrideApplied, limitIds: decision.violatedLimits.map((limit) => limit.id), reason: command.reason ?? command.override?.reason };
+      const auditPayload = { issueId: row.id, teamId: row.teamId, workflowId: policy.workflowId, policyId: policy.id, policyVersion: policy.version, fromStateId, toStateId: command.toStateId, occurredAt: now.toISOString(), openedFlowRun, delivered: Boolean(deliveredAt), cancelled: destination.category === "cancelled", observedViolation: decision.observedViolation, overrideApplied: decision.overrideApplied, limitIds: decision.violatedLimits.map((limit) => limit.id), reason: command.reason ?? command.override?.reason };
       const auditJson = JSON.parse(JSON.stringify(auditPayload)) as Prisma.InputJsonValue;
       await tx.activity.create({ data: { workspaceId: row.workspaceId, issueId: row.id, actorId: actor.userId, eventType: decision.overrideApplied ? "kanban.wip.override" : "kanban.issue.transitioned", oldValue: { stateId: fromStateId }, newValue: auditJson, requestId } });
       if (decision.overrideApplied && command.override) await tx.wipLimitOverride.createMany({ data: decision.violatedLimits.map((limit) => ({ workspaceId: row.workspaceId, limitId: limit.id, issueId: row.id, actorId: actor.userId, reason: command.override!.reason })) });
@@ -291,7 +363,8 @@ export class PostgresKanbanRepository {
     return getPrisma().$transaction(async (tx) => {
       await tx.$queryRaw`select id from issues where id = ${command.issueId}::uuid for update`;
       const row = await tx.issue.findUnique({ where: { id: command.issueId }, include: { team: { select: { workflowId: true } } } });
-      if (!row?.team.workflowId || row.workspaceId !== actor.workspaceId || (actor.role !== "admin" && !actor.teamIds.includes(row.teamId))) throw new KanbanError("FORBIDDEN", "You do not have access to this issue.");
+      if (!row?.team.workflowId) throw new KanbanError("FORBIDDEN", "You do not have access to this issue.");
+      assertTeamAccess(actor, row.workspaceId, row.teamId, "issue.transition");
       if (row.version !== command.expectedVersion) throw new KanbanError("FLOW_VERSION_CONFLICT", "The issue changed after this request was prepared.");
       const allowed = await tx.workflowTransition.findUnique({ where: { workflowId_fromStateId_toStateId: { workflowId: row.team.workflowId, fromStateId: row.stateId, toStateId: command.toStateId } } }); if (!allowed && row.stateId !== command.toStateId) throw new KanbanError("KANBAN_POLICY_INVALID", "The workflow transition is not allowed.");
       const updated = await tx.issue.update({ where: { id: row.id }, data: { stateId: command.toStateId, version: { increment: 1 }, currentStateEnteredAt: new Date() }, include: { team: { select: { workflowId: true } } } });

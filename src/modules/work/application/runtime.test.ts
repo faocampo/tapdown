@@ -1,0 +1,31 @@
+import { describe, expect, it, beforeEach } from "vitest";
+import type { TransitionActor } from "@/modules/kanban/domain/types";
+import { workRuntime } from "./runtime";
+
+const actor: TransitionActor = { userId: "u1", workspaceId: "workspace-curve", role: "admin", teamIds: ["team-web", "team-api"] };
+
+describe("work runtime", () => {
+  beforeEach(() => {
+    process.env.KANBAN_PERSISTENCE_MODE = "demo";
+  });
+
+  it("filters demo work by the actor's team scope", async () => {
+    const page = await workRuntime.listIssues({ ...actor, role: "member" }, { size: 100 });
+    expect(page.records.every((issue) => ["team-web", "team-api"].includes(issue.teamId))).toBe(true);
+    expect(page.records.some((issue) => issue.teamId === "team-ai")).toBe(false);
+  });
+
+  it("keeps search and dashboard scoped to the same visible dataset", async () => {
+    const search = await workRuntime.search({ ...actor, role: "member" }, "web");
+    const dashboard = await workRuntime.dashboard({ ...actor, role: "member" });
+    expect(search.every((result) => result.type === "issue")).toBe(true);
+    expect(dashboard.blockedCount).toBe(0);
+    expect(dashboard.completedCount).toBeGreaterThanOrEqual(0);
+  });
+
+  it("keeps explicit fixture-mode creation in the in-memory demo boundary", async () => {
+    const issue = await workRuntime.createIssue(actor, { workspaceId: "workspace-curve", teamId: "team-web", title: "New", description: "", priority: "none", assigneeIds: [], labelIds: [] }, "key", "request");
+    expect(issue.identifier).toMatch(/^WEB-/);
+    expect((await workRuntime.findIssue(actor, issue.identifier))?.title).toBe("New");
+  });
+});

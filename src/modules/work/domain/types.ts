@@ -44,6 +44,7 @@ export interface Issue {
   projectId?: string;
   parentId?: string;
   stateId: string;
+  version?: number;
   priority: Priority;
   assignees: Person[];
   labels: Array<{ id: string; name: string; color: string }>;

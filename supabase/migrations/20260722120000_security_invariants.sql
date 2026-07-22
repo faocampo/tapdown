@@ -20,6 +20,7 @@ begin
   loop
     if to_regclass('public.' || table_name) is not null then
       execute format('alter table public.%I enable row level security', table_name);
+      execute format('alter table public.%I force row level security', table_name);
       execute format('revoke all on public.%I from anon', table_name);
     end if;
   end loop;
