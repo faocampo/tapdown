@@ -26,7 +26,25 @@ const handlers: Record<string, (job: Job, context: JobContext) => Promise<void>>
   "issue.created": async (job, context) => context.log({ event: "issue_arrival_projected", workspace_id: job.workspaceId, job_id: job.id }),
   "gitlab.event": async (job, context) => context.log({ event: "gitlab_event_processing", workspace_id: job.workspaceId, job_id: job.id }),
   "slack.delivery": async (job, context) => context.log({ event: "slack_delivery_processing", workspace_id: job.workspaceId, job_id: job.id }),
-  "integration.webhook.received": async (job, context) => context.log({ event: "integration_webhook_normalized", workspace_id: job.workspaceId, job_id: job.id, provider: (job.payload as { provider?: string }).provider, normalized: (job.payload as { normalized?: unknown }).normalized }),
+  "integration.webhook.received": async (job, context) => {
+    const payload = job.payload as { webhookEventId?: string; provider?: string; normalized?: unknown };
+    if (process.env.KANBAN_PERSISTENCE_MODE === "postgres" && payload.webhookEventId) {
+      const { getPrisma } = await import("@/lib/db");
+      const prisma = getPrisma();
+      const event = await prisma.webhookEvent.findFirst({ where: { id: payload.webhookEventId, integration: { workspaceId: job.workspaceId } }, select: { id: true } });
+      if (!event) throw new Error("Webhook event was not found for processing.");
+      await prisma.webhookEvent.update({ where: { id: event.id }, data: { status: "processing", attempts: { increment: 1 } } });
+      try {
+        context.log({ event: "integration_webhook_normalized", workspace_id: job.workspaceId, job_id: job.id, provider: payload.provider, normalized: payload.normalized });
+        await prisma.webhookEvent.update({ where: { id: event.id }, data: { status: "completed", processedAt: new Date() } });
+      } catch (error) {
+        await prisma.webhookEvent.update({ where: { id: event.id }, data: { status: "failed" } });
+        throw error;
+      }
+      return;
+    }
+    context.log({ event: "integration_webhook_normalized", workspace_id: job.workspaceId, job_id: job.id, provider: payload.provider, normalized: payload.normalized });
+  },
   "ai.proposal": async (job, context) => context.log({ event: "ai_proposal_processing", workspace_id: job.workspaceId, job_id: job.id }),
   "kanban.issue.transitioned": async (job, context) => {
     context.log({ event: "kanban_metric_aggregation_requested", workspace_id: job.workspaceId, job_id: job.id, aggregate: "daily_flow_and_capacity" });

@@ -49,6 +49,8 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       "/api/v1/customer-evidence": { get: { operationId: "listCustomerEvidence", summary: "List authorized customer evidence" }, post: { operationId: "createCustomerEvidence", summary: "Capture reviewable customer evidence" } },
       "/api/v1/bootstrap": { get: { operationId: "getWorkspaceBootstrap", summary: "Read the authorized workspace context and role capabilities" } },
       "/api/v1/integrations": { get: { operationId: "getIntegrationHealth", summary: "Read authorized integration and webhook health" } },
+      "/api/v1/integrations/{id}/webhooks": { get: { operationId: "listIntegrationWebhooks", summary: "List authorized webhook receipts and processing status" } },
+      "/api/v1/integrations/{id}/webhooks/{eventId}/replay": { post: { operationId: "replayIntegrationWebhook", summary: "Queue an audited manager-authorized webhook replay" } },
     },
     components: { schemas: {
       TransitionIssueInput: z.toJSONSchema(transitionIssueSchema, { unrepresentable: "any" }),

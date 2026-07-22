@@ -26,8 +26,43 @@ export async function persistWebhookEvent(input: WebhookInput) {
 export async function listIntegrationHealth(actor: TransitionActor) {
   if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") return [];
   const prisma = getPrisma();
-  const integrations = await prisma.integration.findMany({ where: { workspaceId: actor.workspaceId }, select: { id: true, provider: true, status: true, encryptedCredentialRef: true, webhookEvents: { orderBy: { receivedAt: "desc" }, take: 1, select: { status: true, receivedAt: true, processedAt: true } } }, orderBy: { provider: "asc" } });
-  return integrations.map((integration) => ({ id: integration.id, provider: integration.provider, status: integration.status, credentialConfigured: Boolean(integration.encryptedCredentialRef), lastWebhook: integration.webhookEvents[0] ? { status: integration.webhookEvents[0].status, receivedAt: integration.webhookEvents[0].receivedAt.toISOString(), processedAt: integration.webhookEvents[0].processedAt?.toISOString() } : null }));
+  const integrations = await prisma.integration.findMany({ where: { workspaceId: actor.workspaceId }, select: { id: true, provider: true, status: true, encryptedCredentialRef: true, webhookEvents: { orderBy: { receivedAt: "desc" }, take: 5, select: { id: true, providerEventId: true, status: true, attempts: true, receivedAt: true, processedAt: true } } }, orderBy: { provider: "asc" } });
+  return integrations.map((integration) => ({ id: integration.id, provider: integration.provider, status: integration.status, credentialConfigured: Boolean(integration.encryptedCredentialRef), lastWebhook: integration.webhookEvents[0] ? { id: integration.webhookEvents[0].id, providerEventId: integration.webhookEvents[0].providerEventId, status: integration.webhookEvents[0].status, attempts: integration.webhookEvents[0].attempts, receivedAt: integration.webhookEvents[0].receivedAt.toISOString(), processedAt: integration.webhookEvents[0].processedAt?.toISOString() } : null, recentWebhooks: integration.webhookEvents.map((event) => ({ id: event.id, providerEventId: event.providerEventId, status: event.status, attempts: event.attempts, receivedAt: event.receivedAt.toISOString(), processedAt: event.processedAt?.toISOString() })) }));
+}
+
+export async function listWebhookEvents(actor: TransitionActor, integrationId: string) {
+  if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") return [];
+  const prisma = getPrisma();
+  const integration = await prisma.integration.findFirst({ where: { id: integrationId, workspaceId: actor.workspaceId }, select: { id: true } });
+  if (!integration) throw Object.assign(new Error("Integration was not found."), { code: "NOT_FOUND" });
+  return prisma.webhookEvent.findMany({ where: { integrationId }, orderBy: { receivedAt: "desc" }, take: 100, select: { id: true, providerEventId: true, status: true, attempts: true, receivedAt: true, processedAt: true } });
+}
+
+export async function replayWebhookEvent(actor: TransitionActor, integrationId: string, webhookEventId: string, requestId: string, idempotencyKey?: string) {
+  if (actor.role === "member") throw Object.assign(new Error("A manager or administrator is required to replay webhook events."), { code: "FORBIDDEN" });
+  if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") return { status: "persistence_disabled", webhookEventId } as const;
+  const prisma = getPrisma();
+  return prisma.$transaction(async (tx) => {
+    const payloadHash = createHash("sha256").update(JSON.stringify({ integrationId, webhookEventId })).digest("hex");
+    if (idempotencyKey) {
+      const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+      if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); }
+    }
+    const integration = await tx.integration.findFirst({ where: { id: integrationId, workspaceId: actor.workspaceId }, select: { id: true, provider: true } });
+    if (!integration) throw Object.assign(new Error("Integration was not found."), { code: "NOT_FOUND" });
+    const event = await tx.webhookEvent.findFirst({ where: { id: webhookEventId, integrationId }, select: { id: true, providerEventId: true, attempts: true } });
+    if (!event) throw Object.assign(new Error("Webhook event was not found."), { code: "NOT_FOUND" });
+    const original = await tx.outboxEvent.findUnique({ where: { deduplicationKey: `webhook:${integration.id}:${event.providerEventId}` }, select: { payload: true } });
+    if (!original) throw Object.assign(new Error("The original webhook payload is unavailable for replay."), { code: "CONFLICT" });
+    const replayKey = `webhook-replay:${event.id}:${event.attempts + 1}`;
+    const replay = await tx.outboxEvent.upsert({ where: { deduplicationKey: replayKey }, update: {}, create: { workspaceId: actor.workspaceId, eventType: "integration.webhook.received", aggregateType: "webhook_event", aggregateId: event.id, payload: original.payload as Prisma.InputJsonValue, deduplicationKey: replayKey } });
+    const updated = await tx.webhookEvent.update({ where: { id: event.id }, data: { status: "pending", processedAt: null } });
+    await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "integration.webhook.replayed", newValue: { integrationId, webhookEventId: event.id, replayId: replay.id, provider: integration.provider }, requestId } });
+    if (idempotencyKey) {
+      await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify({ id: updated.id, replayId: replay.id, status: "queued" })) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+    }
+    return { status: "queued" as const, webhookEventId: updated.id, replayId: replay.id };
+  });
 }
 
 export function normalizeGitLabWebhook(payload: Record<string, unknown>) {
