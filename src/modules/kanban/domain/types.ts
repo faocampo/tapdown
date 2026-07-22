@@ -189,6 +189,7 @@ export interface FlowMetrics {
   percentiles: Record<"p50" | "p70" | "p85" | "p95", number | null>;
   dataQuality: { exact: number; estimated: number; unavailable: number };
   daily: DailyFlowMetric[];
+  cumulativeFlow: CumulativeFlowMetric[];
 }
 
 export interface DailyFlowMetric {
@@ -200,6 +201,13 @@ export interface DailyFlowMetric {
   cancellations: number;
   blockedItems: number;
   blockedSeconds: number;
+  dataQuality: DataQuality;
+}
+
+export interface CumulativeFlowMetric {
+  date: string;
+  states: Array<{ stateId: string; wip: number }>;
+  totalWip: number;
   dataQuality: DataQuality;
 }
 

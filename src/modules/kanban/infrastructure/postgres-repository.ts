@@ -1,6 +1,6 @@
 import { getPrisma } from "@/lib/db";
 import { Prisma } from "@/generated/prisma/client";
-import { calculateFlowMetrics, consolidateDailyMetrics } from "../domain/metrics";
+import { calculateFlowMetrics, consolidateCumulativeFlow, consolidateDailyMetrics } from "../domain/metrics";
 import { capacitySnapshot, evaluateSle, evaluateTransition, KanbanError, recommendWipLimit, validatePolicy } from "../domain/policy";
 import type { ClassOfService, FlowIssue, KanbanPolicy, TransitionActor, TransitionCommand } from "../domain/types";
 import type { KanbanPolicyInput } from "../application/schemas";
@@ -165,7 +165,7 @@ export class PostgresKanbanRepository {
     ]);
     const dailyRows = projectId ? [] : await prisma.kanbanMetricDaily.findMany({
       where: { teamId, workflowId: team.workflowId, classOfService, reportingDate: { gte: dailyFrom, ...(range?.to ? { lte: range.to } : {}) } },
-      select: { reportingDate: true, endOfDayWip: true, arrivals: true, commitments: true, deliveries: true, cancellations: true, blockedItems: true, accumulatedBlockedSeconds: true, lastObservedAt: true },
+      select: { reportingDate: true, stateId: true, classOfService: true, endOfDayWip: true, arrivals: true, commitments: true, deliveries: true, cancellations: true, blockedItems: true, accumulatedBlockedSeconds: true, lastObservedAt: true },
       orderBy: [{ reportingDate: "asc" }, { lastObservedAt: "asc" }],
     });
     const [transitions, statePolicies] = await Promise.all([
@@ -182,6 +182,7 @@ export class PostgresKanbanRepository {
     });
     const metrics = calculateFlowMetrics(samples, activeRows.map(mapIssue));
     metrics.daily = consolidateDailyMetrics(dailyRows);
+    metrics.cumulativeFlow = consolidateCumulativeFlow(dailyRows);
     if (range && range.to.getTime() < Date.now() - 60_000) {
       const snapshot = projectId ? null : await prisma.kanbanMetricDaily.findFirst({ where: { teamId, workflowId: team.workflowId, reportingDate: { lte: range.to }, classOfService }, orderBy: [{ reportingDate: "desc" }, { lastObservedAt: "desc" }], select: { endOfDayWip: true } });
       if (snapshot) metrics.wip = snapshot.endOfDayWip;

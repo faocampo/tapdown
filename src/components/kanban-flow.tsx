@@ -12,7 +12,8 @@ type BoardIssue = { id: string; identifier: string; title: string; stateId: stri
 type Limit = { id: string; name: string; stateIds: string[]; maxItems: number; currentItems: number; remaining: number; violated: boolean; observing: boolean; scope: string; recommendedMaxItems?: number };
 type BoardData = { policy: { id: string; version: number; status: "observing" | "enforced"; commitmentStateId: string; deliveryStateId: string; sle: { probability: number; targetSeconds: number } }; limits: Limit[]; columns: Array<{ state: { id: string; name: string; color: string; position: number }; items: BoardIssue[] }>; oldestItemSeconds: number; generatedAt: string; permissions: { canOverrideWip: boolean; canManagePolicy: boolean } };
 type DailyMetric = { date: string; wip: number; arrivals: number; commitments: number; deliveries: number; cancellations: number; blockedItems: number; blockedSeconds: number; dataQuality: string };
-type MetricData = { metrics: { wip: number; throughput: number; workItemAgesSeconds: number[]; cycleTimesSeconds: number[]; blockedSeconds: number; flowEfficiency: number | null; percentiles: Record<string, number | null>; dataQuality: Record<string, number>; daily: DailyMetric[] }; previous: { wip: number; throughput: number }; definitions: Record<string, string> };
+type CumulativeFlowMetric = { date: string; states: Array<{ stateId: string; wip: number }>; totalWip: number; dataQuality: string };
+type MetricData = { metrics: { wip: number; throughput: number; workItemAgesSeconds: number[]; cycleTimesSeconds: number[]; blockedSeconds: number; flowEfficiency: number | null; percentiles: Record<string, number | null>; dataQuality: Record<string, number>; daily: DailyMetric[]; cumulativeFlow: CumulativeFlowMetric[] }; previous: { wip: number; throughput: number }; definitions: Record<string, string> };
 type OverrideDialogState = { issue: BoardIssue; toStateId: string; limits: Limit[] };
 type FullPolicy = { id: string; unitOfValueName: string; unitOfValueDescription: string; workingAgreement: string; commitmentStateId: string; deliveryStateId: string; states: BoardData["columns"][number]["state"][]; statePolicies: Array<{ stateId: string; flowKind: "queue" | "active" | "finished"; entryPolicy: string; exitPolicy: string; pullPolicy: string; blockingPolicy: string; completionPolicy: string }>; limits: Array<{ id: string; name: string; scope: string; stateIds: string[]; maxItems: number; classOfService?: string; allowOverride: boolean }>; serviceLevels: Array<{ id: string; probability: number; targetSeconds: number; classOfService?: string }>; classPolicies: Array<{ key: string; name: string; color: string; description: string; enabled: boolean; managerOnly: boolean }> };
 type TeamOption = { id: string; key: string; name: string; color: string; workflowId: string };
@@ -149,7 +150,6 @@ function FlowAnalytics({ metrics, teamId }: { metrics: MetricData; teamId: strin
   const points = cycleDays;
   const daily = metrics.metrics.daily;
   const throughputBuckets = daily.map((day) => day.deliveries);
-  const cumulativeFlow = daily.map((day) => day.wip);
   const wipHistory = daily.map((day) => day.wip);
   const arrivals = daily.map((day) => day.arrivals);
   const departures = daily.map((day) => day.deliveries);
@@ -166,7 +166,7 @@ function FlowAnalytics({ metrics, teamId }: { metrics: MetricData; teamId: strin
       <section className="flow-chart"><header><div><h2>Aging WIP</h2><p>Active items relative to the service level</p></div></header><div className="aging-bars">{metrics.metrics.workItemAgesSeconds.length ? metrics.metrics.workItemAgesSeconds.map((value, index) => <div key={index}><span>Item {index + 1}</span><div><i style={{ width: `${Math.min(100, value / (8 * 86_400) * 100)}%` }} /></div><strong>{duration(value)}</strong></div>) : <p className="empty-chart">No exact active history is available for this filtered team.</p>}</div></section>
     </div>
     <div className="flow-chart-grid">
-      <MiniFlowChart title="Cumulative flow" description="Persisted end-of-day WIP across the selected reporting history." values={cumulativeFlow} labels={daily.map((day) => day.date)} />
+      <CumulativeFlowChart points={metrics.metrics.cumulativeFlow} />
       <MiniFlowChart title="Throughput run" description="Exact delivered flow runs per reporting bucket." values={throughputBuckets} labels={daily.map((day) => day.date)} />
       <MiniFlowChart title="Cycle-time distribution" description="Frequency distribution of exact delivery cycle times." values={points.map((value) => Math.round(value))} />
       <MiniFlowChart title="Arrival vs departure" description="Persisted demand arrivals compared with delivered flow runs." values={arrivals} comparison={departures} labels={daily.map((day) => day.date)} />
@@ -175,6 +175,16 @@ function FlowAnalytics({ metrics, teamId }: { metrics: MetricData; teamId: strin
     </div>
     <div className="quality-note"><CheckCircle2 size={14} />Data quality: {metrics.metrics.dataQuality.exact} exact, {metrics.metrics.dataQuality.estimated} estimated, {metrics.metrics.dataQuality.unavailable} unavailable records. Estimated history is excluded from cycle-time percentiles and forecasts.</div>
   </div>;
+}
+
+function CumulativeFlowChart({ points }: { points: CumulativeFlowMetric[] }) {
+  const stateIds = [...new Set(points.flatMap((point) => point.states.map((state) => state.stateId)))].sort();
+  const colors = ["#5c5ce2", "#0d9488", "#e09b20", "#d64e43", "#8b5cf6", "#16845b", "#64748b"];
+  const max = Math.max(1, ...points.map((point) => point.totalWip));
+  const series = (stateIndex: number) => points.map((point) => stateIds.slice(0, stateIndex + 1).reduce((sum, stateId) => sum + (point.states.find((state) => state.stateId === stateId)?.wip ?? 0), 0));
+  const rawSeries = (stateId: string) => points.map((point) => point.states.find((state) => state.stateId === stateId)?.wip ?? 0);
+  const coordinates = (values: number[]) => values.map((value, index) => `${12 + index * (276 / Math.max(1, values.length - 1))},${105 - value / max * 82}`).join(" ");
+  return <section className="mini-flow-chart"><header><h3>Cumulative flow</h3><p>Persisted end-of-day WIP stacked by workflow state.</p></header>{!points.length ? <p className="empty-chart">No persisted state history is available for this filtered team.</p> : <><div className="cfd-legend">{stateIds.map((stateId, index) => <span key={stateId}><i style={{ background: colors[index % colors.length] }} />{stateId}</span>)}</div><svg viewBox="0 0 300 120" role="img" aria-labelledby="cfd-title cfd-description"><title id="cfd-title">Cumulative flow by workflow state</title><desc id="cfd-description">Stacked bands show persisted end-of-day work in each workflow state. The accompanying table exposes exact values.</desc>{stateIds.map((stateId, index) => { const upper = series(index); const lower = index ? series(index - 1) : upper.map(() => 0); return <g key={stateId}><polygon points={`${coordinates(upper)} ${coordinates([...lower].reverse())}`} style={{ fill: colors[index % colors.length], opacity: .2 }} /><polyline points={coordinates(upper)} style={{ stroke: colors[index % colors.length] }} />{index === 0 && <polyline points={coordinates(lower)} style={{ stroke: colors[index % colors.length] }} />}</g>; })}</svg><table><caption>Tabular cumulative flow by state</caption><thead><tr><th>Date</th>{stateIds.map((stateId) => <th key={stateId}>{stateId}</th>)}<th>Total WIP</th></tr></thead><tbody>{points.map((point, pointIndex) => <tr key={point.date}><th>{point.date}</th>{stateIds.map((stateId) => <td key={stateId}>{rawSeries(stateId)[pointIndex]}</td>)}<td>{point.totalWip}</td></tr>)}</tbody></table></>}</section>;
 }
 
 function FlowMetric({ label, value, comparison, definition }: { label: string; value: string | number; comparison: string; definition: string }) { return <article className="metric-card" title={definition}><div className="metric-label"><BarChart3 size={14} />{label}</div><div className="metric-value">{value}</div><div className="metric-foot">{comparison}</div></article>; }

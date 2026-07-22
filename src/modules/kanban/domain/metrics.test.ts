@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bucketDate, calculateFlowMetrics, consolidateDailyMetrics, percentile } from "./metrics";
+import { bucketDate, calculateFlowMetrics, consolidateCumulativeFlow, consolidateDailyMetrics, percentile } from "./metrics";
 import { flowIssue } from "./fixtures";
 
 describe("flow metrics", () => {
@@ -21,5 +21,21 @@ describe("flow metrics", () => {
       { reportingDate: "2026-07-01", endOfDayWip: 4, arrivals: 1, commitments: 2, deliveries: 1, cancellations: 0, blockedItems: 2, accumulatedBlockedSeconds: 240, lastObservedAt: "2026-07-01T12:00:00Z" },
     ]);
     expect(daily).toEqual([{ date: "2026-07-01", wip: 4, arrivals: 3, commitments: 3, deliveries: 1, cancellations: 0, blockedItems: 2, blockedSeconds: 240, dataQuality: "exact" }]);
+  });
+  it("builds state bands from the latest class snapshots", () => {
+    const cfd = consolidateCumulativeFlow([
+      { reportingDate: "2026-07-01", stateId: "ready", classOfService: "standard", endOfDayWip: 2, arrivals: 0, commitments: 0, deliveries: 0, cancellations: 0, blockedItems: 0, accumulatedBlockedSeconds: 0, lastObservedAt: "2026-07-01T10:00:00Z" },
+      { reportingDate: "2026-07-01", stateId: "ready", classOfService: "expedite", endOfDayWip: 1, arrivals: 0, commitments: 0, deliveries: 0, cancellations: 0, blockedItems: 0, accumulatedBlockedSeconds: 0, lastObservedAt: "2026-07-01T10:00:00Z" },
+      { reportingDate: "2026-07-01", stateId: "development", classOfService: "standard", endOfDayWip: 1, arrivals: 0, commitments: 0, deliveries: 0, cancellations: 0, blockedItems: 0, accumulatedBlockedSeconds: 0, lastObservedAt: "2026-07-01T10:00:00Z" },
+      { reportingDate: "2026-07-01", stateId: "ready", classOfService: "standard", endOfDayWip: 3, arrivals: 0, commitments: 0, deliveries: 0, cancellations: 0, blockedItems: 0, accumulatedBlockedSeconds: 0, lastObservedAt: "2026-07-01T12:00:00Z" },
+    ]);
+    expect(cfd).toEqual([{ date: "2026-07-01", states: [{ stateId: "development", wip: 1 }, { stateId: "ready", wip: 4 }], totalWip: 5, dataQuality: "exact" }]);
+  });
+  it("sums state snapshots into a daily WIP total", () => {
+    const daily = consolidateDailyMetrics([
+      { reportingDate: "2026-07-01", stateId: "ready", classOfService: "standard", endOfDayWip: 2, arrivals: 0, commitments: 0, deliveries: 0, cancellations: 0, blockedItems: 1, accumulatedBlockedSeconds: 240, lastObservedAt: "2026-07-01T10:00:00Z" },
+      { reportingDate: "2026-07-01", stateId: "development", classOfService: "standard", endOfDayWip: 3, arrivals: 0, commitments: 0, deliveries: 0, cancellations: 0, blockedItems: 0, accumulatedBlockedSeconds: 240, lastObservedAt: "2026-07-01T10:00:00Z" },
+    ]);
+    expect(daily[0]).toMatchObject({ wip: 5, blockedItems: 1, blockedSeconds: 240 });
   });
 });

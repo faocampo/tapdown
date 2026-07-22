@@ -1,4 +1,4 @@
-import type { DataQuality, DailyFlowMetric, FlowIssue, FlowMetricSample, FlowMetrics } from "./types";
+import type { CumulativeFlowMetric, DataQuality, DailyFlowMetric, FlowIssue, FlowMetricSample, FlowMetrics } from "./types";
 
 export function percentile(values: number[], probability: number) {
   if (!values.length) return null;
@@ -23,6 +23,7 @@ export function calculateFlowMetrics(samples: FlowMetricSample[], activeIssues: 
     flowEfficiency: totalCycle > 0 ? Math.min(1, activeSeconds / totalCycle) : null,
     percentiles: { p50: percentile(cycleTimesSeconds, 0.5), p70: percentile(cycleTimesSeconds, 0.7), p85: percentile(cycleTimesSeconds, 0.85), p95: percentile(cycleTimesSeconds, 0.95) },
     daily: [],
+    cumulativeFlow: [],
     dataQuality: {
       exact: samples.filter((sample) => sample.dataQuality === "exact").length,
       estimated: samples.filter((sample) => sample.dataQuality === "estimated").length,
@@ -42,38 +43,72 @@ export interface DailyMetricRow {
   accumulatedBlockedSeconds: number;
   dataQuality?: DataQuality | string | null;
   lastObservedAt: string | Date;
+  stateId?: string | null;
+  classOfService?: string | null;
 }
 
 /**
  * Consolidates state/class dimensions into one canonical daily series.
  * Counters are additive because each transition is projected into exactly one
- * state/class row. Snapshot values use the most recently observed row for the
- * day, which is tracked by lastObservedAt in the persistence model.
+ * state/class row. Snapshot values use the most recently observed row for each
+ * state/class dimension, which is tracked by lastObservedAt in persistence.
  */
 export function consolidateDailyMetrics(rows: DailyMetricRow[]): DailyFlowMetric[] {
-  const byDate = new Map<string, { latest?: DailyMetricRow; arrivals: number; commitments: number; deliveries: number; cancellations: number; dataQuality: DataQuality }>();
+  const byDate = new Map<string, { latest?: DailyMetricRow; snapshots: Map<string, DailyMetricRow>; arrivals: number; commitments: number; deliveries: number; cancellations: number; dataQuality: DataQuality }>();
   for (const row of rows) {
     const date = bucketDate(row.reportingDate, "UTC");
-    const current = byDate.get(date) ?? { arrivals: 0, commitments: 0, deliveries: 0, cancellations: 0, dataQuality: "exact" as DataQuality };
+    const current = byDate.get(date) ?? { snapshots: new Map<string, DailyMetricRow>(), arrivals: 0, commitments: 0, deliveries: 0, cancellations: 0, dataQuality: "exact" as DataQuality };
     current.arrivals += row.arrivals;
     current.commitments += row.commitments;
     current.deliveries += row.deliveries;
     current.cancellations += row.cancellations;
     if (row.dataQuality === "estimated" || row.dataQuality === "unavailable") current.dataQuality = row.dataQuality;
     if (!current.latest || new Date(row.lastObservedAt).getTime() > new Date(current.latest.lastObservedAt).getTime()) current.latest = row;
+    if (row.stateId) {
+      const dimension = `${row.stateId}:${row.classOfService ?? "__none__"}`;
+      const previous = current.snapshots.get(dimension);
+      if (!previous || new Date(row.lastObservedAt).getTime() >= new Date(previous.lastObservedAt).getTime()) current.snapshots.set(dimension, row);
+    }
     byDate.set(date, current);
   }
   return [...byDate.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([date, value]) => ({
     date,
-    wip: value.latest?.endOfDayWip ?? 0,
+    wip: value.snapshots.size ? [...value.snapshots.values()].reduce((sum, row) => sum + row.endOfDayWip, 0) : value.latest?.endOfDayWip ?? 0,
     arrivals: value.arrivals,
     commitments: value.commitments,
     deliveries: value.deliveries,
     cancellations: value.cancellations,
-    blockedItems: value.latest?.blockedItems ?? 0,
-    blockedSeconds: value.latest?.accumulatedBlockedSeconds ?? 0,
+    blockedItems: value.snapshots.size ? [...value.snapshots.values()].reduce((sum, row) => sum + row.blockedItems, 0) : value.latest?.blockedItems ?? 0,
+    blockedSeconds: value.snapshots.size ? Math.max(...[...value.snapshots.values()].map((row) => row.accumulatedBlockedSeconds), 0) : value.latest?.accumulatedBlockedSeconds ?? 0,
     dataQuality: value.dataQuality,
   }));
+}
+
+/** Consolidates the persisted state/class snapshots into state bands for a CFD. */
+export function consolidateCumulativeFlow(rows: DailyMetricRow[]): CumulativeFlowMetric[] {
+  const byDate = new Map<string, Map<string, { wip: number; lastObservedAt: number; dataQuality: DataQuality }>>();
+  for (const row of rows) {
+    if (!row.stateId) continue;
+    const date = bucketDate(row.reportingDate, "UTC");
+    const dimensions = byDate.get(date) ?? new Map<string, { wip: number; lastObservedAt: number; dataQuality: DataQuality }>();
+    const dimension = `${row.stateId}:${row.classOfService ?? "__none__"}`;
+    const observedAt = new Date(row.lastObservedAt).getTime();
+    const previous = dimensions.get(dimension);
+    if (!previous || observedAt >= previous.lastObservedAt) dimensions.set(dimension, { wip: row.endOfDayWip, lastObservedAt: observedAt, dataQuality: row.dataQuality === "unavailable" ? "unavailable" : row.dataQuality === "estimated" ? "estimated" : "exact" });
+    byDate.set(date, dimensions);
+  }
+  return [...byDate.entries()].sort(([left], [right]) => left.localeCompare(right)).map(([date, dimensions]) => {
+    const states = new Map<string, { wip: number; dataQuality: DataQuality }>();
+    for (const [dimension, value] of dimensions) {
+      const stateId = dimension.slice(0, dimension.lastIndexOf(":"));
+      const state = states.get(stateId) ?? { wip: 0, dataQuality: "exact" as DataQuality };
+      state.wip += value.wip;
+      if (value.dataQuality === "unavailable" || value.dataQuality === "estimated") state.dataQuality = value.dataQuality;
+      states.set(stateId, state);
+    }
+    const ordered = [...states.entries()].sort(([left], [right]) => left.localeCompare(right));
+    return { date, states: ordered.map(([stateId, value]) => ({ stateId, wip: value.wip })), totalWip: ordered.reduce((sum, [, value]) => sum + value.wip, 0), dataQuality: ordered.some(([, value]) => value.dataQuality === "unavailable") ? "unavailable" : ordered.some(([, value]) => value.dataQuality === "estimated") ? "estimated" : "exact" };
+  });
 }
 
 export function bucketDate(value: string | Date, timezone: string) {
