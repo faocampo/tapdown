@@ -8,6 +8,7 @@ import { availabilityModelSchema, executionTraceSchema, type AvailabilityModelIn
 import { calculateAvailability } from "../domain/availability";
 import { analyzeExecutionThread } from "../domain/execution-thread";
 import { generateC4View } from "../domain/c4";
+import { diffArchitectureSnapshots } from "../domain/diff";
 
 const isPostgresMode = () => process.env.KANBAN_PERSISTENCE_MODE === "postgres";
 function manager(actor: TransitionActor) { if (actor.role !== "admin" && actor.role !== "manager") throw Object.assign(new Error("A manager or administrator is required."), { code: "FORBIDDEN" }); }
@@ -22,6 +23,7 @@ export async function createArchitectureSnapshot(actor: TransitionActor, raw: Ar
 
 export async function listArchitectureSnapshots(actor: TransitionActor) { if (!isPostgresMode()) return []; return getPrisma().architectureSnapshot.findMany({ where: { workspaceId: actor.workspaceId }, orderBy: { capturedAt: "desc" }, take: 50 }); }
 export async function getArchitectureSnapshot(actor: TransitionActor, id: string) { if (!isPostgresMode()) notFound(); const snapshot = await getPrisma().architectureSnapshot.findFirst({ where: { id, workspaceId: actor.workspaceId } }); if (!snapshot) notFound(); const [components, relationships, reviews] = await Promise.all([getPrisma().architectureComponent.findMany({ where: { snapshotId: id, workspaceId: actor.workspaceId }, orderBy: { key: "asc" } }), getPrisma().architectureRelationship.findMany({ where: { snapshotId: id, workspaceId: actor.workspaceId }, orderBy: { sourceKey: "asc" } }), getPrisma().architectureReview.findMany({ where: { snapshotId: id, workspaceId: actor.workspaceId }, orderBy: { createdAt: "desc" } })]); return { ...snapshot, components, relationships, reviews }; }
+export async function compareArchitectureSnapshots(actor: TransitionActor, fromSnapshotId: string, toSnapshotId: string) { const [from, to] = await Promise.all([getArchitectureSnapshot(actor, fromSnapshotId), getArchitectureSnapshot(actor, toSnapshotId)]); return diffArchitectureSnapshots({ id: from.id, revision: from.revision, components: from.components, relationships: from.relationships }, { id: to.id, revision: to.revision, components: to.components, relationships: to.relationships }); }
 
 export async function runAvailabilityModel(actor: TransitionActor, raw: AvailabilityModelInput, requestId: string) {
   manager(actor); const input = availabilityModelSchema.parse(raw); const result = calculateAvailability(input.dependencies); if (!isPostgresMode()) return { id: crypto.randomUUID(), snapshotId: input.snapshotId, modelType: "availability", inputs: input.dependencies, result, assumptions: result.assumptions, status: "proposed" };

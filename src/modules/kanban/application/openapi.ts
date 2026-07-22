@@ -23,6 +23,7 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       "/api/v1/agent-runs/{id}/approvals": { post: { operationId: "manageAgentApproval", summary: "Request or decide a scoped agent approval" } },
       "/api/v1/architecture/snapshots": { get: { operationId: "listArchitectureSnapshots", summary: "List versioned architecture snapshots" }, post: { operationId: "createArchitectureSnapshot", summary: "Create a deterministic architecture snapshot" } },
       "/api/v1/architecture/snapshots/{id}": { get: { operationId: "getArchitectureSnapshot", summary: "Read architecture components, relationships, and reviews" } },
+      "/api/v1/architecture/snapshots/compare": { get: { operationId: "compareArchitectureSnapshots", summary: "Compare two authorized architecture snapshot revisions" } },
       "/api/v1/architecture/models/availability": { post: { operationId: "runAvailabilityModel", summary: "Calculate deterministic availability from explicit assumptions" } },
       "/api/v1/architecture/execution-traces": { post: { operationId: "ingestExecutionTrace", summary: "Ingest trace spans and return deterministic thread findings" } },
       "/api/v1/architecture/snapshots/{id}/threat-findings": { get: { operationId: "generateThreatFindings", summary: "Generate reviewable STRIDE candidates from architecture evidence" } },
