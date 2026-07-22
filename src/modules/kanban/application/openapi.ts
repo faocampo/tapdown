@@ -61,6 +61,7 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       "/api/v1/integrations": { get: { operationId: "getIntegrationHealth", summary: "Read authorized integration and webhook health" } },
       "/api/v1/integrations/{id}/webhooks": { get: { operationId: "listIntegrationWebhooks", summary: "List authorized webhook receipts and processing status" } },
       "/api/v1/integrations/{id}/webhooks/{eventId}/replay": { post: { operationId: "replayIntegrationWebhook", summary: "Queue an audited manager-authorized webhook replay" } },
+      "/api/webhooks/slack/actions": { post: { operationId: "handleSlackAction", summary: "Handle a signed Slack action through the canonical Curve action service" } },
     },
     components: { schemas: {
       TransitionIssueInput: z.toJSONSchema(transitionIssueSchema, { unrepresentable: "any" }),

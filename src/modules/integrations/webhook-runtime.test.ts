@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeGitLabWebhook, normalizeSlackWebhook } from "./webhook-runtime";
+import { normalizeGitLabWebhook, normalizeSlackWebhook, slackActionValueSchema } from "./webhook-runtime";
 
 describe("webhook normalization", () => {
   it("keeps GitLab metadata and issue identifiers without retaining raw text", () => {
@@ -12,5 +12,10 @@ describe("webhook normalization", () => {
     const normalized = normalizeSlackWebhook({ type: "event_callback", event_id: "evt-1", team_id: "T1", event: { type: "message", channel: "C1", thread_ts: "t1", user: "U1", text: "CUR-42" } });
     expect(normalized).toMatchObject({ eventId: "evt-1", eventType: "message", teamId: "T1", channelId: "C1", threadId: "t1", userId: "U1", issueIdentifiers: ["CUR-42"] });
     expect(normalized).not.toHaveProperty("text");
+  });
+
+  it("requires explicit confirmation and a concurrency version for Slack transitions", () => {
+    expect(slackActionValueSchema.parse({ action: "issue.transition", issueId: "issue-1", toStateId: "state-2", expectedVersion: 4, confirmed: true })).toMatchObject({ action: "issue.transition", expectedVersion: 4 });
+    expect(() => slackActionValueSchema.parse({ action: "issue.transition", issueId: "issue-1", toStateId: "state-2", expectedVersion: 4, confirmed: false })).toThrow();
   });
 });

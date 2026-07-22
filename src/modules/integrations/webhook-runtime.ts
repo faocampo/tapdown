@@ -1,9 +1,20 @@
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/lib/db";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 
 type WebhookInput = { provider: "gitlab" | "slack"; workspaceId: string; providerEventId: string; payload: unknown; normalized: Record<string, unknown>; requestId: string };
+
+export const slackActionValueSchema = z.object({
+  action: z.literal("issue.transition"),
+  issueId: z.string().min(1).max(100),
+  toStateId: z.string().min(1).max(100),
+  expectedVersion: z.number().int().positive(),
+  confirmed: z.literal(true),
+  reason: z.string().trim().max(500).optional(),
+  override: z.object({ limitIds: z.array(z.string().min(1)).min(1), reason: z.string().trim().min(1).max(500) }).optional(),
+});
 
 function unavailable(message: string): never { throw Object.assign(new Error(message), { code: "CONFIGURATION_INVALID" }); }
 
@@ -28,6 +39,21 @@ export async function listIntegrationHealth(actor: TransitionActor) {
   const prisma = getPrisma();
   const integrations = await prisma.integration.findMany({ where: { workspaceId: actor.workspaceId }, select: { id: true, provider: true, status: true, encryptedCredentialRef: true, webhookEvents: { orderBy: { receivedAt: "desc" }, take: 5, select: { id: true, providerEventId: true, status: true, attempts: true, receivedAt: true, processedAt: true } } }, orderBy: { provider: "asc" } });
   return integrations.map((integration) => ({ id: integration.id, provider: integration.provider, status: integration.status, credentialConfigured: Boolean(integration.encryptedCredentialRef), lastWebhook: integration.webhookEvents[0] ? { id: integration.webhookEvents[0].id, providerEventId: integration.webhookEvents[0].providerEventId, status: integration.webhookEvents[0].status, attempts: integration.webhookEvents[0].attempts, receivedAt: integration.webhookEvents[0].receivedAt.toISOString(), processedAt: integration.webhookEvents[0].processedAt?.toISOString() } : null, recentWebhooks: integration.webhookEvents.map((event) => ({ id: event.id, providerEventId: event.providerEventId, status: event.status, attempts: event.attempts, receivedAt: event.receivedAt.toISOString(), processedAt: event.processedAt?.toISOString() })) }));
+}
+
+export async function resolveSlackActor(workspaceId: string, slackUserId: string, slackTeamId?: string): Promise<TransitionActor> {
+  if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") throw Object.assign(new Error("Slack action identity mapping requires Postgres persistence."), { code: "CONFIGURATION_INVALID" });
+  const prisma = getPrisma();
+  const integration = await prisma.integration.findFirst({ where: { workspaceId, provider: "slack", status: "active" }, select: { config: true } });
+  const config = integration?.config && typeof integration.config === "object" && !Array.isArray(integration.config) ? integration.config as Record<string, unknown> : {};
+  if (typeof config.slackTeamId === "string" && slackTeamId && config.slackTeamId !== slackTeamId) throw Object.assign(new Error("The Slack team is not configured for this workspace."), { code: "FORBIDDEN" });
+  const mapping = config.userMappings && typeof config.userMappings === "object" && !Array.isArray(config.userMappings) ? config.userMappings as Record<string, unknown> : {};
+  const userId = typeof mapping[slackUserId] === "string" ? mapping[slackUserId] : undefined;
+  if (!userId) throw Object.assign(new Error("The Slack user is not mapped to an active Curve workspace member."), { code: "FORBIDDEN" });
+  const membership = await prisma.membership.findFirst({ where: { workspaceId, userId, status: "active" }, select: { userId: true, role: true } });
+  if (!membership) throw Object.assign(new Error("The Slack user is not an active Curve workspace member."), { code: "FORBIDDEN" });
+  const teamMemberships = await prisma.teamMembership.findMany({ where: { userId: membership.userId, team: { workspaceId } }, select: { teamId: true, role: true } });
+  return { userId: membership.userId, workspaceId, role: membership.role, teamIds: teamMemberships.map((entry) => entry.teamId), teamRoles: Object.fromEntries(teamMemberships.map((entry) => [entry.teamId, entry.role])) };
 }
 
 export async function listWebhookEvents(actor: TransitionActor, integrationId: string) {
