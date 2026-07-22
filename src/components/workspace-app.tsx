@@ -199,7 +199,7 @@ export function WorkspaceApp() {
           {section === "initiatives" && (initiativeDetail ? <InitiativeDetailView detail={initiativeDetail} workspaceSlug={workspace.slug} onBack={() => router.replace(`/w/${workspace.slug}/initiatives`)} onSelect={selectIssue} /> : <InitiativesView initiatives={workspaceInitiatives} onInitiativeSelect={(id) => router.replace(`/w/${workspace.slug}/initiatives?initiative=${id}`)} />)}
           {section === "demand" && <PersistedDemandView teams={workspaceTeams} announce={announce} />}
           {section === "settings" && <SettingsView announce={announce} />}
-          {section === "flow" && <KanbanFlowView announce={announce} />}
+          {section === "flow" && <KanbanFlowView announce={announce} currentUserId={currentUser.id} />}
           {section === "architecture" && <ArchitectureView announce={announce} />}
           {section === "reports" && <ReportsView announce={announce} />}
           {section === "evidence" && <CustomerEvidenceView announce={announce} />}

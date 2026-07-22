@@ -27,7 +27,7 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
   return body.data as T;
 }
 
-export function KanbanFlowView({ announce }: { announce: (message: string) => void }) {
+export function KanbanFlowView({ announce, currentUserId }: { announce: (message: string) => void; currentUserId: string }) {
   const router = useRouter(); const searchParams = useSearchParams();
   const initialTab = searchParams.get("view");
   const [teamId, setTeamId] = useState(searchParams.get("team") ?? "");
@@ -93,7 +93,7 @@ export function KanbanFlowView({ announce }: { announce: (message: string) => vo
       {tab === "board" && <FlowBoard board={board} onTransition={transition} />}
       {tab === "analytics" && <FlowAnalytics metrics={metrics} teamId={teamId} />}
       {tab === "policy" && <PolicyPanel board={board} workflowId={workflowId} announce={announce} reload={load} />}
-      {tab === "improvement" && <ImprovementPanel teamId={teamId} workflowId={workflowId} announce={announce} />}
+      {tab === "improvement" && <ImprovementPanel teamId={teamId} workflowId={workflowId} currentUserId={currentUserId} announce={announce} />}
     </>}
     {overrideDialog && <WipOverrideDialog state={overrideDialog} onClose={() => setOverrideDialog(null)} onConfirm={(reason) => void transition(overrideDialog.issue, overrideDialog.toStateId, { limitIds: overrideDialog.limits.map((limit) => limit.id), reason })} />}
     <div className="sr-only" aria-live="polite">{error ?? `Board updated ${board?.generatedAt ?? ""}`}</div>
@@ -206,9 +206,98 @@ function PolicyEditorDialog({ workflowId, onClose, announce, reload }: { workflo
   return <div className="overlay policy-editor-overlay"><section className="modal policy-editor" role="dialog" aria-modal="true" aria-labelledby="policy-editor-title"><header className="modal-header"><Settings2 size={17} /><h2 id="policy-editor-title">New Definition of Workflow version</h2></header>{!policy ? <div className="modal-body">Loading active policy…</div> : <div className="policy-editor-body"><div className="policy-editor-grid"><label>Unit of value<input className="field" value={policy.unitOfValueName} onChange={(event) => setPolicy({ ...policy, unitOfValueName: event.target.value })} /></label><label>Commitment point<select className="field" value={policy.commitmentStateId} onChange={(event) => setPolicy({ ...policy, commitmentStateId: event.target.value })}>{policy.states.map((state) => <option value={state.id} key={state.id}>{state.name}</option>)}</select></label><label>Delivery point<select className="field" value={policy.deliveryStateId} onChange={(event) => setPolicy({ ...policy, deliveryStateId: event.target.value })}>{policy.states.map((state) => <option value={state.id} key={state.id}>{state.name}</option>)}</select></label></div><label>Working agreement<textarea className="field" rows={3} value={policy.workingAgreement} onChange={(event) => setPolicy({ ...policy, workingAgreement: event.target.value })} /></label><h3>State policies</h3><div className="state-policy-editor">{policy.statePolicies.map((statePolicy) => <div key={statePolicy.stateId}><strong>{policy.states.find((state) => state.id === statePolicy.stateId)?.name}</strong><select className="field" value={statePolicy.flowKind} onChange={(event) => updateState(statePolicy.stateId, "flowKind", event.target.value)}><option value="queue">Queue</option><option value="active">Active</option><option value="finished">Finished</option></select><input className="field" aria-label={`${statePolicy.stateId} entry policy`} value={statePolicy.entryPolicy} onChange={(event) => updateState(statePolicy.stateId, "entryPolicy", event.target.value)} placeholder="Entry policy" /><input className="field" aria-label={`${statePolicy.stateId} exit policy`} value={statePolicy.exitPolicy} onChange={(event) => updateState(statePolicy.stateId, "exitPolicy", event.target.value)} placeholder="Exit policy" /></div>)}</div><h3>WIP controls and SLE</h3><div className="limit-editor">{policy.limits.map((limit, index) => <label key={limit.id}>{limit.name}<input className="field" type="number" min="1" value={limit.maxItems} onChange={(event) => setPolicy({ ...policy, limits: policy.limits.map((candidate, candidateIndex) => candidateIndex === index ? { ...candidate, maxItems: Number(event.target.value) } : candidate) })} /></label>)}<label>Default SLE days<input className="field" type="number" min="1" value={Math.round((policy.serviceLevels.find((sle) => !sle.classOfService)?.targetSeconds ?? 691200) / 86400)} onChange={(event) => setPolicy({ ...policy, serviceLevels: policy.serviceLevels.map((sle) => !sle.classOfService ? { ...sle, targetSeconds: Number(event.target.value) * 86400 } : sle) })} /></label></div></div>}<footer className="modal-footer"><Button variant="ghost" onClick={onClose}>Cancel</Button>{draftId ? <Button onClick={() => void publish()}>Publish to observation</Button> : <Button disabled={!policy || saving} onClick={() => void save()}>Save draft version</Button>}</footer></section></div>;
 }
 
-function ImprovementPanel({ teamId, workflowId, announce }: { teamId: string; workflowId: string; announce: (message: string) => void }) {
+type ImprovementCadence = { id: string; type: string; name: string; frequency: string; nextReviewAt: string; teamId?: string | null; workflowId?: string | null };
+type ImprovementReview = { id: string; title: string; scheduledAt: string; status: "scheduled" | "active" | "completed"; startedAt?: string | null; completedAt?: string | null; snapshot?: { frozenAt?: string } | null };
+type ImprovementExperiment = { id: string; workflowId: string; title: string; problemStatement: string; hypothesis: string; status: string; reviewDate: string };
+type DemandCapability = { arrivals: number; deliveries: number; cancellations: number; abandoned: number; risk: string };
+
+function ImprovementPanel({ teamId, workflowId, currentUserId, announce }: { teamId: string; workflowId: string; currentUserId: string; announce: (message: string) => void }) {
   const [forecast, setForecast] = useState<Record<string, string | number> | null>(null);
-  const runForecast = async () => { try { const result = await api<{ percentiles: Record<string, string | number>; sampleSize: number }>("/api/v1/kanban/forecasts", { method: "POST", body: JSON.stringify({ teamId, workflowId, mode: "date_for_items", itemCount: 20, historyDays: 90, simulations: 10_000, seed: 42 }) }); setForecast(result.percentiles); announce("Forecast computed from 90 days of throughput."); } catch (failure) { announce(failure instanceof Error ? failure.message : "Forecast failed."); } };
-  const createReview = async () => { try { await api("/api/v1/kanban/reviews", { method: "POST", body: JSON.stringify({ cadenceId: "team-weekly", title: "Weekly team Kanban review", scheduledAt: new Date(Date.now() + 86_400_000).toISOString() }) }); announce("Review scheduled. Its metric snapshot will freeze when the review starts."); } catch (failure) { announce(failure instanceof Error ? failure.message : "Review creation failed."); } };
-  return <div className="improvement-grid"><section className="improvement-card"><CalendarClock size={20} /><h2>Feedback loops</h2><p>Persist agendas, immutable metric snapshots, decisions, owners, follow-ups, and experiment links.</p><div className="cadence-list">{["Team Kanban meeting", "Replenishment review", "Service Delivery Review", "Operations Review", "Risk Review"].map((item) => <div key={item}><CheckCircle2 size={13} />{item}</div>)}</div><Button size="sm" onClick={() => void createReview()}>Schedule next review</Button></section><section className="improvement-card"><FlaskConical size={20} /><h2>Probabilistic forecast</h2><p>Bootstrap observed daily throughput with 10,000 deterministic simulations. Estimates and cancellations are excluded.</p><div className="forecast-result">{forecast ? Object.entries(forecast).map(([key, value]) => <div key={key}><span>{key.toUpperCase()}</span><strong>{value}</strong></div>) : <span>Forecast when 20 items will finish.</span>}</div><Button variant="secondary" size="sm" onClick={() => void runForecast()}>Run forecast</Button></section><section className="improvement-card"><CircleGauge size={20} /><h2>Demand and capability</h2><p>Review arrival versus delivery rate, accepted and deferred work, SLE attainment, and cross-team handoff risk.</p><div className="signal-list"><span><i className="signal warning" />Demand exceeds recent delivery rate</span><span><i className="signal normal" />WIP controls are observable</span><span><i className="signal normal" />Service network authorization active</span></div></section></div>;
+  const [cadences, setCadences] = useState<ImprovementCadence[]>([]);
+  const [reviews, setReviews] = useState<ImprovementReview[]>([]);
+  const [experiments, setExperiments] = useState<ImprovementExperiment[]>([]);
+  const [demand, setDemand] = useState<DemandCapability | null>(null);
+  const [cadenceOpen, setCadenceOpen] = useState(false);
+  const [experimentOpen, setExperimentOpen] = useState(false);
+  const [cadenceTitle, setCadenceTitle] = useState("Team Kanban meeting");
+  const [cadenceDate, setCadenceDate] = useState(() => new Date(Date.now() + 86_400_000).toISOString().slice(0, 16));
+  const [experimentTitle, setExperimentTitle] = useState("");
+  const [experimentProblem, setExperimentProblem] = useState("");
+  const [experimentHypothesis, setExperimentHypothesis] = useState("");
+  const [experimentReviewDate, setExperimentReviewDate] = useState(() => new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 16));
+  const [loading, setLoading] = useState(true);
+
+  const loadImprovementData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [nextCadences, nextReviews, nextExperiments, nextDemand] = await Promise.all([
+        api<ImprovementCadence[]>("/api/v1/kanban/cadences"),
+        api<ImprovementReview[]>("/api/v1/kanban/reviews"),
+        api<ImprovementExperiment[]>("/api/v1/kanban/experiments"),
+        api<DemandCapability>("/api/v1/kanban/demand-capability"),
+      ]);
+      setCadences(nextCadences.filter((cadence) => !cadence.teamId || cadence.teamId === teamId));
+      setReviews(nextReviews);
+      setExperiments(nextExperiments.filter((experiment) => !workflowId || experiment.workflowId === workflowId));
+      setDemand(nextDemand);
+    } catch (failure) {
+      announce(failure instanceof Error ? failure.message : "Review data could not be loaded.");
+    } finally {
+      setLoading(false);
+    }
+  }, [announce, teamId, workflowId]);
+
+  useEffect(() => { const timer = window.setTimeout(() => void loadImprovementData(), 0); return () => window.clearTimeout(timer); }, [loadImprovementData]);
+
+  const runForecast = async () => {
+    try {
+      const result = await api<{ percentiles: Record<string, string | number> }>("/api/v1/kanban/forecasts", { method: "POST", body: JSON.stringify({ teamId, workflowId, mode: "date_for_items", itemCount: 20, historyDays: 90, simulations: 10_000, seed: 42 }) });
+      setForecast(result.percentiles);
+      announce("Forecast computed from 90 days of exact throughput.");
+    } catch (failure) { announce(failure instanceof Error ? failure.message : "Forecast failed."); }
+  };
+
+  const createCadence = async () => {
+    try {
+      await api("/api/v1/kanban/cadences", { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ type: "team_kanban", title: cadenceTitle.trim(), teamId, workflowId, frequency: "weekly", nextReviewAt: new Date(cadenceDate).toISOString(), requiredMetrics: ["wip", "throughput", "cycle_time"], agenda: ["Review aging WIP", "Inspect blockers", "Agree improvement experiments"], facilitatorId: currentUserId, participants: [currentUserId], reminderLeadSeconds: 3_600 }) });
+      setCadenceOpen(false); await loadImprovementData(); announce("Cadence saved. Future reviews will use its persisted agenda and metric requirements.");
+    } catch (failure) { announce(failure instanceof Error ? failure.message : "Cadence creation failed."); }
+  };
+
+  const createReview = async () => {
+    const cadence = cadences[0];
+    if (!cadence) { setCadenceOpen(true); announce("Create a cadence before scheduling a review."); return; }
+    try {
+      await api("/api/v1/kanban/reviews", { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ cadenceId: cadence.id, title: cadence.name, scheduledAt: new Date(Date.now() + 86_400_000).toISOString() }) });
+      await loadImprovementData(); announce("Review scheduled from the selected persisted cadence.");
+    } catch (failure) { announce(failure instanceof Error ? failure.message : "Review creation failed."); }
+  };
+
+  const startReview = async (review: ImprovementReview) => {
+    try { await api(`/api/v1/kanban/reviews/${review.id}`, { method: "PATCH", body: JSON.stringify({ teamId }) }); await loadImprovementData(); announce("Review started and its metric snapshot was frozen."); }
+    catch (failure) { announce(failure instanceof Error ? failure.message : "Review could not start."); }
+  };
+  const completeReview = async (review: ImprovementReview) => {
+    try { await api(`/api/v1/kanban/reviews/${review.id}/complete`, { method: "POST", body: "{}" }); await loadImprovementData(); announce("Review completed and retained for follow-up."); }
+    catch (failure) { announce(failure instanceof Error ? failure.message : "Review could not be completed."); }
+  };
+
+  const createExperiment = async () => {
+    if (!experimentTitle.trim() || !experimentProblem.trim() || !experimentHypothesis.trim()) return;
+    try {
+      await api("/api/v1/kanban/experiments", { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ workflowId, title: experimentTitle.trim(), problem: experimentProblem.trim(), hypothesis: experimentHypothesis.trim(), baseline: { throughput: demand?.deliveries ?? 0 }, target: { throughput: (demand?.deliveries ?? 0) + 1 }, ownerId: currentUserId, reviewAt: new Date(experimentReviewDate).toISOString() }) });
+      setExperimentOpen(false); setExperimentTitle(""); setExperimentProblem(""); setExperimentHypothesis(""); await loadImprovementData(); announce("Experiment opened with a persisted baseline, target, owner, and review date.");
+    } catch (failure) { announce(failure instanceof Error ? failure.message : "Experiment creation failed."); }
+  };
+
+  const reviewStatus = (review: ImprovementReview) => review.status === "scheduled" ? <Button variant="ghost" size="sm" onClick={() => void startReview(review)}>Start</Button> : review.status === "active" ? <Button variant="ghost" size="sm" onClick={() => void completeReview(review)}>Complete</Button> : <span className="muted-status">Completed</span>;
+  return <>
+    <div className="improvement-grid">
+      <section className="improvement-card"><CalendarClock size={20} /><h2>Feedback loops</h2><p>Persisted cadences freeze metric snapshots when a review starts and retain decisions for follow-up.</p><div className="cadence-list">{loading ? <span>Loading persisted cadences…</span> : cadences.length ? cadences.slice(0, 3).map((cadence) => <div key={cadence.id}><CheckCircle2 size={13} />{cadence.name}<small>{cadence.frequency} · next {new Date(cadence.nextReviewAt).toLocaleDateString()}</small></div>) : <span>No cadence is configured for this team.</span>}</div><div className="improvement-actions"><Button size="sm" onClick={() => void createReview()}>Schedule next review</Button><Button variant="ghost" size="sm" onClick={() => setCadenceOpen(true)}>New cadence</Button></div><div className="review-list">{reviews.slice(0, 3).map((review) => <div key={review.id}><span><strong>{review.title}</strong><small>{new Date(review.scheduledAt).toLocaleString()} · {review.status}</small></span>{reviewStatus(review)}</div>)}</div></section>
+      <section className="improvement-card"><FlaskConical size={20} /><h2>Probabilistic forecast</h2><p>Bootstrap exact daily throughput with 10,000 deterministic simulations. Estimated history and cancellations are excluded.</p><div className="forecast-result">{forecast ? Object.entries(forecast).map(([key, value]) => <div key={key}><span>{key.toUpperCase()}</span><strong>{value}</strong></div>) : <span>Forecast when 20 items will finish.</span>}</div><Button variant="secondary" size="sm" onClick={() => void runForecast()}>Run forecast</Button><div className="experiment-list"><div className="improvement-actions"><strong>Experiments</strong><Button variant="ghost" size="sm" onClick={() => setExperimentOpen(true)}>New</Button></div>{experiments.slice(0, 2).map((experiment) => <div key={experiment.id}><span><strong>{experiment.title}</strong><small>{experiment.status} · review {new Date(experiment.reviewDate).toLocaleDateString()}</small></span></div>)}</div></section>
+      <section className="improvement-card"><CircleGauge size={20} /><h2>Demand and capability</h2><p>Workspace-level persisted counts expose demand pressure and the delivery capability currently available to the service network.</p>{demand ? <div className="signal-list"><span><strong>{demand.arrivals}</strong> arrivals</span><span><strong>{demand.deliveries}</strong> delivered flow runs</span><span><strong>{demand.cancellations}</strong> cancellations · <strong>{demand.abandoned}</strong> abandoned</span><span><i className={`signal ${demand.risk === "balanced" ? "normal" : "warning"}`} />{demand.risk === "balanced" ? "Demand is currently balanced" : "Demand exceeds delivered capability"}</span></div> : <span>Loading persisted demand and capability…</span>}</section>
+    </div>
+    {cadenceOpen && <div className="overlay" role="presentation"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="cadence-title"><header className="modal-header"><CalendarClock size={17} /><h2 id="cadence-title">Create persisted cadence</h2></header><div className="modal-body"><label>Cadence name<input className="field" value={cadenceTitle} onChange={(event) => setCadenceTitle(event.target.value)} /></label><label>First review<input className="field" type="datetime-local" value={cadenceDate} onChange={(event) => setCadenceDate(event.target.value)} /></label><p className="form-hint">The current authenticated user will be recorded as facilitator and participant.</p></div><footer className="modal-footer"><Button variant="ghost" onClick={() => setCadenceOpen(false)}>Cancel</Button><Button disabled={!cadenceTitle.trim() || currentUserId === "current-user"} onClick={() => void createCadence()}>Save cadence</Button></footer></section></div>}
+    {experimentOpen && <div className="overlay" role="presentation"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="experiment-title"><header className="modal-header"><FlaskConical size={17} /><h2 id="experiment-title">Open improvement experiment</h2></header><div className="modal-body"><label>Title<input className="field" value={experimentTitle} onChange={(event) => setExperimentTitle(event.target.value)} placeholder="Reduce aging in active work" /></label><label>Problem statement<textarea className="field" rows={2} value={experimentProblem} onChange={(event) => setExperimentProblem(event.target.value)} /></label><label>Hypothesis<textarea className="field" rows={2} value={experimentHypothesis} onChange={(event) => setExperimentHypothesis(event.target.value)} /></label><label>Review date<input className="field" type="datetime-local" value={experimentReviewDate} onChange={(event) => setExperimentReviewDate(event.target.value)} /></label></div><footer className="modal-footer"><Button variant="ghost" onClick={() => setExperimentOpen(false)}>Cancel</Button><Button disabled={!experimentTitle.trim() || !experimentProblem.trim() || !experimentHypothesis.trim() || currentUserId === "current-user"} onClick={() => void createExperiment()}>Open experiment</Button></footer></section></div>}
+  </>;
 }
