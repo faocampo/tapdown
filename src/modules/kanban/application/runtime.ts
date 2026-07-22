@@ -44,5 +44,6 @@ export const kanbanRuntime = {
   async resolveBlock(blockId: string, resolution: string, actor: TransitionActor, idempotencyKey?: string) { if (!isPostgresMode()) throw new KanbanError("KANBAN_POLICY_INVALID", "Blocker persistence requires Postgres mode."); return postgres.resolveBlock(blockId, resolution, actor, idempotencyKey); },
   async createRelationship(input: { sourceId: string; targetId: string; type: string }, actor: TransitionActor, idempotencyKey?: string) { if (!isPostgresMode()) throw new KanbanError("KANBAN_POLICY_INVALID", "Relationship persistence requires Postgres mode."); return postgres.createRelationship(input, actor, idempotencyKey); },
   async listNotifications(actor: TransitionActor) { return isPostgresMode() ? postgres.listNotifications(actor) : []; },
+  async markNotificationRead(id: string, actor: TransitionActor, idempotencyKey?: string) { return isPostgresMode() ? postgres.markNotificationRead(id, actor, idempotencyKey) : { id, readAt: new Date().toISOString() }; },
   persistenceMode() { return isPostgresMode() ? "postgres" as const : "demo" as const; },
 };

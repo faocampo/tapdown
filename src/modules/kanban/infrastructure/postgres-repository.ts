@@ -346,6 +346,23 @@ export class PostgresKanbanRepository {
   }
   async listNotifications(actor: TransitionActor) { return getPrisma().kanbanNotification.findMany({ where: { workspaceId: actor.workspaceId, OR: [{ recipientId: actor.userId }, { recipientId: null }, { teamId: { in: actor.role === "admin" ? undefined : actor.teamIds } }] }, orderBy: { createdAt: "desc" }, take: 100 }); }
 
+  async markNotificationRead(id: string, actor: TransitionActor, idempotencyKey?: string) {
+    const prisma = getPrisma();
+    return prisma.$transaction(async (tx) => {
+      const payloadHash = createHash("sha256").update(JSON.stringify({ id })).digest("hex");
+      if (idempotencyKey) {
+        const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+        if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); }
+      }
+      const notification = await tx.kanbanNotification.findFirst({ where: { id, workspaceId: actor.workspaceId, OR: [{ recipientId: actor.userId }, { recipientId: null }, { teamId: { in: actor.role === "admin" ? undefined : actor.teamIds } }] } });
+      if (!notification) throw Object.assign(new Error("Notification was not found."), { code: "NOT_FOUND" });
+      const updated = notification.readAt ? notification : await tx.kanbanNotification.update({ where: { id }, data: { readAt: new Date() } });
+      if (!notification.readAt) await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "kanban.notification.read", newValue: { notificationId: id }, requestId: crypto.randomUUID() } });
+      if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(updated)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+      return updated;
+    });
+  }
+
   async transition(command: TransitionCommand, actor: TransitionActor, requestId: string) {
     const prisma = getPrisma();
     return prisma.$transaction(async (tx) => {
