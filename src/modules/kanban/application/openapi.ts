@@ -32,6 +32,8 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       "/api/v1/ui-evidence": { get: { operationId: "listUIEvidence", summary: "List redaction-aware UI evidence" }, post: { operationId: "createUIEvidence", summary: "Capture immutable UI evidence metadata" } },
       "/api/v1/reports": { get: { operationId: "listReportSnapshots", summary: "List authorized report snapshots" }, post: { operationId: "createReportSnapshot", summary: "Freeze source data for a stakeholder report" } },
       "/api/v1/reports/{id}": { patch: { operationId: "decideOrDeliverReport", summary: "Approve a report or queue idempotent delivery" } },
+      "/api/v1/reports/{id}/deliveries": { get: { operationId: "listReportDeliveries", summary: "List persisted report delivery attempts and provider status" } },
+      "/api/v1/reports/{id}/deliveries/{deliveryId}/retry": { post: { operationId: "retryReportDelivery", summary: "Retry a failed or provider-blocked report delivery" } },
       "/api/v1/reports/{id}/preview": { get: { operationId: "previewReport", summary: "Render a deterministic, source-constrained report preview" } },
       "/api/v1/actions": { get: { operationId: "listActions", summary: "List actions available to the authenticated actor" }, post: { operationId: "executeAction", summary: "Execute an authorized, idempotent workspace action" } },
       "/api/v1/projects": { post: { operationId: "createProject", summary: "Create a project in an authorized team" } },
