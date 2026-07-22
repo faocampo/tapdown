@@ -44,4 +44,10 @@ describe("Kanban OpenAPI contract", () => {
     expect(document.paths["/api/v1/architecture/snapshots/{id}/threat-findings/{findingId}"]).toEqual(expect.objectContaining({ patch: expect.any(Object) }));
     expect(document.components.schemas).toHaveProperty("ThreatFindingReviewInput");
   });
+
+  it("publishes scoped notification preference contracts", () => {
+    const document = curveOpenApiDocument();
+    expect(document.paths["/api/v1/kanban/notification-preferences"]).toEqual(expect.objectContaining({ get: expect.any(Object), patch: expect.any(Object) }));
+    expect(document.components.schemas).toHaveProperty("NotificationPreferenceInput");
+  });
 });

@@ -7,6 +7,7 @@ import { assertTeamAccess, effectiveTeamRole } from "@/lib/auth/authorization";
 const postgres = new PostgresKanbanRepository();
 const isPostgresMode = () => process.env.KANBAN_PERSISTENCE_MODE === "postgres";
 const flowEnabled = () => process.env.KANBAN_FLOW_ENABLED !== "false";
+const demoNotificationPreferences = new Map<string, Record<string, unknown>>();
 async function demoApplication() { return (await import("./service")).kanbanApplication; }
 
 export const kanbanRuntime = {
@@ -44,6 +45,19 @@ export const kanbanRuntime = {
   async resolveBlock(blockId: string, resolution: string, actor: TransitionActor, idempotencyKey?: string) { if (!isPostgresMode()) throw new KanbanError("KANBAN_POLICY_INVALID", "Blocker persistence requires Postgres mode."); return postgres.resolveBlock(blockId, resolution, actor, idempotencyKey); },
   async createRelationship(input: { sourceId: string; targetId: string; type: string }, actor: TransitionActor, idempotencyKey?: string) { if (!isPostgresMode()) throw new KanbanError("KANBAN_POLICY_INVALID", "Relationship persistence requires Postgres mode."); return postgres.createRelationship(input, actor, idempotencyKey); },
   async listNotifications(actor: TransitionActor) { return isPostgresMode() ? postgres.listNotifications(actor) : []; },
+  async listNotificationPreferences(actor: TransitionActor) {
+    if (isPostgresMode()) return postgres.listNotificationPreferences(actor);
+    return [...demoNotificationPreferences.values()].filter((preference) => preference.workspaceId === actor.workspaceId && preference.userId === actor.userId);
+  },
+  async setNotificationPreference(input: unknown, actor: TransitionActor, requestId: string, idempotencyKey?: string) {
+    if (isPostgresMode()) return postgres.setNotificationPreference(input, actor, requestId, idempotencyKey);
+    const value = input as Record<string, unknown>;
+    const scopeType = String(value.scopeType ?? "user"); const scopeId = typeof value.scopeId === "string" ? value.scopeId : undefined;
+    const key = `${actor.workspaceId}:${actor.userId}:${scopeType}:${scopeId ?? "user"}:${String(value.outcome)}:${String(value.channel)}`;
+    const preference = { id: demoNotificationPreferences.get(key)?.id ?? crypto.randomUUID(), workspaceId: actor.workspaceId, userId: actor.userId, scopeType, scopeId, scopeKey: `${scopeType}:${scopeId ?? "user"}`, outcome: value.outcome, channel: value.channel, enabled: Boolean(value.enabled), updatedAt: new Date().toISOString() };
+    demoNotificationPreferences.set(key, preference);
+    return preference;
+  },
   async markNotificationRead(id: string, actor: TransitionActor, idempotencyKey?: string) { return isPostgresMode() ? postgres.markNotificationRead(id, actor, idempotencyKey) : { id, readAt: new Date().toISOString() }; },
   persistenceMode() { return isPostgresMode() ? "postgres" as const : "demo" as const; },
 };

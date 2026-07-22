@@ -3,6 +3,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { calculateFlowMetrics, consolidateCumulativeFlow, consolidateDailyMetrics } from "../domain/metrics";
 import { capacitySnapshot, evaluateSle, evaluateTransition, KanbanError, recommendWipLimit, validatePolicy } from "../domain/policy";
 import type { ClassOfService, FlowIssue, KanbanPolicy, TransitionActor, TransitionCommand } from "../domain/types";
+import { notificationPreferenceSchema } from "../application/schemas";
 import type { KanbanPolicyInput } from "../application/schemas";
 import { rankReplenishment } from "../domain/replenishment";
 import { deterministicForecast } from "../domain/forecast";
@@ -345,6 +346,41 @@ export class PostgresKanbanRepository {
     });
   }
   async listNotifications(actor: TransitionActor) { return getPrisma().kanbanNotification.findMany({ where: { workspaceId: actor.workspaceId, OR: [{ recipientId: actor.userId }, { recipientId: null }, { teamId: { in: actor.role === "admin" ? undefined : actor.teamIds } }] }, orderBy: { createdAt: "desc" }, take: 100 }); }
+
+  async listNotificationPreferences(actor: TransitionActor) {
+    return getPrisma().notificationPreference.findMany({ where: { workspaceId: actor.workspaceId, userId: actor.userId }, orderBy: [{ scopeType: "asc" }, { outcome: "asc" }, { channel: "asc" }] });
+  }
+
+  async setNotificationPreference(input: unknown, actor: TransitionActor, requestId: string, idempotencyKey?: string) {
+    const parsed = notificationPreferenceSchema.parse(input);
+    const scopeKey = parsed.scopeType === "user" ? "user" : `${parsed.scopeType}:${parsed.scopeId}`;
+    const prisma = getPrisma();
+    if (parsed.scopeType === "team") {
+      assertTeamAccess(actor, actor.workspaceId, parsed.scopeId!);
+    } else if (parsed.scopeType === "view") {
+      const view = await prisma.savedView.findFirst({ where: { id: parsed.scopeId, workspaceId: actor.workspaceId }, select: { ownerId: true, teamId: true, visibility: true } });
+      if (!view) throw new KanbanError("KANBAN_POLICY_INVALID", "The saved view was not found in this workspace.");
+      if (view.ownerId !== actor.userId && view.visibility === "private") throw new KanbanError("FORBIDDEN", "Private view preferences can only be changed by the view owner.");
+      if (view.teamId) assertTeamAccess(actor, actor.workspaceId, view.teamId);
+    }
+    return prisma.$transaction(async (tx) => {
+      const payloadHash = createHash("sha256").update(JSON.stringify({ parsed, scopeKey })).digest("hex");
+      if (idempotencyKey) {
+        const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+        if (replay) {
+          if (replay.payloadHash !== payloadHash) throw new KanbanError("CONFLICT", "The idempotency key was already used with a different request.");
+          return JSON.parse(JSON.stringify(replay.response));
+        }
+      }
+      const existing = await tx.notificationPreference.findFirst({ where: { workspaceId: actor.workspaceId, userId: actor.userId, scopeKey, outcome: parsed.outcome, channel: parsed.channel } });
+      const preference = existing
+        ? await tx.notificationPreference.update({ where: { id: existing.id }, data: { enabled: parsed.enabled } })
+        : await tx.notificationPreference.create({ data: { workspaceId: actor.workspaceId, userId: actor.userId, scopeType: parsed.scopeType, scopeId: parsed.scopeId, scopeKey, outcome: parsed.outcome, channel: parsed.channel, enabled: parsed.enabled } });
+      await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "notification.preference.updated", newValue: { preferenceId: preference.id, scopeType: parsed.scopeType, scopeId: parsed.scopeId, outcome: parsed.outcome, channel: parsed.channel, enabled: parsed.enabled }, requestId } });
+      if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(preference)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+      return preference;
+    });
+  }
 
   async markNotificationRead(id: string, actor: TransitionActor, idempotencyKey?: string) {
     const prisma = getPrisma();

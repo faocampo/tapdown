@@ -67,5 +67,16 @@ export const experimentSchema = z.object({
   baseline: z.record(z.string(), z.number()), target: z.record(z.string(), z.number()), ownerId: z.string().min(1), reviewAt: z.string().datetime(),
 });
 
+export const notificationPreferenceSchema = z.object({
+  scopeType: z.enum(["user", "team", "view"]),
+  scopeId: z.string().uuid().optional(),
+  outcome: z.enum(["sle_warning", "sle_breach", "wip_violation", "blocker_escalation", "stale_work", "review_reminder", "report_delivery"]),
+  channel: z.enum(["in_app", "slack", "email"]),
+  enabled: z.boolean(),
+}).superRefine((value, context) => {
+  if (value.scopeType === "user" && value.scopeId) context.addIssue({ code: "custom", path: ["scopeId"], message: "User preferences do not accept a scopeId." });
+  if (value.scopeType !== "user" && !value.scopeId) context.addIssue({ code: "custom", path: ["scopeId"], message: "A team or view scopeId is required." });
+});
+
 export type TransitionIssueInput = z.infer<typeof transitionIssueSchema>;
 export type KanbanPolicyInput = z.infer<typeof kanbanPolicyInputSchema>;

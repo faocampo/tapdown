@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { forecastSchema, kanbanPolicyInputSchema, transitionIssueSchema } from "./schemas";
+import { forecastSchema, kanbanPolicyInputSchema, notificationPreferenceSchema, transitionIssueSchema } from "./schemas";
 import { agentConfigurationMutationSchema, agentRunCreateSchema, approvalDecisionSchema } from "@/modules/agent/application/schemas";
 import { filterAstSchema } from "@/modules/work/application/filter";
 import { demandCreateSchema, demandTriageSchema } from "@/modules/demand/application/schemas";
@@ -18,6 +18,7 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       "/api/v1/teams/{teamId}/kanban-board": { get: { operationId: "getKanbanBoard", summary: "Read board columns, capacity, SLE state, and transition targets", responses: { "200": { description: "Server-authoritative board" } } } },
       "/api/v1/teams/{teamId}/flow-metrics": { get: { operationId: "getFlowMetrics", summary: "Read WIP, throughput, age, cycle time, and data quality", responses: { "200": { description: "Flow metrics" } } } },
       "/api/v1/kanban/forecasts": { post: { operationId: "getFlowForecast", summary: "Run a deterministic throughput forecast", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ForecastInput" } } } }, responses: { "200": { description: "P50, P70, P85, and P95 outcomes" }, "422": { description: "INSUFFICIENT_FLOW_HISTORY" } } } },
+      "/api/v1/kanban/notification-preferences": { get: { operationId: "listNotificationPreferences", summary: "List the authenticated user's scoped notification preferences" }, patch: { operationId: "setNotificationPreference", summary: "Upsert an idempotent user, team, or saved-view notification preference", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/NotificationPreferenceInput" } } } } } },
       "/api/v1/views": { get: { operationId: "listSavedViews", summary: "List authorized saved views" }, post: { operationId: "createSavedView", summary: "Create a versioned saved view" } },
       "/api/v1/views/{id}": { patch: { operationId: "updateSavedView", summary: "Update a saved view with optimistic concurrency" } },
       "/api/v1/issues/{id}/agent-runs": { get: { operationId: "listAgentRuns", summary: "List agent runs for an issue" }, post: { operationId: "createAgentRun", summary: "Queue an isolated agent run" } },
@@ -63,6 +64,7 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       TransitionIssueInput: z.toJSONSchema(transitionIssueSchema, { unrepresentable: "any" }),
       KanbanPolicyInput: z.toJSONSchema(kanbanPolicyInputSchema, { unrepresentable: "any" }),
       ForecastInput: z.toJSONSchema(forecastSchema, { unrepresentable: "any" }),
+      NotificationPreferenceInput: z.toJSONSchema(notificationPreferenceSchema, { unrepresentable: "any" }),
       SavedViewFilter: z.toJSONSchema(filterAstSchema, { unrepresentable: "any" }),
       AgentRunInput: z.toJSONSchema(agentRunCreateSchema, { unrepresentable: "any" }),
       AgentConfigurationMutation: z.toJSONSchema(agentConfigurationMutationSchema, { unrepresentable: "any" }),
