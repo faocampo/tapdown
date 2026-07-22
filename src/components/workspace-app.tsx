@@ -6,11 +6,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity, Bell, Blocks, Bot, CalendarDays, Check, ChevronDown, ChevronRight, CircleDot,
   Command, Filter, GitBranch, Inbox, LayoutDashboard, LayoutGrid, List, MessageSquare,
-  MoreHorizontal, Plus, Road, Search, Settings, SlidersHorizontal, Sparkles, Target, Users, X,
+  MoreHorizontal, Plus, Road, Search, Settings, SlidersHorizontal, Sparkles, Target, Users, FileText, X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { KanbanFlowView } from "@/components/kanban-flow";
 import { ArchitectureView } from "@/components/architecture-view";
+import { ReportsView } from "@/components/reports-view";
 import { AgentRunPanel } from "@/components/agent-run-panel";
 import { AvatarStack, HealthBadge, PriorityIcon, ProgressBar, WorkflowStateBadge } from "@/components/domain";
 import { formatDate } from "@/lib/utils";
@@ -25,6 +26,7 @@ const navItems = [
   { key: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { key: "flow", label: "Kanban flow", icon: Blocks },
   { key: "architecture", label: "Architecture", icon: GitBranch },
+  { key: "reports", label: "Reports", icon: FileText },
 ];
 
 const fallbackUser: Person = { id: "current-user", name: "Workspace member", email: "", initials: "WM", color: "#64748b" };
@@ -186,6 +188,7 @@ export function WorkspaceApp() {
           {section === "settings" && <SettingsView announce={announce} />}
           {section === "flow" && <KanbanFlowView announce={announce} />}
           {section === "architecture" && <ArchitectureView announce={announce} />}
+          {section === "reports" && <ReportsView announce={announce} />}
           {(section === "dashboard" || section === "my-work") && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal={section === "my-work"} dashboard={dashboard} currentUser={currentUser} workspaceSlug={workspace.slug} workspaceTeamCount={workspaceTeams.length} onSelect={selectIssue} router={router} />}
           {!navItems.some((item) => item.key === section) && section !== "settings" && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal dashboard={dashboard} currentUser={currentUser} workspaceSlug={workspace.slug} workspaceTeamCount={workspaceTeams.length} onSelect={selectIssue} router={router} />}
         </main>
