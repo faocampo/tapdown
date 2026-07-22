@@ -18,6 +18,7 @@ const navItems = [
   { key: "my-work", label: "My work", icon: Inbox },
   { key: "issues", label: "Issues", icon: CircleDot },
   { key: "initiatives", label: "Initiatives", icon: Target },
+  { key: "demand", label: "Demand inbox", icon: Inbox },
   { key: "roadmap", label: "Roadmap", icon: Road },
   { key: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { key: "flow", label: "Kanban flow", icon: Blocks },
@@ -27,6 +28,7 @@ const currentUser: Person = { id: "current-user", name: "Current user", email: "
 type ActionItem = { id: string; label: string; category: string; description: string; shortcut?: string; requiresResource: boolean; available?: boolean; disabledReason?: string; reversible?: boolean };
 type IntegrationHealth = { id: string; provider: string; status: string; credentialConfigured: boolean; lastWebhook: { status: string; receivedAt: string; processedAt?: string | null } | null };
 type DashboardData = { blockedCount: number; completedCount: number; flow: { wip: number; throughput: number; previousThroughput: number; daily: Array<{ date: string; deliveries: number }>; dataQuality: "exact" | "unavailable" } };
+type DemandItem = { id: string; title: string; description?: string | null; status: string; teamId?: string | null; classOfService: string; expectedValue?: number | null; risk?: number | null; dueDate?: string | null; createdAt: string; rank: number; issueId?: string | null };
 const fallbackState = (id: string): WorkflowState => ({ id, name: "Unknown state", category: "unstarted", color: "#94a3b8", position: 0 });
 const stateFor = (id: string, states: WorkflowState[]) => states.find((state) => state.id === id) ?? fallbackState(id);
 
@@ -59,10 +61,10 @@ export function WorkspaceApp() {
     router.replace(`${pathname}${query.toString() ? `?${query.toString()}` : ""}`, { scroll: false });
   }, [pathname, router, searchParams]);
 
-  const announce = (message: string) => {
+  const announce = useCallback((message: string) => {
     setToast(message);
     window.setTimeout(() => setToast(null), 2400);
-  };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -72,7 +74,7 @@ export function WorkspaceApp() {
       if (active) setIssues(body.data ?? []);
     }).catch((error) => { if (active) announce(error instanceof Error ? error.message : "Issues could not be loaded."); });
     return () => { active = false; };
-  }, []);
+  }, [announce]);
 
   useEffect(() => {
     const selected = searchParams.get("selected");
@@ -88,7 +90,7 @@ export function WorkspaceApp() {
       if (active) { setWorkspaceTeams(teamsBody.data ?? []); setWorkspaceWorkflows(workflowsBody.data ?? []); setWorkspaceProjects(projectsBody.data ?? []); setWorkspaceInitiatives(initiativesBody.data ?? []); setActions(actionsBody.data ?? []); }
     }).catch((error) => { if (active) announce(error instanceof Error ? error.message : "Workspace context could not be loaded."); });
     return () => { active = false; };
-  }, []);
+  }, [announce]);
 
   useEffect(() => { let active = true; void fetch("/api/v1/dashboard", { cache: "no-store" }).then(async (response) => { if (!response.ok) return; const body = await response.json() as { data?: DashboardData }; if (active && body.data) setDashboard(body.data); }).catch(() => undefined); return () => { active = false; }; }, []);
 
@@ -155,6 +157,7 @@ export function WorkspaceApp() {
           {section === "issues" && <IssuesView issues={issues} teams={workspaceTeams} states={workflowStates} onSelect={selectIssue} />}
           {section === "roadmap" && <RoadmapView initiatives={workspaceInitiatives} projects={workspaceProjects} teams={workspaceTeams} />}
           {section === "initiatives" && <InitiativesView initiatives={workspaceInitiatives} />}
+          {section === "demand" && <DemandView teams={workspaceTeams} announce={announce} />}
           {section === "settings" && <SettingsView announce={announce} />}
           {section === "flow" && <KanbanFlowView announce={announce} />}
           {(section === "dashboard" || section === "my-work") && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal={section === "my-work"} dashboard={dashboard} onSelect={selectIssue} router={router} />}
@@ -267,6 +270,17 @@ function RoadmapView({ initiatives, projects, teams }: { initiatives: Initiative
 
 function InitiativesView({ initiatives }: { initiatives: Initiative[] }) {
   return <div className="page"><PageHeader title="Initiatives" description="Connect projects to the strategic outcomes your teams are driving."><Button size="sm"><Plus size={14} /> New initiative</Button></PageHeader><div className="initiative-grid">{initiatives.map((initiative, index) => <article className="initiative-card" key={initiative.id}><div style={{ display: "flex", alignItems: "center" }}><span className="label" style={{ color: "#16845b", background: "#edfbf5", borderColor: "#d6f3e6" }}><span className="label-dot" style={{ background: "#22b573" }} />Active</span><MoreHorizontal size={14} style={{ marginLeft: "auto", color: "var(--faint)" }} /></div><h2>{initiative.name}</h2><p>{initiative.summary}</p><div className="initiative-meta"><AvatarStack people={[initiative.owner]} /><div className="progress-cell"><ProgressBar value={initiative.progress} color={["#5c5ce2", "#8b5cf6", "#ec4899"][index]} /><span>{initiative.progress}%</span></div><span className="date-cell">{formatDate(initiative.targetDate)}</span></div></article>)}</div></div>;
+}
+
+function DemandView({ teams, announce }: { teams: Team[]; announce: (message: string) => void }) {
+  const [items, setItems] = useState<DemandItem[]>([]);
+  const [status, setStatus] = useState("new");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [selected, setSelected] = useState<DemandItem | null>(null);
+  const [reason, setReason] = useState("");
+  useEffect(() => { let active = true; void fetch(`/api/v1/demand?status=${status}`, { cache: "no-store" }).then(async (response) => { if (!response.ok) throw new Error("Demand could not be loaded."); const body = await response.json() as { data?: DemandItem[] }; if (active) setItems(body.data ?? []); }).catch((error) => { if (active) announce(error instanceof Error ? error.message : "Demand could not be loaded."); }); return () => { active = false; }; }, [announce, status]);
+  const triage = async (item: DemandItem, decision: "accepted" | "declined" | "deferred") => { const explanation = reason.trim(); if (!explanation) { setSelected(item); announce("Add a reason before recording a triage decision."); return; } setBusy(item.id); try { const response = await fetch(`/api/v1/demand/${item.id}`, { method: "POST", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ decision, reason: explanation }) }); const body = await response.json() as { error?: { message?: string } }; if (!response.ok) throw new Error(body.error?.message ?? "Demand triage failed."); setItems((current) => current.filter((candidate) => candidate.id !== item.id)); setSelected(null); setReason(""); announce(`Demand ${decision}.`); } catch (error) { announce(error instanceof Error ? error.message : "Demand triage failed."); } finally { setBusy(null); } };
+  return <div className="page page-wide"><PageHeader eyebrow="Product operating loop" title="Demand inbox" description="Review incoming work before it enters replenishment and consumes team capacity."><div className="segmented">{["new", "accepted", "deferred", "declined"].map((candidate) => <button className={status === candidate ? "active" : ""} onClick={() => setStatus(candidate)} key={candidate}>{candidate[0].toUpperCase() + candidate.slice(1)}</button>)}</div></PageHeader><section className="panel"><div className="panel-header"><h2>{status[0].toUpperCase() + status.slice(1)} demand</h2><span>{items.length} items · governed triage</span></div>{items.length ? <div className="demand-list">{items.map((item) => <article className="demand-row" key={item.id}><div className="demand-rank">#{item.rank}</div><div className="demand-copy"><strong>{item.title}</strong><span>{item.description || "No description provided."}</span><small>{teams.find((team) => team.id === item.teamId)?.name ?? "Workspace"} · {item.classOfService.replace("_", " ")}{item.dueDate ? ` · Due ${formatDate(item.dueDate)}` : ""}</small></div><div className="demand-signals"><span>Value {item.expectedValue ?? "—"}</span><span>Risk {item.risk ?? "—"}</span></div>{status === "new" && <div className="demand-actions"><Button size="sm" disabled={busy === item.id} onClick={() => void triage(item, "accepted")}>Accept</Button><Button variant="secondary" size="sm" disabled={busy === item.id} onClick={() => void triage(item, "deferred")}>Defer</Button><Button variant="ghost" size="sm" disabled={busy === item.id} onClick={() => void triage(item, "declined")}>Decline</Button></div>}</article>)}</div> : <div className="empty-settings"><Inbox size={24} /><strong>No {status} demand</strong><p>Incoming requests become replenishment candidates only after an explicit triage decision.</p></div>}</section>{selected && <div className="overlay" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setSelected(null)}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="demand-triage-title"><header className="modal-header"><Inbox size={17} /><h2 id="demand-triage-title">Triage demand</h2></header><div className="modal-body"><strong>{selected.title}</strong><p>Record the decision rationale in the audit trail.</p><textarea className="field" rows={4} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Explain the customer or delivery reasoning…" autoFocus /></div><footer className="modal-footer"><Button variant="ghost" onClick={() => setSelected(null)}>Cancel</Button><Button onClick={() => void triage(selected, "accepted")} disabled={!reason.trim()}>Accept demand</Button><Button variant="secondary" onClick={() => void triage(selected, "deferred")} disabled={!reason.trim()}>Defer</Button><Button variant="ghost" onClick={() => void triage(selected, "declined")} disabled={!reason.trim()}>Decline</Button></footer></section></div>}</div>;
 }
 
 function SettingsView({ announce }: { announce: (message: string) => void }) {
