@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createUIEvidence } from "./runtime";
-import { reviewUIEvidence } from "./advanced-runtime";
+import { reviewUIEvidence, reviewVisualComparison } from "./advanced-runtime";
 
 const actor = { userId: "member-1", workspaceId: "workspace-curve", role: "member" as const, teamIds: ["team-web"] };
 
@@ -38,5 +38,11 @@ describe("UI evidence runtime", () => {
     await expect(reviewUIEvidence(actor, "evidence-1", { status: "approved", reason: "Screenshot contains only seeded workspace data." }, "request-2", "key-2")).rejects.toMatchObject({ code: "FORBIDDEN" });
     const manager = { ...actor, userId: "manager-1", role: "manager" as const };
     await expect(reviewUIEvidence(manager, "evidence-1", { status: "approved", reason: "Screenshot contains only seeded workspace data." }, "request-3", "key-3")).resolves.toMatchObject({ redactionStatus: "approved", reviewedBy: "manager-1" });
+  });
+
+  it("requires manager acceptance for visual comparisons", async () => {
+    await expect(reviewVisualComparison(actor, "comparison-1", { outcome: "accepted", reason: "Before and after satisfy the approved threshold." }, "request-4", "key-4")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    const manager = { ...actor, userId: "manager-1", role: "manager" as const };
+    await expect(reviewVisualComparison(manager, "comparison-1", { outcome: "accepted", reason: "Before and after satisfy the approved threshold." }, "request-5", "key-5")).resolves.toMatchObject({ outcome: "accepted", reviewerId: "manager-1" });
   });
 });

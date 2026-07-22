@@ -5,7 +5,7 @@ import { filterAstSchema } from "@/modules/work/application/filter";
 import { demandCreateSchema, demandTriageSchema } from "@/modules/demand/application/schemas";
 import { customerRequestSchema, customerSchema, evidenceSchema } from "@/modules/evidence/application/customer-schemas";
 import { threatFindingReviewSchema } from "@/modules/architecture/application/schemas";
-import { uiEvidenceReviewSchema } from "@/modules/evidence/application/advanced-schemas";
+import { uiEvidenceReviewSchema, visualComparisonReviewSchema } from "@/modules/evidence/application/advanced-schemas";
 import { uiEvidenceSchema } from "@/modules/evidence/application/schemas";
 
 export function curveOpenApiDocument(origin = "http://localhost:3000") {
@@ -52,6 +52,7 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       "/api/v1/issues/{id}/architecture-links": { get: { operationId: "listIssueArchitectureLinks", summary: "List architecture components associated with an issue" }, post: { operationId: "linkIssueArchitecture", summary: "Associate an issue with an architecture component" } },
       "/api/v1/ui-evidence/{id}/annotations": { get: { operationId: "listUIEvidenceAnnotations", summary: "List authorized UI evidence annotations" }, post: { operationId: "annotateUIEvidence", summary: "Add a scoped UI evidence annotation" } },
       "/api/v1/ui-evidence/comparisons": { post: { operationId: "compareUIEvidence", summary: "Record a visual and accessibility comparison" } },
+      "/api/v1/ui-evidence/comparisons/{id}": { patch: { operationId: "reviewUIComparison", summary: "Record manager acceptance or rejection of a visual comparison", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/UIComparisonReviewInput" } } } } } },
       "/api/v1/ui-evidence/{id}/issue-draft": { post: { operationId: "draftIssueFromUIEvidence", summary: "Draft or confirm an issue from approved UI evidence" } },
       "/api/v1/demand": { get: { operationId: "listDemand", summary: "List authorized demand inbox items" }, post: { operationId: "createDemand", summary: "Capture an append-only demand item" } },
       "/api/v1/demand/{id}": { get: { operationId: "getDemand", summary: "Read demand source and triage history" }, post: { operationId: "triageDemand", summary: "Record a governed demand triage decision" } },
@@ -81,6 +82,7 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       ThreatFindingReviewInput: z.toJSONSchema(threatFindingReviewSchema, { unrepresentable: "any" }),
       UIEvidenceReviewInput: z.toJSONSchema(uiEvidenceReviewSchema, { unrepresentable: "any" }),
       UIEvidenceInput: z.toJSONSchema(uiEvidenceSchema, { unrepresentable: "any" }),
+      UIComparisonReviewInput: z.toJSONSchema(visualComparisonReviewSchema, { unrepresentable: "any" }),
       ApiError: { type: "object", required: ["error"], properties: { error: { type: "object", required: ["code", "message", "requestId"], properties: { code: { type: "string" }, message: { type: "string" }, requestId: { type: "string" }, details: {} } } } },
     } },
   };
