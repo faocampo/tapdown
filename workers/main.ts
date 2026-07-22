@@ -10,6 +10,9 @@ const heartbeatFile = process.env.WORKER_HEARTBEAT_FILE ?? "/tmp/curve-worker-he
 const scheduleIntervalMs = 60_000;
 let stopping = false;
 let lastScheduleAt = 0;
+let signalHandlersInstalled = false;
+let sigtermHandler: (() => void) | undefined;
+let sigintHandler: (() => void) | undefined;
 
 function sleep(milliseconds: number) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -19,15 +22,38 @@ export function requestWorkerShutdown() {
   stopping = true;
 }
 
+export function installWorkerSignalHandlers() {
+  if (signalHandlersInstalled) return;
+  signalHandlersInstalled = true;
+  const shutdown = (signal: NodeJS.Signals) => {
+    console.info(JSON.stringify({ event: "worker_shutdown_requested", signal, worker_id: workerId }));
+    requestWorkerShutdown();
+  };
+  sigtermHandler = () => shutdown("SIGTERM");
+  sigintHandler = () => shutdown("SIGINT");
+  process.once("SIGTERM", sigtermHandler);
+  process.once("SIGINT", sigintHandler);
+}
+
 export async function runWorkerLoop(options: { poll?: () => Promise<number>; wait?: (milliseconds: number) => Promise<unknown> } = {}) {
   const poll = options.poll ?? (() => pollOutboxOnce(workerId));
   const wait = options.wait ?? sleep;
   getRuntimeEnvironment();
-  while (!stopping) {
-    fs.writeFileSync(heartbeatFile, new Date().toISOString());
-    if (Date.now() - lastScheduleAt >= scheduleIntervalMs) { lastScheduleAt = Date.now(); await enqueueScheduledSignals(); await enqueueReviewReminders(); }
-    const processed = await poll();
-    if (processed === 0) await wait(pollIntervalMs);
+  installWorkerSignalHandlers();
+  try {
+    while (!stopping) {
+      fs.writeFileSync(heartbeatFile, new Date().toISOString());
+      if (Date.now() - lastScheduleAt >= scheduleIntervalMs) { lastScheduleAt = Date.now(); await enqueueScheduledSignals(); await enqueueReviewReminders(); }
+      const processed = await poll();
+      if (processed === 0) await wait(pollIntervalMs);
+    }
+  } finally {
+    if (sigtermHandler) process.off("SIGTERM", sigtermHandler);
+    if (sigintHandler) process.off("SIGINT", sigintHandler);
+    sigtermHandler = undefined;
+    sigintHandler = undefined;
+    stopping = false;
+    signalHandlersInstalled = false;
   }
 }
 
