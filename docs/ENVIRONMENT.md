@@ -12,7 +12,9 @@ Curve promotes the same immutable container from staging to production. Each env
 | `SUPABASE_SERVICE_ROLE_KEY` | Server only | Platform security | Quarterly and after exposure |
 | `APP_ENCRYPTION_KEY` | Server only, KMS managed | Security | Annual cryptographic rotation |
 | `GITLAB_WEBHOOK_SECRET` | Server only | Integrations | Quarterly and after exposure |
+| `GITLAB_WEBHOOK_WORKSPACE_ID` | Server only | Integrations | When the receiving workspace changes |
 | `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` | Server only | Integrations | Quarterly and after exposure |
+| `SLACK_WEBHOOK_WORKSPACE_ID` | Server only | Integrations | When the receiving workspace changes |
 | `OPENAI_API_KEY` | Worker only | AI platform | Quarterly and after exposure |
 | `CURVE_DEMO_MODE` | Server only, development/test only | Platform | Disabled in production; use only for isolated fixture review |
 | `KANBAN_PERSISTENCE_MODE` | Server only | Platform | Deployment configuration |

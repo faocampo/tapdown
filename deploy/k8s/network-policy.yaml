@@ -1,0 +1,26 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: curve-web-egress }
+spec:
+  podSelector: { matchLabels: { app: curve-web } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ namespaceSelector: {} }]
+      ports: [{ protocol: TCP, port: 3000 }]
+  egress:
+    - to: [{ namespaceSelector: {} }]
+      ports: [{ protocol: TCP, port: 443 }]
+    - to: [{ namespaceSelector: {} }]
+      ports: [{ protocol: UDP, port: 53 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: curve-worker-egress }
+spec:
+  podSelector: { matchLabels: { app: curve-worker } }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ namespaceSelector: {} }]
+      ports: [{ protocol: TCP, port: 443 }, { protocol: TCP, port: 5432 }]
+    - to: [{ namespaceSelector: {} }]
+      ports: [{ protocol: UDP, port: 53 }]

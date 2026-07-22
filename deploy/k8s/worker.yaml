@@ -7,13 +7,18 @@ spec:
   template:
     metadata: { labels: { app: curve-worker } }
     spec:
+      serviceAccountName: curve-worker
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
       terminationGracePeriodSeconds: 45
       containers:
         - name: worker
           image: curve-worker:latest
           command: ["npm", "run", "worker"]
-          envFrom: [{ secretRef: { name: curve-runtime } }]
+          envFrom: [{ secretRef: { name: curve-worker-runtime } }]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
           livenessProbe: { exec: { command: ["sh", "-c", "test -f /tmp/curve-worker-heartbeat && find /tmp/curve-worker-heartbeat -mmin -1 | grep -q ."] }, initialDelaySeconds: 15, periodSeconds: 15 }
+          volumeMounts: [{ name: worker-tmp, mountPath: /tmp }]
           resources:
             requests: { cpu: 200m, memory: 256Mi }
             limits: { cpu: "1", memory: 768Mi }
+      volumes: [{ name: worker-tmp, emptyDir: { sizeLimit: 16Mi } }]

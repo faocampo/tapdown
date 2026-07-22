@@ -1,0 +1,24 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const migrationDirectory = join(process.cwd(), "supabase", "migrations");
+
+describe("Supabase migration ordering", () => {
+  it("defines the JWT workspace RLS helper before policies reference it", () => {
+    const files = readdirSync(migrationDirectory).filter((file) => file.endsWith(".sql")).sort();
+    const helperIndex = files.indexOf("20260721000000_rls_context_helpers.sql");
+    expect(helperIndex).toBeGreaterThanOrEqual(0);
+    for (const file of files) {
+      const sql = readFileSync(join(migrationDirectory, file), "utf8");
+      if (sql.includes("current_workspace_id()")) expect(helperIndex).toBeLessThanOrEqual(files.indexOf(file));
+    }
+  });
+
+  it("fails closed for a missing or malformed workspace claim", () => {
+    const sql = readFileSync(join(migrationDirectory, "20260721000000_rls_context_helpers.sql"), "utf8");
+    expect(sql).toContain("ELSE NULL");
+    expect(sql).toContain("app_metadata");
+    expect(sql).toContain("REVOKE ALL ON FUNCTION public.current_workspace_id() FROM PUBLIC, anon");
+  });
+});

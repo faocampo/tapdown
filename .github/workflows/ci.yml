@@ -5,6 +5,7 @@ on:
     branches: [main]
 permissions:
   contents: read
+  security-events: write
 jobs:
   validate:
     runs-on: ubuntu-latest
@@ -15,9 +16,28 @@ jobs:
       - run: npm ci
       - run: npm run prisma:generate
         env: { DATABASE_URL: "postgresql://curve:curve@localhost:5432/curve" }
+      - run: npm run prisma:validate
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test
       - run: npm run build
       - name: Scan committed content for common secret formats
-        run: git grep -nE '(BEGIN (RSA|OPENSSH|EC) PRIVATE KEY|sk-[A-Za-z0-9]{20,}|xox[baprs]-)' -- ':!package-lock.json' && exit 1 || exit 0
+        run: |
+          if git grep -nE '(BEGIN (RSA|OPENSSH|EC) PRIVATE KEY|sk-[A-Za-z0-9]{20,}|xox[baprs]-)' -- ':!package-lock.json'; then
+            echo "Potential secret material found in tracked content."
+            exit 1
+          fi
+      - name: Dependency audit
+        run: npm audit --omit=dev --audit-level=high
+
+  codeql:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with: { languages: javascript-typescript }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - uses: github/codeql-action/analyze@v3

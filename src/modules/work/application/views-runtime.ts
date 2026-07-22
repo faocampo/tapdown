@@ -27,9 +27,13 @@ export async function createView(actor: TransitionActor, input: ViewInput, reque
   if (value.teamId) assertTeamAccess(actor, actor.workspaceId, value.teamId, "team.read");
   if (value.visibility === "workspace" && actor.role !== "admin" && !value.teamId) { const error = new Error("Workspace views require a team scope or administrator."); Object.assign(error, { code: "FORBIDDEN" }); throw error; }
   if (!isPostgresMode()) { const now = new Date().toISOString(); const view = { ...value, id: crypto.randomUUID(), ownerId: actor.userId, workspaceId: actor.workspaceId, version: 1, createdAt: now, updatedAt: now }; demoViews.push(view); return view; }
-  const created = await getPrisma().savedView.create({ data: { ...value, ownerId: actor.userId, workspaceId: actor.workspaceId, definition: value.definition as Prisma.InputJsonValue }, });
-  await getPrisma().activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "saved_view.created", newValue: { viewId: created.id }, requestId } });
-  return created;
+  const prisma = getPrisma();
+  return prisma.$transaction(async (tx) => {
+    const created = await tx.savedView.create({ data: { ...value, ownerId: actor.userId, workspaceId: actor.workspaceId, definition: value.definition as Prisma.InputJsonValue } });
+    await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "saved_view.created", newValue: { viewId: created.id }, requestId } });
+    await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "saved_view.created", aggregateType: "saved_view", aggregateId: created.id, payload: { viewId: created.id }, deduplicationKey: `saved-view-created:${created.id}` } });
+    return created;
+  });
 }
 
 export async function updateView(actor: TransitionActor, id: string, version: number, input: Partial<ViewInput>, requestId: string) {
@@ -43,6 +47,7 @@ export async function updateView(actor: TransitionActor, id: string, version: nu
     const next = normalize({ name: input.name ?? existing.name, entityType: (input.entityType ?? existing.entityType) as FilterAst["entity"], definition: (input.definition ?? existing.definition) as FilterAst, visibility: input.visibility ?? existing.visibility, teamId: input.teamId ?? existing.teamId ?? undefined, context: input.context ?? existing.context ?? undefined, isFavorite: input.isFavorite ?? existing.isFavorite }, actor);
     const updated = await tx.savedView.update({ where: { id }, data: { ...next, definition: next.definition as Prisma.InputJsonValue, version: { increment: 1 } } });
     await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "saved_view.updated", newValue: { viewId: id, version: updated.version }, requestId } });
+    await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "saved_view.updated", aggregateType: "saved_view", aggregateId: id, payload: { viewId: id, version: updated.version }, deduplicationKey: `saved-view-updated:${requestId}` } });
     return updated;
   });
 }

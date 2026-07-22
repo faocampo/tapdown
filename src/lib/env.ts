@@ -2,6 +2,7 @@ import { z } from "zod";
 
 const optionalString = z.preprocess((value) => value === "" ? undefined : value, z.string().trim().min(1).optional());
 const optionalUrl = z.preprocess((value) => value === "" ? undefined : value, z.string().url().optional());
+const optionalUuid = z.preprocess((value) => value === "" ? undefined : value, z.string().uuid().optional());
 
 const runtimeEnvironmentSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -14,6 +15,8 @@ const runtimeEnvironmentSchema = z.object({
   APP_ENCRYPTION_KEY: optionalString,
   NEXT_PUBLIC_APP_URL: optionalUrl,
   ALLOWED_GOOGLE_DOMAIN: optionalString,
+  GITLAB_WEBHOOK_WORKSPACE_ID: optionalUuid,
+  SLACK_WEBHOOK_WORKSPACE_ID: optionalUuid,
 });
 
 export type RuntimeEnvironment = z.infer<typeof runtimeEnvironmentSchema>;

@@ -1,12 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { apiError, requestId } from "@/lib/api";
 import { verifySlackSignature } from "@/modules/integrations/signatures";
+import { normalizeSlackWebhook, persistWebhookEvent } from "@/modules/integrations/webhook-runtime";
 
 export async function POST(request: NextRequest) {
   const id = requestId(request.headers); const body = await request.text();
   const valid = verifySlackSignature({ body, timestamp: request.headers.get("x-slack-request-timestamp"), signature: request.headers.get("x-slack-signature"), secret: process.env.SLACK_SIGNING_SECRET });
   if (!valid) return apiError("FORBIDDEN", "Webhook signature is invalid.", 403, id);
-  const payload = JSON.parse(body) as { type?: string; challenge?: string };
+  if (body.length > 1_048_576) return apiError("VALIDATION_FAILED", "Webhook body exceeds the 1 MiB limit.", 413, id);
+  let payload: { type?: string; challenge?: string; event_id?: string } & Record<string, unknown>;
+  try { payload = JSON.parse(body) as { type?: string; challenge?: string; event_id?: string } & Record<string, unknown>; } catch { return apiError("VALIDATION_FAILED", "Webhook body is not valid JSON.", 422, id); }
   if (payload.type === "url_verification") return NextResponse.json({ challenge: payload.challenge });
-  return NextResponse.json({ accepted: true }, { status: 202, headers: { "x-request-id": id } });
+  const providerEventId = payload.event_id ?? request.headers.get("x-slack-request-id") ?? crypto.randomUUID();
+  const receipt = await persistWebhookEvent({ provider: "slack", workspaceId: process.env.SLACK_WEBHOOK_WORKSPACE_ID ?? "", providerEventId, payload, normalized: normalizeSlackWebhook(payload), requestId: id });
+  return NextResponse.json({ accepted: receipt.status === "accepted" || receipt.status === "duplicate", status: receipt.status, providerEventId }, { status: 202, headers: { "x-request-id": id } });
 }

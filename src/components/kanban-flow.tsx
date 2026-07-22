@@ -125,9 +125,9 @@ function FlowBoard({ board, onTransition }: { board: BoardData; onTransition: (i
 }
 
 function FlowColumn({ column, limits }: { column: BoardData["columns"][number]; limits: Limit[] }) {
-  const { setNodeRef, isOver } = useDroppable({ id: `state:${column.state.id}` });
   const direct = limits.find((limit) => limit.scope === "state" && limit.stateIds.includes(column.state.id));
   const full = Boolean(direct && direct.remaining === 0);
+  const { setNodeRef, isOver } = useDroppable({ id: `state:${column.state.id}`, disabled: full });
   return <section ref={setNodeRef} className={`flow-column ${isOver ? "drop-target" : ""} ${full ? "at-limit" : ""}`} aria-label={`${column.state.name}: ${column.items.length}${direct ? ` of ${direct.maxItems}` : ""} items`}>
     <header><span className="flow-state-dot" style={{ background: column.state.color }} /><strong>{column.state.name}</strong><span className="flow-count">{column.items.length}{direct ? ` / ${direct.maxItems}` : ""}</span>{full && <span className="capacity-pill" title="Moving new work into this state requires capacity.">Full</span>}</header>
     <div className="flow-column-body">{column.items.map((issue) => <FlowCard key={issue.id} issue={issue} />)}{!column.items.length && <div className="empty-drop">Drop eligible work here</div>}</div>
