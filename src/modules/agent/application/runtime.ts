@@ -61,12 +61,12 @@ export async function getAgentRun(actor: TransitionActor, id: string) {
 }
 
 export async function transitionAgentRun(actor: TransitionActor, id: string, to: RunState, payload: Record<string, unknown>, requestId: string) {
-  assertAuthorized(actor, "agent.run.start", { workspaceId: actor.workspaceId, teamId: actor.teamIds[0] });
   if (!isPostgresMode()) return { id, state: to };
   const prisma = getPrisma();
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw`select pg_advisory_xact_lock(hashtext(${`agent-run:${id}`}))`;
     const run = await tx.agentRun.findFirst({ where: visibleRunWhere(actor, id) }); if (!run) notFound("Agent run was not found.");
+    assertAuthorized(actor, "agent.run.start", { workspaceId: actor.workspaceId, teamId: run.teamId ?? undefined });
     validateTransition(run.state as RunState, to);
     const sequence = (await tx.agentRunEvent.aggregate({ where: { runId: id }, _max: { sequence: true } }))._max.sequence ?? 0;
     const now = new Date();
@@ -93,10 +93,11 @@ export async function requestAgentApproval(actor: TransitionActor, runId: string
 
 export async function decideAgentApproval(actor: TransitionActor, approvalId: string, decision: "approved" | "rejected", reason: string, requestId: string) {
   if (!isPostgresMode()) return { id: approvalId, status: decision };
-  assertAuthorized(actor, "agent.run.start", { workspaceId: actor.workspaceId, teamId: actor.teamIds[0] });
   const prisma = getPrisma();
   return prisma.$transaction(async (tx) => {
     const approval = await tx.agentApproval.findFirst({ where: { id: approvalId, workspaceId: actor.workspaceId, status: "pending" } }); if (!approval) notFound("Approval was not found or is already decided.");
+    const run = await tx.agentRun.findFirst({ where: visibleRunWhere(actor, approval.runId), select: { id: true, teamId: true } }); if (!run) notFound("Agent run was not found.");
+    assertAuthorized(actor, "agent.run.start", { workspaceId: actor.workspaceId, teamId: run.teamId ?? undefined });
     if (approval.expiresAt <= new Date()) throw Object.assign(new Error("Approval has expired."), { code: "CONFLICT" });
     const updated = await tx.agentApproval.update({ where: { id: approvalId }, data: { status: decision, decidedAt: new Date(), decidedBy: actor.userId, reason } });
     const sequence = (await tx.agentRunEvent.aggregate({ where: { runId: approval.runId }, _max: { sequence: true } }))._max.sequence ?? 0;

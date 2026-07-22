@@ -81,7 +81,7 @@ export function WorkspaceApp() {
 
   const addIssue = async (draft: { title: string; teamId: string; priority: Priority; description: string }) => {
     try {
-      const response = await fetch("/api/v1/issues", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ workspaceId: "curve", teamId: draft.teamId, title: draft.title, description: draft.description, priority: draft.priority, assigneeIds: [], labelIds: [] }) });
+      const response = await fetch("/api/v1/issues", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ teamId: draft.teamId, title: draft.title, description: draft.description, priority: draft.priority, assigneeIds: [], labelIds: [] }) });
       const body = await response.json() as { data?: Issue; error?: { message?: string } };
       if (!response.ok || !body.data) throw new Error(body.error?.message ?? "Issue creation failed.");
       setIssues((current) => [body.data!, ...current]); setCreateOpen(false); setSelectedIssue(body.data); announce(`${body.data.identifier} created`);

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { apiError, idempotencyKey, idempotencyKeyHash, requestId, withApiErrorBoundary } from "@/lib/api";
 import { resolveActor } from "@/lib/auth/actor";
-import { issueCreateSchema } from "@/modules/work/application/schemas";
+import { issueCreateRequestSchema } from "@/modules/work/application/schemas";
 import { workRuntime } from "@/modules/work/application/runtime";
 import { parseFilterAst } from "@/modules/work/application/filter";
 
@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
     const actor = await resolveActor();
     const rawIdempotencyKey = idempotencyKey(request.headers);
     if (!rawIdempotencyKey) return apiError("VALIDATION_FAILED", "A valid Idempotency-Key header is required.", 422, id);
-    const input = issueCreateSchema.parse(await request.json());
+    const input = issueCreateRequestSchema.parse(await request.json());
     const scopedInput = { ...input, workspaceId: actor.workspaceId };
     const key = idempotencyKeyHash(rawIdempotencyKey);
     const issue = await workRuntime.createIssue(actor, scopedInput, key, id);

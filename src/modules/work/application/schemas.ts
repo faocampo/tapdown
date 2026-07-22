@@ -13,6 +13,9 @@ export const issueCreateSchema = z.object({
   dueDate: z.iso.date().optional(),
 });
 
+// Browser and integration callers never choose tenant scope; the route derives it from the actor.
+export const issueCreateRequestSchema = issueCreateSchema.omit({ workspaceId: true });
+
 export type IssueCreateInput = z.infer<typeof issueCreateSchema>;
 
 export const projectCreateSchema = z.object({ teamId: z.string().min(1), workflowId: z.string().min(1), initiativeId: z.string().min(1).optional(), name: z.string().trim().min(1).max(200), description: z.string().max(10_000).default(""), state: z.enum(["planned", "active", "paused", "completed", "cancelled"]).default("planned"), health: z.enum(["on_track", "at_risk", "off_track"]).default("on_track"), startDate: z.iso.date().optional(), targetDate: z.iso.date().optional(), progressMode: z.enum(["manual", "automatic"]).default("automatic"), manualProgress: z.number().int().min(0).max(100).optional() });
