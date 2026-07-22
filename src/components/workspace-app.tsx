@@ -6,15 +6,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity, Bell, Blocks, Bot, CalendarDays, Check, ChevronDown, ChevronRight, CircleDot,
   Command, Filter, GitBranch, Inbox, LayoutDashboard, LayoutGrid, List, MessageSquare,
-  MoreHorizontal, Plus, Road, Search, Settings, SlidersHorizontal, Sparkles, Target, Users, FileText, X,
+  MoreHorizontal, Plus, Road, Search, Settings, Sparkles, Target, Users, FileText, X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { KanbanFlowView } from "@/components/kanban-flow";
 import { ArchitectureView } from "@/components/architecture-view";
 import { ReportsView } from "@/components/reports-view";
 import { AgentRunPanel } from "@/components/agent-run-panel";
+import { IssueViewControls, issueMatchesFilter } from "@/components/issue-view-controls";
 import { AvatarStack, HealthBadge, PriorityIcon, ProgressBar, WorkflowStateBadge } from "@/components/domain";
 import { formatDate } from "@/lib/utils";
+import { parseFilterAst, serializeFilterAst, type FilterAst } from "@/modules/work/application/filter";
 import type { Initiative, Issue, Person, Priority, Project, Team, Workflow, WorkflowState } from "@/modules/work/domain/types";
 
 const navItems = [
@@ -54,7 +56,7 @@ export function WorkspaceApp() {
   const [actions, setActions] = useState<ActionItem[]>([]);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [currentUser, setCurrentUser] = useState<Person>(fallbackUser);
-  const [workspace, setWorkspace] = useState(() => ({ name: "Curve", slug: pathname.split("/")[2] || "curve" }));
+  const [workspace, setWorkspace] = useState(() => ({ id: "workspace-curve", name: "Curve", slug: pathname.split("/")[2] || "curve" }));
   const [projectDetail, setProjectDetail] = useState<ProjectDetailData | null>(null);
   const [initiativeDetail, setInitiativeDetail] = useState<InitiativeDetailData | null>(null);
   const [selectedIssue, setSelectedIssue] = useState<Issue | null>(null);
@@ -81,13 +83,19 @@ export function WorkspaceApp() {
 
   useEffect(() => {
     let active = true;
-    void fetch("/api/v1/issues?page[size]=100", { cache: "no-store" }).then(async (response) => {
+    const params = new URLSearchParams(); params.set("page[size]", "100");
+    if (section === "issues") {
+      const query = searchParams.get("q"); const filter = searchParams.get("filter");
+      if (query) params.set("q", query);
+      if (filter) params.set("filter", filter);
+    }
+    void fetch(`/api/v1/issues?${params.toString()}`, { cache: "no-store" }).then(async (response) => {
       const body = await response.json() as { data?: Issue[]; error?: { message?: string } };
       if (!response.ok) throw new Error(body.error?.message ?? "Issues could not be loaded.");
       if (active) setIssues(body.data ?? []);
     }).catch((error) => { if (active) announce(error instanceof Error ? error.message : "Issues could not be loaded."); });
     return () => { active = false; };
-  }, [announce]);
+  }, [announce, section, searchParams]);
 
   useEffect(() => {
     const selected = searchParams.get("selected");
@@ -100,7 +108,7 @@ export function WorkspaceApp() {
     void Promise.all([fetch("/api/v1/bootstrap", { cache: "no-store" }), fetch("/api/v1/projects", { cache: "no-store" }), fetch("/api/v1/initiatives", { cache: "no-store" }), fetch("/api/v1/actions", { cache: "no-store" })]).then(async ([bootstrapResponse, projectsResponse, initiativesResponse, actionsResponse]) => {
       if (!bootstrapResponse.ok || !projectsResponse.ok || !initiativesResponse.ok || !actionsResponse.ok) throw new Error("Workspace context could not be loaded.");
       const [bootstrapBody, projectsBody, initiativesBody, actionsBody] = await Promise.all([bootstrapResponse.json(), projectsResponse.json(), initiativesResponse.json(), actionsResponse.json()]) as [{ data?: BootstrapData }, { data?: Project[] }, { data?: Initiative[] }, { data?: ActionItem[] }];
-      if (active) { if (bootstrapBody.data?.workspace) setWorkspace((current) => ({ ...current, name: bootstrapBody.data!.workspace.name })); setCurrentUser(bootstrapBody.data?.actor ?? fallbackUser); setWorkspaceTeams(bootstrapBody.data?.teams ?? []); setWorkspaceWorkflows(bootstrapBody.data?.workflows ?? []); setWorkspaceProjects(projectsBody.data ?? []); setWorkspaceInitiatives(initiativesBody.data ?? []); setActions(actionsBody.data ?? []); }
+      if (active) { if (bootstrapBody.data?.workspace) setWorkspace((current) => ({ ...current, id: bootstrapBody.data!.workspace.id, name: bootstrapBody.data!.workspace.name })); setCurrentUser(bootstrapBody.data?.actor ?? fallbackUser); setWorkspaceTeams(bootstrapBody.data?.teams ?? []); setWorkspaceWorkflows(bootstrapBody.data?.workflows ?? []); setWorkspaceProjects(projectsBody.data ?? []); setWorkspaceInitiatives(initiativesBody.data ?? []); setActions(actionsBody.data ?? []); }
     }).catch((error) => { if (active) announce(error instanceof Error ? error.message : "Workspace context could not be loaded."); });
     return () => { active = false; };
   }, [announce]);
@@ -181,7 +189,7 @@ export function WorkspaceApp() {
           <Button size="sm" onClick={() => setCreateOpen(true)}><Plus size={14} /> New issue <kbd style={{ background: "transparent", borderColor: "rgba(255,255,255,.3)", color: "white", boxShadow: "none" }}>C</kbd></Button>
         </header>
         <main className="content">
-          {section === "issues" && <IssuesView issues={issues} teams={workspaceTeams} states={workflowStates} workspaceSlug={workspace.slug} onSelect={selectIssue} />}
+          {section === "issues" && <IssuesView issues={issues} teams={workspaceTeams} states={workflowStates} workspaceId={workspace.id} workspaceSlug={workspace.slug} announce={announce} onSelect={selectIssue} />}
           {section === "roadmap" && (projectDetail ? <ProjectDetailView detail={projectDetail} workspaceSlug={workspace.slug} onBack={() => router.replace(`/w/${workspace.slug}/roadmap`)} onSelect={selectIssue} /> : <RoadmapView initiatives={workspaceInitiatives} projects={workspaceProjects} teams={workspaceTeams} onProjectSelect={(id) => router.replace(`/w/${workspace.slug}/roadmap?project=${id}`)} />)}
           {section === "initiatives" && (initiativeDetail ? <InitiativeDetailView detail={initiativeDetail} workspaceSlug={workspace.slug} onBack={() => router.replace(`/w/${workspace.slug}/initiatives`)} onSelect={selectIssue} /> : <InitiativesView initiatives={workspaceInitiatives} onInitiativeSelect={(id) => router.replace(`/w/${workspace.slug}/initiatives?initiative=${id}`)} />)}
           {section === "demand" && <DemandView teams={workspaceTeams} announce={announce} />}
@@ -258,27 +266,30 @@ function Metric({ icon: Icon, label, value, foot, positive, onClick }: { icon: t
   return <button className="metric-card" style={{ textAlign: "left" }} onClick={onClick}><div className="metric-label"><Icon size={14} />{label}</div><div className="metric-value">{value}</div><div className={`metric-foot ${positive ? "positive" : ""}`}>{foot}</div></button>;
 }
 
-function IssuesView({ issues, teams, states, workspaceSlug, onSelect }: { issues: Issue[]; teams: Team[]; states: WorkflowState[]; workspaceSlug: string; onSelect: (issue: Issue) => void }) {
+function IssuesView({ issues, teams, states, workspaceId, workspaceSlug, announce, onSelect }: { issues: Issue[]; teams: Team[]; states: WorkflowState[]; workspaceId: string; workspaceSlug: string; announce: (message: string) => void; onSelect: (issue: Issue) => void }) {
   const router = useRouter(); const params = useSearchParams();
   const query = params.get("q") ?? ""; const teamFilter = params.get("team");
-  const [view, setView] = useState<"list" | "board">(params.get("layout") === "board" ? "board" : "list");
-  const filtered = issues.filter((issue) => (!teamFilter || issue.teamId === teamFilter || teams.find((team) => team.id === issue.teamId)?.key === teamFilter) && `${issue.identifier} ${issue.title}`.toLowerCase().includes(query.toLowerCase()));
+  const filter = useMemo<FilterAst | null>(() => { const value = params.get("filter"); if (!value) return null; try { return parseFilterAst(value); } catch { return null; } }, [params]);
+  const view: "list" | "board" = params.get("layout") === "board" || filter?.layout === "board" ? "board" : "list";
+  const group = params.get("group") ?? filter?.group ?? "team";
+  const filtered = issues.filter((issue) => (!teamFilter || issue.teamId === teamFilter || teams.find((team) => team.id === issue.teamId)?.key === teamFilter) && (!filter || issueMatchesFilter(issue as unknown as Record<string, unknown>, filter)) && `${issue.identifier} ${issue.title}`.toLowerCase().includes(query.toLowerCase()));
   const updateQuery = (value: string) => { const next = new URLSearchParams(params.toString()); if (value.trim()) next.set("q", value); else next.delete("q"); router.replace(`/w/${workspaceSlug}/issues${next.toString() ? `?${next.toString()}` : ""}`, { scroll: false }); };
-  const updateLayout = (value: "list" | "board") => { setView(value); const next = new URLSearchParams(params.toString()); next.set("layout", value); router.replace(`/w/${workspaceSlug}/issues?${next.toString()}`, { scroll: false }); };
+  const updateLayout = (value: "list" | "board") => { const next = new URLSearchParams(params.toString()); if (value === "list") next.delete("layout"); else next.set("layout", value); if (filter) next.set("filter", serializeFilterAst({ ...filter, layout: value })); router.replace(`/w/${workspaceSlug}/issues?${next.toString()}`, { scroll: false }); };
   return (
     <div className="page page-wide">
       <PageHeader title="Issues" description="Plan, track, and move work forward across every team.">
         <div className="segmented"><button className={view === "list" ? "active" : ""} onClick={() => updateLayout("list")}><List size={13} style={{ display: "inline", marginRight: 5 }} />List</button><button className={view === "board" ? "active" : ""} onClick={() => updateLayout("board")}><LayoutGrid size={13} style={{ display: "inline", marginRight: 5 }} />Board</button></div>
       </PageHeader>
-      <div className="toolbar"><Button variant="ghost" size="sm"><Filter size={13} /> Filter</Button><Button variant="ghost" size="sm"><SlidersHorizontal size={13} /> Display</Button><span className="toolbar-divider" /><div style={{ position: "relative" }}><Search size={13} style={{ position: "absolute", left: 9, top: 8, color: "var(--faint)" }} /><input aria-label="Filter issues" value={query} onChange={(event) => updateQuery(event.target.value)} className="field" placeholder="Filter issues…" style={{ height: 30, width: 190, padding: "0 8px 0 28px", fontSize: 11 }} /></div>{teamFilter && <button className="filter-chip" onClick={() => { const next = new URLSearchParams(params.toString()); next.delete("team"); router.replace(`/w/${workspaceSlug}/issues${next.toString() ? `?${next.toString()}` : ""}`, { scroll: false }); }}>Team filter <X size={11} /></button>}<span className="toolbar-count">{filtered.length} issues</span></div>
-      {view === "list" ? <IssueList issues={filtered} teams={teams} states={states} onSelect={onSelect} /> : <IssueBoard issues={filtered} states={states} onSelect={onSelect} />}
+      <IssueViewControls key={params.get("filter") ?? "no-filter"} workspaceId={workspaceId} teams={teams} states={states} announce={announce} />
+      <div className="toolbar"><span className="toolbar-divider" /><div style={{ position: "relative" }}><Search size={13} style={{ position: "absolute", left: 9, top: 8, color: "var(--faint)" }} /><input aria-label="Search issues" value={query} onChange={(event) => updateQuery(event.target.value)} className="field" placeholder="Search issues…" style={{ height: 30, width: 190, padding: "0 8px 0 28px", fontSize: 11 }} /></div>{teamFilter && <button className="filter-chip" onClick={() => { const next = new URLSearchParams(params.toString()); next.delete("team"); router.replace(`/w/${workspaceSlug}/issues${next.toString() ? `?${next.toString()}` : ""}`, { scroll: false }); }}>Team filter <X size={11} /></button>}<span className="toolbar-count">{filtered.length} issues</span></div>
+      {view === "list" ? <IssueList issues={filtered} teams={teams} states={states} group={group} onSelect={onSelect} /> : <IssueBoard issues={filtered} states={states} onSelect={onSelect} />}
     </div>
   );
 }
 
-function IssueList({ issues, teams, states, onSelect }: { issues: Issue[]; teams: Team[]; states: WorkflowState[]; onSelect: (issue: Issue) => void }) {
-  const groups = teams.map((team) => ({ team, issues: issues.filter((issue) => issue.teamId === team.id) })).filter((group) => group.issues.length);
-  return <div className="issue-table">{groups.map(({ team, issues: teamIssues }) => <div key={team.id}><div className="issue-group-header"><ChevronDown size={13} /><span className="team-dot" style={{ background: team.color }} />{team.name}<span>{teamIssues.length}</span></div>{teamIssues.map((issue) => <IssueListRow issue={issue} states={states} onSelect={onSelect} key={issue.id} />)}</div>)}</div>;
+function IssueList({ issues, teams, states, group, onSelect }: { issues: Issue[]; teams: Team[]; states: WorkflowState[]; group: string; onSelect: (issue: Issue) => void }) {
+  const groups = group === "status" ? states.map((state) => ({ id: state.id, name: state.name, color: state.color, issues: issues.filter((issue) => issue.stateId === state.id) })) : teams.map((team) => ({ id: team.id, name: team.name, color: team.color, issues: issues.filter((issue) => issue.teamId === team.id) }));
+  return <div className="issue-table">{groups.filter((candidate) => candidate.issues.length).map(({ id, name, color, issues: groupIssues }) => <div key={id}><div className="issue-group-header"><ChevronDown size={13} /><span className="team-dot" style={{ background: color }} />{name}<span>{groupIssues.length}</span></div>{groupIssues.map((issue) => <IssueListRow issue={issue} states={states} onSelect={onSelect} key={issue.id} />)}</div>)}</div>;
 }
 
 function IssueListRow({ issue, states, onSelect }: { issue: Issue; states: WorkflowState[]; onSelect: (issue: Issue) => void }) {
