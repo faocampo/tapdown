@@ -144,6 +144,7 @@ export interface TransitionActor {
   workspaceId: string;
   role: WorkspaceRole;
   teamIds: string[];
+  teamRoles?: Record<string, WorkspaceRole>;
 }
 
 export interface TransitionDecision {

@@ -11,7 +11,9 @@ spec:
       containers:
         - name: worker
           image: curve-worker:latest
+          command: ["npm", "run", "worker"]
           envFrom: [{ secretRef: { name: curve-runtime } }]
+          livenessProbe: { exec: { command: ["sh", "-c", "test -f /tmp/curve-worker-heartbeat && find /tmp/curve-worker-heartbeat -mmin -1 | grep -q ."] }, initialDelaySeconds: 15, periodSeconds: 15 }
           resources:
             requests: { cpu: 200m, memory: 256Mi }
             limits: { cpu: "1", memory: 768Mi }

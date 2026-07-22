@@ -3,6 +3,7 @@ import { PostgresKanbanRepository } from "../infrastructure/postgres-repository"
 import type { ClassOfService, TransitionActor, TransitionCommand } from "../domain/types";
 import { KanbanError } from "../domain/policy";
 import type { KanbanPolicyInput } from "./schemas";
+import { assertTeamAccess, effectiveTeamRole } from "@/lib/auth/authorization";
 
 const postgres = new PostgresKanbanRepository();
 const isPostgresMode = () => process.env.KANBAN_PERSISTENCE_MODE === "postgres";
@@ -15,16 +16,16 @@ export const kanbanRuntime = {
   async updatePolicy(policyId: string, input: Partial<KanbanPolicyInput>, actor: TransitionActor) { return isPostgresMode() ? postgres.updatePolicy(policyId, input, actor) : kanbanApplication.updatePolicy(policyId, input, actor); },
   async publishPolicy(policyId: string, actor: TransitionActor) { return isPostgresMode() ? postgres.publishPolicy(policyId, actor) : kanbanApplication.publishPolicy(policyId, actor); },
   async activateEnforcement(policyId: string, actor: TransitionActor) { return isPostgresMode() ? postgres.activateEnforcement(policyId, actor) : kanbanApplication.activateEnforcement(policyId, actor); },
-  async getBoard(teamId: string, actor: TransitionActor) { if (!flowEnabled()) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "Kanban flow is disabled for this deployment."); if (actor.role !== "admin" && !actor.teamIds.includes(teamId)) throw new KanbanError("FORBIDDEN", "You do not have access to this team."); const board = isPostgresMode() ? await postgres.getBoard(teamId, actor) : kanbanApplication.getBoard(teamId); return { ...board, permissions: { canOverrideWip: actor.role === "manager" || actor.role === "admin", canManagePolicy: actor.role === "manager" || actor.role === "admin" } }; },
+  async getBoard(teamId: string, actor: TransitionActor) { if (!flowEnabled()) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "Kanban flow is disabled for this deployment."); assertTeamAccess(actor, actor.workspaceId, teamId); const board = isPostgresMode() ? await postgres.getBoard(teamId, actor) : kanbanApplication.getBoard(teamId); const teamRole = effectiveTeamRole(actor, teamId); return { ...board, permissions: { canOverrideWip: teamRole === "manager" || teamRole === "admin", canManagePolicy: teamRole === "manager" || teamRole === "admin" } }; },
   async getMetrics(teamId: string, actor: TransitionActor, filters: { classOfService?: ClassOfService; from?: Date; to?: Date } = {}) {
-    if (actor.role !== "admin" && !actor.teamIds.includes(teamId)) throw new KanbanError("FORBIDDEN", "You do not have access to this team.");
+    assertTeamAccess(actor, actor.workspaceId, teamId);
     if (!isPostgresMode()) return kanbanApplication.getMetrics(teamId, filters);
     const to = filters.to ?? new Date(); const from = filters.from ?? new Date(to.getTime() - 30 * 86_400_000); const span = Math.max(1, to.getTime() - from.getTime());
     const [metrics, previous] = await Promise.all([postgres.getMetrics(teamId, actor, filters.classOfService, { from, to }), postgres.getMetrics(teamId, actor, filters.classOfService, { from: new Date(from.getTime() - span), to: from })]);
     return { metrics, previous, filters: { ...filters, from, to }, generatedAt: new Date().toISOString(), definitions: { wip: "Committed and unfinished flow runs.", throughput: "Delivered flow runs in the selected interval.", age: "Elapsed calendar time since commitment.", cycleTime: "Elapsed calendar time from commitment through delivery." } };
   },
   async transition(command: TransitionCommand, actor: TransitionActor, requestId: string) { if (!flowEnabled()) return isPostgresMode() ? postgres.transitionLegacy(command, actor, requestId) : kanbanApplication.transitionLegacy(command, actor); return isPostgresMode() ? postgres.transition(command, actor, requestId) : kanbanApplication.transition(command, actor, requestId); },
-  async pullNext(teamId: string, actor: TransitionActor, expectedVersion?: number) { return isPostgresMode() ? postgres.pullNext(teamId, actor) : kanbanApplication.pullNext(teamId, actor, expectedVersion); },
+  async pullNext(teamId: string, actor: TransitionActor, expectedVersion?: number) { assertTeamAccess(actor, actor.workspaceId, teamId, "issue.transition"); return isPostgresMode() ? postgres.pullNext(teamId, actor) : kanbanApplication.pullNext(teamId, actor, expectedVersion); },
   async listCadences(actor: TransitionActor) { return isPostgresMode() ? postgres.listCadences(actor) : kanbanApplication.listCadences(); },
   async createCadence(input: Record<string, unknown>, actor: TransitionActor) { return isPostgresMode() ? postgres.createCadence(input, actor) : kanbanApplication.createCadence(input, actor); },
   async updateCadence(id: string, input: Record<string, unknown>, actor: TransitionActor) { return isPostgresMode() ? postgres.updateCadence(id, input, actor) : kanbanApplication.updateCadence(id, input, actor); },

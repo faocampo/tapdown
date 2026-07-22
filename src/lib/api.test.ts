@@ -1,0 +1,17 @@
+import { describe, expect, it } from "vitest";
+import { idempotencyKey, scopedIdempotencyKey } from "./api";
+
+describe("API request identity", () => {
+  it("accepts bounded idempotency keys and rejects malformed values", () => {
+    expect(idempotencyKey(new Headers({ "idempotency-key": "transition-1" }))).toBe("transition-1");
+    expect(idempotencyKey(new Headers({ "idempotency-key": "bad key" }))).toBeNull();
+    expect(idempotencyKey(new Headers())).toBeNull();
+  });
+
+  it("binds idempotency to the actor, resource, action, workspace, and payload", () => {
+    const scope = { actorId: "user-1", workspaceId: "workspace-1", action: "issue.transition", resourceId: "issue-1", payload: { toStateId: "done" } };
+    expect(scopedIdempotencyKey("same-key", scope)).toHaveLength(64);
+    expect(scopedIdempotencyKey("same-key", scope)).not.toBe(scopedIdempotencyKey("same-key", { ...scope, actorId: "user-2" }));
+    expect(scopedIdempotencyKey("same-key", scope)).not.toBe(scopedIdempotencyKey("same-key", { ...scope, resourceId: "issue-2" }));
+  });
+});

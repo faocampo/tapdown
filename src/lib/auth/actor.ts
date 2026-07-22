@@ -1,10 +1,12 @@
-import { createSupabaseServerClient, hasSupabaseConfiguration } from "./server";
+import { createSupabaseServerClient } from "./server";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 import { teams } from "@/modules/work/infrastructure/seed";
 import { getPrisma } from "@/lib/db";
+import { getRuntimeEnvironment } from "@/lib/env";
 
 export async function resolveActor(): Promise<TransitionActor> {
-  if (!hasSupabaseConfiguration()) return { userId: "u1", workspaceId: "workspace-curve", role: "admin", teamIds: teams.map((team) => team.id) };
+  const environment = getRuntimeEnvironment();
+  if (environment.CURVE_DEMO_MODE) return { userId: "u1", workspaceId: "workspace-curve", role: "admin", teamIds: teams.map((team) => team.id), teamRoles: Object.fromEntries(teams.map((team) => [team.id, "admin"])) };
   const supabase = await createSupabaseServerClient();
   const { data, error } = await supabase.auth.getUser();
   if (error || !data.user) {
@@ -16,7 +18,7 @@ export async function resolveActor(): Promise<TransitionActor> {
 }
 
 export async function resolveActorFromAuthenticatedUser(user: { id: string; app_metadata: Record<string, unknown> }): Promise<TransitionActor> {
-  const metadata = user.app_metadata as { workspace_id?: string; workspace_role?: TransitionActor["role"]; team_ids?: string[] };
+  const metadata = user.app_metadata as { workspace_id?: string; workspace_role?: TransitionActor["role"]; team_ids?: string[]; team_roles?: Record<string, TransitionActor["role"]> };
   if (!metadata.workspace_id || !metadata.workspace_role) {
     const authorizationError = new Error("The authenticated user has no active workspace membership.") as Error & { code: string };
     authorizationError.code = "FORBIDDEN";
@@ -30,8 +32,8 @@ export async function resolveActorFromAuthenticatedUser(user: { id: string; app_
       authorizationError.code = "FORBIDDEN";
       throw authorizationError;
     }
-    const teamMemberships = await prisma.teamMembership.findMany({ where: { userId: user.id, team: { workspaceId: metadata.workspace_id } }, select: { teamId: true } });
-    return { userId: user.id, workspaceId: metadata.workspace_id, role: membership.role, teamIds: teamMemberships.map((entry) => entry.teamId) };
+    const teamMemberships = await prisma.teamMembership.findMany({ where: { userId: user.id, team: { workspaceId: metadata.workspace_id } }, select: { teamId: true, role: true } });
+    return { userId: user.id, workspaceId: metadata.workspace_id, role: membership.role, teamIds: teamMemberships.map((entry) => entry.teamId), teamRoles: Object.fromEntries(teamMemberships.map((entry) => [entry.teamId, entry.role])) };
   }
-  return { userId: user.id, workspaceId: metadata.workspace_id, role: metadata.workspace_role, teamIds: metadata.team_ids ?? [] };
+  return { userId: user.id, workspaceId: metadata.workspace_id, role: metadata.workspace_role, teamIds: metadata.team_ids ?? [], teamRoles: metadata.team_roles };
 }

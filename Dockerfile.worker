@@ -1,0 +1,13 @@
+FROM node:22-alpine AS runtime
+WORKDIR /app
+ENV NODE_ENV=production
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY prisma ./prisma
+COPY prisma.config.ts tsconfig.json tsconfig.worker.json ./
+COPY src ./src
+COPY workers ./workers
+RUN npm run prisma:generate
+RUN addgroup --system --gid 1001 curve && adduser --system --uid 1001 --ingroup curve curve
+USER curve
+CMD ["npm", "run", "worker"]

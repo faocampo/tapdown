@@ -14,6 +14,7 @@ Curve promotes the same immutable container from staging to production. Each env
 | `GITLAB_WEBHOOK_SECRET` | Server only | Integrations | Quarterly and after exposure |
 | `SLACK_SIGNING_SECRET`, `SLACK_BOT_TOKEN` | Server only | Integrations | Quarterly and after exposure |
 | `OPENAI_API_KEY` | Worker only | AI platform | Quarterly and after exposure |
+| `CURVE_DEMO_MODE` | Server only, development/test only | Platform | Disabled in production; use only for isolated fixture review |
 | `KANBAN_PERSISTENCE_MODE` | Server only | Platform | Deployment configuration |
 | `KANBAN_FLOW_ENABLED`, `KANBAN_WIP_ENFORCEMENT_ENABLED` | Server only | Product operations | Controlled rollout |
 
@@ -43,3 +44,5 @@ npm run dev
 ```
 
 Set `KANBAN_PERSISTENCE_MODE=demo` for isolated interface review. Use `KANBAN_PERSISTENCE_MODE=postgres` for application-service writes, immutable transition history, metrics, reviews, notifications, and forecasts.
+
+Set `CURVE_DEMO_MODE=true` only for an isolated development or test process that intentionally uses fixture identity. Production rejects demo mode and never creates a fallback administrator when Supabase configuration is missing.

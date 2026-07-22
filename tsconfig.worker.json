@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": ["workers/**/*.ts", "src/lib/**/*.ts", "src/modules/**/*.ts", "prisma.config.ts"]
+}

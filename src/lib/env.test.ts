@@ -1,0 +1,31 @@
+import { describe, expect, it } from "vitest";
+import { getRuntimeEnvironment, RuntimeConfigurationError } from "./env";
+
+const validProduction: NodeJS.ProcessEnv = {
+  NODE_ENV: "production",
+  CURVE_DEMO_MODE: "false",
+  KANBAN_PERSISTENCE_MODE: "postgres",
+  NEXT_PUBLIC_SUPABASE_URL: "https://curve.supabase.co",
+  NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "publishable-key",
+  DATABASE_URL: "postgresql://curve-runtime:password@db.example/curve",
+  APP_ENCRYPTION_KEY: "a-32-byte-key-managed-by-kms",
+};
+
+describe("runtime environment", () => {
+  it("rejects production without Supabase authentication configuration", () => {
+    expect(() => getRuntimeEnvironment({ ...validProduction, NEXT_PUBLIC_SUPABASE_URL: undefined })).toThrowError(RuntimeConfigurationError);
+  });
+
+  it("rejects production demo mode", () => {
+    expect(() => getRuntimeEnvironment({ ...validProduction, CURVE_DEMO_MODE: "true" })).toThrowError(RuntimeConfigurationError);
+  });
+
+  it("requires a database URL for Postgres persistence", () => {
+    expect(() => getRuntimeEnvironment({ ...validProduction, DATABASE_URL: undefined })).toThrowError(RuntimeConfigurationError);
+  });
+
+  it("allows explicit demo mode in test", () => {
+    const environment = getRuntimeEnvironment({ NODE_ENV: "test", CURVE_DEMO_MODE: "true", KANBAN_PERSISTENCE_MODE: "demo" });
+    expect(environment.CURVE_DEMO_MODE).toBe(true);
+  });
+});

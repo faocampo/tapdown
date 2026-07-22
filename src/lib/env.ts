@@ -1,0 +1,55 @@
+import { z } from "zod";
+
+const optionalString = z.preprocess((value) => value === "" ? undefined : value, z.string().trim().min(1).optional());
+const optionalUrl = z.preprocess((value) => value === "" ? undefined : value, z.string().url().optional());
+
+const runtimeEnvironmentSchema = z.object({
+  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  CURVE_DEMO_MODE: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
+  KANBAN_PERSISTENCE_MODE: z.enum(["demo", "postgres"]).default("demo"),
+  NEXT_PUBLIC_SUPABASE_URL: optionalUrl,
+  NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: optionalString,
+  DATABASE_URL: optionalString,
+  DIRECT_URL: optionalString,
+  APP_ENCRYPTION_KEY: optionalString,
+  NEXT_PUBLIC_APP_URL: optionalUrl,
+  ALLOWED_GOOGLE_DOMAIN: optionalString,
+});
+
+export type RuntimeEnvironment = z.infer<typeof runtimeEnvironmentSchema>;
+
+export class RuntimeConfigurationError extends Error {
+  readonly code = "CONFIGURATION_INVALID";
+  readonly issues: string[];
+
+  constructor(issues: string[]) {
+    super("The application runtime configuration is invalid.");
+    this.name = "RuntimeConfigurationError";
+    this.issues = issues;
+  }
+}
+
+function issuePaths(error: z.ZodError) {
+  return error.issues.map((issue) => issue.path.join(".") || "environment");
+}
+
+export function getRuntimeEnvironment(source: NodeJS.ProcessEnv = process.env): RuntimeEnvironment {
+  const parsed = runtimeEnvironmentSchema.safeParse(source);
+  if (!parsed.success) throw new RuntimeConfigurationError(issuePaths(parsed.error));
+
+  const environment = parsed.data;
+  const issues: string[] = [];
+  const supabaseConfigured = Boolean(environment.NEXT_PUBLIC_SUPABASE_URL && environment.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
+
+  if (environment.NODE_ENV === "production" && environment.CURVE_DEMO_MODE) issues.push("CURVE_DEMO_MODE");
+  if (environment.NODE_ENV === "production" && !supabaseConfigured) issues.push("NEXT_PUBLIC_SUPABASE_URL/NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY");
+  if (environment.NODE_ENV === "production" && !environment.APP_ENCRYPTION_KEY) issues.push("APP_ENCRYPTION_KEY");
+  if (environment.KANBAN_PERSISTENCE_MODE === "postgres" && !environment.DATABASE_URL) issues.push("DATABASE_URL");
+
+  if (issues.length > 0) throw new RuntimeConfigurationError(issues);
+  return environment;
+}
+
+export function isExplicitDemoMode(source: NodeJS.ProcessEnv = process.env) {
+  return getRuntimeEnvironment(source).CURVE_DEMO_MODE;
+}
