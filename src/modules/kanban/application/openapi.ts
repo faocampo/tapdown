@@ -3,6 +3,7 @@ import { forecastSchema, kanbanPolicyInputSchema, transitionIssueSchema } from "
 import { agentRunCreateSchema, approvalDecisionSchema } from "@/modules/agent/application/schemas";
 import { filterAstSchema } from "@/modules/work/application/filter";
 import { demandCreateSchema, demandTriageSchema } from "@/modules/demand/application/schemas";
+import { customerRequestSchema, customerSchema, evidenceSchema } from "@/modules/evidence/application/customer-schemas";
 
 export function curveOpenApiDocument(origin = "http://localhost:3000") {
   return {
@@ -48,7 +49,7 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       "/api/v1/demand": { get: { operationId: "listDemand", summary: "List authorized demand inbox items" }, post: { operationId: "createDemand", summary: "Capture an append-only demand item" } },
       "/api/v1/demand/{id}": { get: { operationId: "getDemand", summary: "Read demand source and triage history" }, post: { operationId: "triageDemand", summary: "Record a governed demand triage decision" } },
       "/api/v1/customers": { get: { operationId: "listCustomers", summary: "List authorized customer records" }, post: { operationId: "createCustomer", summary: "Create a consent-scoped customer record" } },
-      "/api/v1/customer-requests": { post: { operationId: "createCustomerRequest", summary: "Capture a customer request with source provenance" } },
+      "/api/v1/customer-requests": { get: { operationId: "listCustomerRequests", summary: "List authorized customer requests", parameters: [{ name: "customerId", in: "query", schema: { type: "string", format: "uuid" } }] }, post: { operationId: "createCustomerRequest", summary: "Capture a customer request with source provenance", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/CustomerRequestInput" } } } } } },
       "/api/v1/customer-evidence": { get: { operationId: "listCustomerEvidence", summary: "List authorized customer evidence" }, post: { operationId: "createCustomerEvidence", summary: "Capture reviewable customer evidence" } },
       "/api/v1/bootstrap": { get: { operationId: "getWorkspaceBootstrap", summary: "Read the authorized workspace context and role capabilities" } },
       "/api/v1/integrations": { get: { operationId: "getIntegrationHealth", summary: "Read authorized integration and webhook health" } },
@@ -64,6 +65,9 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       AgentApprovalDecision: z.toJSONSchema(approvalDecisionSchema, { unrepresentable: "any" }),
       DemandCreateInput: z.toJSONSchema(demandCreateSchema, { unrepresentable: "any" }),
       DemandTriageInput: z.toJSONSchema(demandTriageSchema, { unrepresentable: "any" }),
+      CustomerInput: z.toJSONSchema(customerSchema, { unrepresentable: "any" }),
+      CustomerRequestInput: z.toJSONSchema(customerRequestSchema, { unrepresentable: "any" }),
+      CustomerEvidenceInput: z.toJSONSchema(evidenceSchema, { unrepresentable: "any" }),
       ApiError: { type: "object", required: ["error"], properties: { error: { type: "object", required: ["code", "message", "requestId"], properties: { code: { type: "string" }, message: { type: "string" }, requestId: { type: "string" }, details: {} } } } },
     } },
   };

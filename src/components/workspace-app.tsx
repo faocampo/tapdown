@@ -17,6 +17,7 @@ import { IssueViewControls, issueMatchesFilter } from "@/components/issue-view-c
 import { DemandView as PersistedDemandView } from "@/components/demand-view";
 import { ProjectUpdateComposer } from "@/components/project-update-composer";
 import { NotificationsPopover } from "@/components/notifications-popover";
+import { CustomerEvidenceView } from "@/components/customer-evidence-view";
 import { AvatarStack, HealthBadge, PriorityIcon, ProgressBar, WorkflowStateBadge } from "@/components/domain";
 import { formatDate } from "@/lib/utils";
 import { parseFilterAst, serializeFilterAst, type FilterAst } from "@/modules/work/application/filter";
@@ -32,9 +33,11 @@ const navItems = [
   { key: "flow", label: "Kanban flow", icon: Blocks },
   { key: "architecture", label: "Architecture", icon: GitBranch },
   { key: "reports", label: "Reports", icon: FileText },
+  { key: "evidence", label: "Customer evidence", icon: MessageSquare, managerOnly: true },
 ];
 
-const fallbackUser: Person = { id: "current-user", name: "Workspace member", email: "", initials: "WM", color: "#64748b" };
+type CurrentUser = Person & { role: "admin" | "manager" | "member" };
+const fallbackUser: CurrentUser = { id: "current-user", name: "Workspace member", email: "", initials: "WM", color: "#64748b", role: "member" };
 type BootstrapData = { workspace: { id: string; slug: string; name: string; timezone: string }; actor: Person & { role: "admin" | "manager" | "member" }; capabilities: { canManagePolicies: boolean; canStartAgentRuns: boolean; canDeliverReports: boolean }; teams: Team[]; workflows: Workflow[] };
 type ActionItem = { id: string; label: string; category: string; description: string; shortcut?: string; requiresResource: boolean; available?: boolean; disabledReason?: string; reversible?: boolean };
 type IntegrationWebhookHealth = { id: string; providerEventId: string; status: string; attempts: number; receivedAt: string; processedAt?: string | null };
@@ -57,7 +60,7 @@ export function WorkspaceApp() {
   const [workspaceInitiatives, setWorkspaceInitiatives] = useState<Initiative[]>([]);
   const [actions, setActions] = useState<ActionItem[]>([]);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
-  const [currentUser, setCurrentUser] = useState<Person>(fallbackUser);
+  const [currentUser, setCurrentUser] = useState<CurrentUser>(fallbackUser);
   const [workspace, setWorkspace] = useState(() => ({ id: "workspace-curve", name: "Curve", slug: pathname.split("/")[2] || "curve" }));
   const [projectDetail, setProjectDetail] = useState<ProjectDetailData | null>(null);
   const [initiativeDetail, setInitiativeDetail] = useState<InitiativeDetailData | null>(null);
@@ -199,6 +202,7 @@ export function WorkspaceApp() {
           {section === "flow" && <KanbanFlowView announce={announce} />}
           {section === "architecture" && <ArchitectureView announce={announce} />}
           {section === "reports" && <ReportsView announce={announce} />}
+          {section === "evidence" && <CustomerEvidenceView announce={announce} />}
           {(section === "dashboard" || section === "my-work") && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal={section === "my-work"} dashboard={dashboard} currentUser={currentUser} workspaceSlug={workspace.slug} workspaceTeamCount={workspaceTeams.length} onSelect={selectIssue} router={router} />}
           {!navItems.some((item) => item.key === section) && section !== "settings" && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal dashboard={dashboard} currentUser={currentUser} workspaceSlug={workspace.slug} workspaceTeamCount={workspaceTeams.length} onSelect={selectIssue} router={router} />}
         </main>
@@ -211,12 +215,12 @@ export function WorkspaceApp() {
   );
 }
 
-function Sidebar({ section, teams, currentUser, workspace }: { section: string; teams: Team[]; currentUser: Person; workspace: { name: string; slug: string } }) {
+function Sidebar({ section, teams, currentUser, workspace }: { section: string; teams: Team[]; currentUser: CurrentUser; workspace: { name: string; slug: string } }) {
   return (
     <aside className="sidebar" aria-label="Workspace navigation">
       <div className="workspace-switcher"><div className="brand-mark">C</div><div className="workspace-name"><strong>{workspace.name}</strong><span>Product & Engineering</span></div><ChevronDown size={14} color="#777780" /></div>
       <nav className="sidebar-nav">
-        {navItems.map(({ key, label, icon: Icon }) => <Link key={key} href={`/w/${workspace.slug}/${key}`} className={`nav-item ${section === key ? "active" : ""}`}><Icon size={15} /><span>{label}</span></Link>)}
+        {navItems.filter((item) => !item.managerOnly || currentUser.role === "manager" || currentUser.role === "admin").map(({ key, label, icon: Icon }) => <Link key={key} href={`/w/${workspace.slug}/${key}`} className={`nav-item ${section === key ? "active" : ""}`}><Icon size={15} /><span>{label}</span></Link>)}
       </nav>
       <div className="sidebar-label">Teams</div>
       <nav className="sidebar-nav">

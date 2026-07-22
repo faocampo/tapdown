@@ -10,4 +10,10 @@ describe("Kanban OpenAPI contract", () => {
     expect(transition.properties).toHaveProperty("override");
     expect(forecast.properties).toEqual(expect.objectContaining({ mode: expect.any(Object), simulations: expect.any(Object), seed: expect.any(Object) }));
   });
+
+  it("publishes customer evidence query and mutation contracts", () => {
+    const document = curveOpenApiDocument();
+    expect(document.paths["/api/v1/customer-requests"]).toEqual(expect.objectContaining({ get: expect.any(Object), post: expect.any(Object) }));
+    expect(document.components.schemas).toEqual(expect.objectContaining({ CustomerInput: expect.any(Object), CustomerRequestInput: expect.any(Object), CustomerEvidenceInput: expect.any(Object) }));
+  });
 });
