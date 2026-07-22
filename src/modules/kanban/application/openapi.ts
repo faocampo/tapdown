@@ -2,6 +2,7 @@ import { z } from "zod";
 import { forecastSchema, kanbanPolicyInputSchema, transitionIssueSchema } from "./schemas";
 import { agentRunCreateSchema, approvalDecisionSchema } from "@/modules/agent/application/schemas";
 import { filterAstSchema } from "@/modules/work/application/filter";
+import { demandCreateSchema, demandTriageSchema } from "@/modules/demand/application/schemas";
 
 export function curveOpenApiDocument(origin = "http://localhost:3000") {
   return {
@@ -22,9 +23,20 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       "/api/v1/agent-runs/{id}/approvals": { post: { operationId: "manageAgentApproval", summary: "Request or decide a scoped agent approval" } },
       "/api/v1/architecture/snapshots": { get: { operationId: "listArchitectureSnapshots", summary: "List versioned architecture snapshots" }, post: { operationId: "createArchitectureSnapshot", summary: "Create a deterministic architecture snapshot" } },
       "/api/v1/architecture/snapshots/{id}": { get: { operationId: "getArchitectureSnapshot", summary: "Read architecture components, relationships, and reviews" } },
+      "/api/v1/architecture/models/availability": { post: { operationId: "runAvailabilityModel", summary: "Calculate deterministic availability from explicit assumptions" } },
+      "/api/v1/architecture/execution-traces": { post: { operationId: "ingestExecutionTrace", summary: "Ingest trace spans and return deterministic thread findings" } },
+      "/api/v1/architecture/snapshots/{id}/threat-findings": { get: { operationId: "generateThreatFindings", summary: "Generate reviewable STRIDE candidates from architecture evidence" } },
+      "/api/v1/architecture/extract": { post: { operationId: "extractArchitectureSnapshot", summary: "Extract a deterministic graph from repository and deployment evidence" } },
+      "/api/v1/architecture/snapshots/{id}/c4": { get: { operationId: "getC4View", summary: "Render an accessible C4 architecture view" } },
       "/api/v1/ui-evidence": { get: { operationId: "listUIEvidence", summary: "List redaction-aware UI evidence" }, post: { operationId: "createUIEvidence", summary: "Capture immutable UI evidence metadata" } },
       "/api/v1/reports": { get: { operationId: "listReportSnapshots", summary: "List authorized report snapshots" }, post: { operationId: "createReportSnapshot", summary: "Freeze source data for a stakeholder report" } },
       "/api/v1/reports/{id}": { patch: { operationId: "decideOrDeliverReport", summary: "Approve a report or queue idempotent delivery" } },
+      "/api/v1/demand": { get: { operationId: "listDemand", summary: "List authorized demand inbox items" }, post: { operationId: "createDemand", summary: "Capture an append-only demand item" } },
+      "/api/v1/demand/{id}": { get: { operationId: "getDemand", summary: "Read demand source and triage history" }, post: { operationId: "triageDemand", summary: "Record a governed demand triage decision" } },
+      "/api/v1/customers": { get: { operationId: "listCustomers", summary: "List authorized customer records" }, post: { operationId: "createCustomer", summary: "Create a consent-scoped customer record" } },
+      "/api/v1/customer-requests": { post: { operationId: "createCustomerRequest", summary: "Capture a customer request with source provenance" } },
+      "/api/v1/customer-evidence": { get: { operationId: "listCustomerEvidence", summary: "List authorized customer evidence" }, post: { operationId: "createCustomerEvidence", summary: "Capture reviewable customer evidence" } },
+      "/api/v1/bootstrap": { get: { operationId: "getWorkspaceBootstrap", summary: "Read the authorized workspace context and role capabilities" } },
     },
     components: { schemas: {
       TransitionIssueInput: z.toJSONSchema(transitionIssueSchema, { unrepresentable: "any" }),
@@ -33,6 +45,8 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       SavedViewFilter: z.toJSONSchema(filterAstSchema, { unrepresentable: "any" }),
       AgentRunInput: z.toJSONSchema(agentRunCreateSchema, { unrepresentable: "any" }),
       AgentApprovalDecision: z.toJSONSchema(approvalDecisionSchema, { unrepresentable: "any" }),
+      DemandCreateInput: z.toJSONSchema(demandCreateSchema, { unrepresentable: "any" }),
+      DemandTriageInput: z.toJSONSchema(demandTriageSchema, { unrepresentable: "any" }),
       ApiError: { type: "object", required: ["error"], properties: { error: { type: "object", required: ["code", "message", "requestId"], properties: { code: { type: "string" }, message: { type: "string" }, requestId: { type: "string" }, details: {} } } } },
     } },
   };

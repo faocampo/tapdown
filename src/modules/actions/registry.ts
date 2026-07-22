@@ -18,6 +18,13 @@ export type ActionDefinition<TInput extends z.ZodTypeAny = z.ZodTypeAny, TResult
 };
 
 const definitions = new Map<string, ActionDefinition>();
+let coreActionsLoaded = false;
+
+async function ensureCoreActions() {
+  if (coreActionsLoaded) return;
+  coreActionsLoaded = true;
+  await import("./core");
+}
 
 export function registerAction<TInput extends z.ZodTypeAny, TResult>(definition: ActionDefinition<TInput, TResult>) {
   if (definitions.has(definition.id)) throw new Error(`Action already registered: ${definition.id}`);
@@ -26,9 +33,10 @@ export function registerAction<TInput extends z.ZodTypeAny, TResult>(definition:
 }
 
 export function getAction(id: string) { return definitions.get(id); }
-export function listActions() { return [...definitions.values()].map((definition) => ({ id: definition.id, description: definition.description, reversible: definition.reversible, undo: definition.undo })); }
+export async function listActions() { await ensureCoreActions(); return [...definitions.values()].map((definition) => ({ id: definition.id, description: definition.description, reversible: definition.reversible, undo: definition.undo })); }
 
 export async function executeAction(id: string, rawInput: unknown, context: ActionContext) {
+  await ensureCoreActions();
   const definition = definitions.get(id);
   if (!definition) { const error = new Error(`Unknown action: ${id}`); Object.assign(error, { code: "NOT_FOUND" }); throw error; }
   await definition.authorize(context);

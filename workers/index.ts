@@ -30,7 +30,7 @@ const handlers: Record<string, (job: Job, context: JobContext) => Promise<void>>
   },
   "kanban.metric.rebuild": async (job, context) => context.log({ event: "kanban_metric_rebuild", workspace_id: job.workspaceId, job_id: job.id }),
   "kanban.alert.evaluate": async (job, context) => { const created = await evaluateKanbanAlerts(job.workspaceId); context.log({ event: "kanban_alert_evaluation", workspace_id: job.workspaceId, job_id: job.id, notifications_created: created }); },
-  "agent.run.queued": async (job, context) => context.log({ event: "agent_execution_dispatch_pending", workspace_id: job.workspaceId, job_id: job.id, provider: (job.payload as { provider?: string }).provider }),
+  "agent.run.queued": async (job, context) => { const { dispatchAgentRun } = await import("@/modules/agent/application/dispatcher"); const result = await dispatchAgentRun((job.payload as { runId?: string }).runId ?? job.id); context.log({ event: "agent_execution_dispatch", workspace_id: job.workspaceId, job_id: job.id, result }); },
   "report.delivery.queued": async (job, context) => context.log({ event: "report_delivery_pending_approved_provider_dispatch", workspace_id: job.workspaceId, job_id: job.id }),
   "kanban.review.reminder": async (job, context) => {
     context.log({ event: "kanban_review_reminder", workspace_id: job.workspaceId, job_id: job.id });

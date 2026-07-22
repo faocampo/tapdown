@@ -2,11 +2,14 @@ import os from "node:os";
 import fs from "node:fs";
 import { getRuntimeEnvironment } from "@/lib/env";
 import { pollOutboxOnce } from "./outbox";
+import { enqueueReviewReminders, enqueueScheduledSignals } from "./scheduled";
 
 const pollIntervalMs = 1_000;
 const workerId = process.env.WORKER_ID ?? `${os.hostname()}:${process.pid}`;
 const heartbeatFile = process.env.WORKER_HEARTBEAT_FILE ?? "/tmp/curve-worker-heartbeat";
+const scheduleIntervalMs = 60_000;
 let stopping = false;
+let lastScheduleAt = 0;
 
 function sleep(milliseconds: number) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -22,6 +25,7 @@ export async function runWorkerLoop(options: { poll?: () => Promise<number>; wai
   getRuntimeEnvironment();
   while (!stopping) {
     fs.writeFileSync(heartbeatFile, new Date().toISOString());
+    if (Date.now() - lastScheduleAt >= scheduleIntervalMs) { lastScheduleAt = Date.now(); await enqueueScheduledSignals(); await enqueueReviewReminders(); }
     const processed = await poll();
     if (processed === 0) await wait(pollIntervalMs);
   }

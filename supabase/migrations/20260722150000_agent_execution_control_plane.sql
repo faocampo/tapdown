@@ -12,21 +12,21 @@ CREATE TABLE IF NOT EXISTS public.execution_policies (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), workspace_id uuid NOT NULL, name text NOT NULL, version integer NOT NULL DEFAULT 1, is_active boolean NOT NULL DEFAULT false,
   allowed_providers jsonb NOT NULL DEFAULT '[]', allowed_commands jsonb NOT NULL DEFAULT '[]', denied_paths jsonb NOT NULL DEFAULT '[]', approval_classes jsonb NOT NULL DEFAULT '[]', allow_external_network boolean NOT NULL DEFAULT false, allow_pull_request boolean NOT NULL DEFAULT false, allow_merge boolean NOT NULL DEFAULT false, allow_deployment boolean NOT NULL DEFAULT false, max_runtime_sec integer NOT NULL DEFAULT 3600, max_budget_cents integer NOT NULL DEFAULT 0, created_by uuid NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(), UNIQUE(workspace_id, name, version)
 );
-CREATE TYPE public.agent_run_state AS ENUM ('queued','provisioning','running','awaiting_input','awaiting_approval','completed','failed','cancelled','expired');
-CREATE TYPE public.agent_approval_class AS ENUM ('secret_access','external_network','command_elevation','pull_request','merge','deployment','data_mutation','budget_increase');
-CREATE TYPE public.agent_approval_status AS ENUM ('pending','approved','rejected','expired');
-CREATE TYPE public.agent_artifact_kind AS ENUM ('branch','commit','patch','test_result','screenshot','review','failure');
+CREATE TYPE public."AgentRunState" AS ENUM ('queued','provisioning','running','awaiting_input','awaiting_approval','completed','failed','cancelled','expired');
+CREATE TYPE public."AgentApprovalClass" AS ENUM ('secret_access','external_network','command_elevation','pull_request','merge','deployment','data_mutation','budget_increase');
+CREATE TYPE public."AgentApprovalStatus" AS ENUM ('pending','approved','rejected','expired');
+CREATE TYPE public."AgentArtifactKind" AS ENUM ('branch','commit','patch','test_result','screenshot','review','failure');
 CREATE TABLE IF NOT EXISTS public.agent_runs (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), workspace_id uuid NOT NULL, team_id uuid, issue_id uuid, project_id uuid, provider_connection_id uuid NOT NULL, environment_id uuid NOT NULL, execution_policy_id uuid NOT NULL, state public.agent_run_state NOT NULL DEFAULT 'queued', accountable_user_id uuid NOT NULL, requested_by uuid NOT NULL, source_revision text NOT NULL, task_packet jsonb NOT NULL, task_packet_hash text NOT NULL, budget_cents integer NOT NULL DEFAULT 0, started_at timestamptz, finished_at timestamptz, failure_reason text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), workspace_id uuid NOT NULL, team_id uuid, issue_id uuid, project_id uuid, provider_connection_id uuid NOT NULL, environment_id uuid NOT NULL, execution_policy_id uuid NOT NULL, state public."AgentRunState" NOT NULL DEFAULT 'queued', accountable_user_id uuid NOT NULL, requested_by uuid NOT NULL, source_revision text NOT NULL, task_packet jsonb NOT NULL, task_packet_hash text NOT NULL, budget_cents integer NOT NULL DEFAULT 0, started_at timestamptz, finished_at timestamptz, failure_reason text, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS public.agent_run_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), workspace_id uuid NOT NULL, run_id uuid NOT NULL, sequence integer NOT NULL, type text NOT NULL, payload jsonb NOT NULL, actor_id uuid, occurred_at timestamptz NOT NULL DEFAULT now(), UNIQUE(run_id, sequence)
 );
 CREATE TABLE IF NOT EXISTS public.agent_artifacts (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), workspace_id uuid NOT NULL, run_id uuid NOT NULL, kind public.agent_artifact_kind NOT NULL, uri text NOT NULL, checksum text NOT NULL, metadata jsonb NOT NULL DEFAULT '{}', created_at timestamptz NOT NULL DEFAULT now()
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), workspace_id uuid NOT NULL, run_id uuid NOT NULL, kind public."AgentArtifactKind" NOT NULL, uri text NOT NULL, checksum text NOT NULL, metadata jsonb NOT NULL DEFAULT '{}', created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS public.agent_approvals (
-  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), workspace_id uuid NOT NULL, run_id uuid NOT NULL, class public.agent_approval_class NOT NULL, status public.agent_approval_status NOT NULL DEFAULT 'pending', scope jsonb NOT NULL, requested_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL, decided_at timestamptz, decided_by uuid, reason text
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), workspace_id uuid NOT NULL, run_id uuid NOT NULL, class public."AgentApprovalClass" NOT NULL, status public."AgentApprovalStatus" NOT NULL DEFAULT 'pending', scope jsonb NOT NULL, requested_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL, decided_at timestamptz, decided_by uuid, reason text
 );
 CREATE INDEX IF NOT EXISTS agent_runs_queue_idx ON public.agent_runs(workspace_id, state, created_at);
 CREATE INDEX IF NOT EXISTS agent_runs_issue_idx ON public.agent_runs(workspace_id, issue_id, created_at);

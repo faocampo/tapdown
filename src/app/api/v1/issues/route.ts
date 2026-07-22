@@ -3,6 +3,7 @@ import { apiError, idempotencyKey, idempotencyKeyHash, requestId, withApiErrorBo
 import { resolveActor } from "@/lib/auth/actor";
 import { issueCreateSchema } from "@/modules/work/application/schemas";
 import { workRuntime } from "@/modules/work/application/runtime";
+import { parseFilterAst } from "@/modules/work/application/filter";
 
 export async function GET(request: NextRequest) {
   const id = requestId(request.headers);
@@ -11,7 +12,8 @@ export async function GET(request: NextRequest) {
     const size = Math.min(Math.max(Number(request.nextUrl.searchParams.get("page[size]") ?? 50), 1), 100);
     const query = request.nextUrl.searchParams.get("q")?.trim() || undefined;
     const cursor = request.nextUrl.searchParams.get("after") || undefined;
-    const page = await workRuntime.listIssues(actor, { size, query, cursor });
+    const rawFilter = request.nextUrl.searchParams.get("filter"); const filter = rawFilter ? parseFilterAst(rawFilter) : undefined;
+    const page = await workRuntime.listIssues(actor, { size, query, cursor, filter });
     return NextResponse.json({ data: page.records, meta: { nextCursor: page.nextCursor }, requestId: id }, { headers: { "x-request-id": id, "cache-control": "private, no-store" } });
   }, id);
 }

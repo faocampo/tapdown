@@ -164,6 +164,23 @@ enum AgentArtifactKind {
   failure
 }
 
+enum DemandItemStatus {
+  new
+  accepted
+  duplicate
+  declined
+  snoozed
+  deferred
+}
+
+enum TriageDecisionType {
+  accepted
+  duplicate
+  declined
+  snoozed
+  deferred
+}
+
 model User {
   id              String           @id @db.Uuid
   email           String           @unique
@@ -1170,6 +1187,21 @@ model ArchitectureRelationship {
   @@map("architecture_relationships")
 }
 
+model IssueArchitectureLink {
+  id           String   @id @default(uuid()) @db.Uuid
+  workspaceId  String   @map("workspace_id") @db.Uuid
+  issueId      String   @map("issue_id") @db.Uuid
+  snapshotId   String   @map("snapshot_id") @db.Uuid
+  componentKey String   @map("component_key")
+  relation     String
+  createdBy    String   @map("created_by") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@unique([issueId, snapshotId, componentKey, relation])
+  @@index([workspaceId, issueId])
+  @@map("issue_architecture_links")
+}
+
 model ArchitectureReview {
   id           String   @id @default(uuid()) @db.Uuid
   workspaceId  String   @map("workspace_id") @db.Uuid
@@ -1255,6 +1287,24 @@ model UIAnnotation {
   @@map("ui_annotations")
 }
 
+model VisualComparison {
+  id                 String   @id @default(uuid()) @db.Uuid
+  workspaceId        String   @map("workspace_id") @db.Uuid
+  beforeEvidenceId   String   @map("before_evidence_id") @db.Uuid
+  afterEvidenceId    String   @map("after_evidence_id") @db.Uuid
+  diffUri            String?  @map("diff_uri")
+  pixelDifference    Int      @default(0) @map("pixel_difference")
+  thresholdPercent   Int      @default(0) @map("threshold_percent")
+  accessibilityDiff  Json     @default("{}") @map("accessibility_diff")
+  outcome            String   @default("needs_review")
+  reviewerId         String?  @map("reviewer_id") @db.Uuid
+  reviewedAt         DateTime? @map("reviewed_at")
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, beforeEvidenceId, afterEvidenceId])
+  @@map("visual_comparisons")
+}
+
 model ReportTemplate {
   id          String   @id @default(uuid()) @db.Uuid
   workspaceId String   @map("workspace_id") @db.Uuid
@@ -1267,6 +1317,35 @@ model ReportTemplate {
 
   @@unique([workspaceId, name, version])
   @@map("report_templates")
+}
+
+model ReportSection {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  reportId    String   @map("report_id") @db.Uuid
+  heading     String
+  body        String
+  position    Int
+  citations   Json     @default("[]")
+  metrics     Json     @default("{}")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, reportId, position])
+  @@map("report_sections")
+}
+
+model ReportSource {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  reportId    String   @map("report_id") @db.Uuid
+  sourceType  String   @map("source_type")
+  sourceId    String   @map("source_id")
+  sourceUrl   String?  @map("source_url")
+  label       String
+  capturedAt  DateTime @default(now()) @map("captured_at")
+
+  @@index([workspaceId, reportId, sourceType])
+  @@map("report_sources")
 }
 
 model ReportSnapshot {
@@ -1315,4 +1394,310 @@ model ReportDelivery {
 
   @@index([workspaceId, reportId, status])
   @@map("report_deliveries")
+}
+
+model DemandSource {
+  id           String   @id @default(uuid()) @db.Uuid
+  workspaceId  String   @map("workspace_id") @db.Uuid
+  provider     String
+  externalId   String?  @map("external_id")
+  sourceUrl    String?  @map("source_url")
+  payload      Json
+  payloadHash  String   @map("payload_hash")
+  capturedAt   DateTime @default(now()) @map("captured_at")
+  createdBy    String?  @map("created_by") @db.Uuid
+
+  @@unique([workspaceId, provider, externalId])
+  @@index([workspaceId, capturedAt])
+  @@map("demand_sources")
+}
+
+model DemandItem {
+  id                 String           @id @default(uuid()) @db.Uuid
+  workspaceId        String           @map("workspace_id") @db.Uuid
+  teamId             String?          @map("team_id") @db.Uuid
+  sourceId           String?          @map("source_id") @db.Uuid
+  title              String
+  description        String?
+  status             DemandItemStatus @default(new)
+  classOfService     ClassOfService   @default(standard) @map("class_of_service")
+  expectedValue      Int?             @map("expected_value")
+  risk               Int?
+  dueDate            DateTime?        @map("due_date")
+  ownerId            String?          @map("owner_id") @db.Uuid
+  projectId          String?          @map("project_id") @db.Uuid
+  issueId            String?          @map("issue_id") @db.Uuid
+  canonicalDemandId  String?          @map("canonical_demand_id") @db.Uuid
+  rank               Int?
+  metadata           Json             @default("{}")
+  createdBy          String           @map("created_by") @db.Uuid
+  createdAt          DateTime         @default(now()) @map("created_at")
+  updatedAt          DateTime         @updatedAt @map("updated_at")
+
+  @@index([workspaceId, status, classOfService, rank])
+  @@index([workspaceId, teamId])
+  @@index([workspaceId, createdAt])
+  @@map("demand_items")
+}
+
+model TriageDecision {
+  id             String             @id @default(uuid()) @db.Uuid
+  workspaceId    String             @map("workspace_id") @db.Uuid
+  demandItemId   String             @map("demand_item_id") @db.Uuid
+  decision       TriageDecisionType
+  reason         String
+  canonicalId    String?            @map("canonical_id") @db.Uuid
+  targetIssueId  String?            @map("target_issue_id") @db.Uuid
+  actorId        String             @map("actor_id") @db.Uuid
+  decidedAt      DateTime           @default(now()) @map("decided_at")
+
+  @@index([workspaceId, demandItemId, decidedAt])
+  @@map("triage_decisions")
+}
+
+model ProjectMilestone {
+  id          String    @id @default(uuid()) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  projectId   String    @map("project_id") @db.Uuid
+  name        String
+  status      String    @default("planned")
+  targetDate  DateTime? @map("target_date") @db.Date
+  completedAt DateTime? @map("completed_at")
+  ownerId     String?   @map("owner_id") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([workspaceId, projectId, targetDate])
+  @@map("project_milestones")
+}
+
+model ProjectRisk {
+  id          String    @id @default(uuid()) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  projectId   String    @map("project_id") @db.Uuid
+  title       String
+  description String
+  severity    String
+  status      String    @default("open")
+  ownerId     String?   @map("owner_id") @db.Uuid
+  dueAt       DateTime? @map("due_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([workspaceId, projectId, status])
+  @@map("project_risks")
+}
+
+model ProjectDecision {
+  id          String    @id @default(uuid()) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  projectId   String    @map("project_id") @db.Uuid
+  text        String
+  outcome     String?
+  ownerId     String?   @map("owner_id") @db.Uuid
+  decidedAt   DateTime? @map("decided_at")
+  createdBy   String    @map("created_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  @@index([workspaceId, projectId, decidedAt])
+  @@map("project_decisions")
+}
+
+model ProjectUpdate {
+  id              String   @id @default(uuid()) @db.Uuid
+  workspaceId     String   @map("workspace_id") @db.Uuid
+  projectId       String   @map("project_id") @db.Uuid
+  sourceSnapshot  Json     @map("source_snapshot")
+  health          String
+  changeSummary   String   @map("change_summary")
+  confidence      Int
+  decisionsNeeded Json     @default("[]") @map("decisions_needed")
+  ownerIds        Json     @default("[]") @map("owner_ids")
+  followUpAt      DateTime? @map("follow_up_at")
+  createdBy       String   @map("created_by") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, projectId, createdAt])
+  @@map("project_updates")
+}
+
+model DependencyAssumption {
+  id                   String   @id @default(uuid()) @db.Uuid
+  workspaceId          String   @map("workspace_id") @db.Uuid
+  snapshotId           String   @map("snapshot_id") @db.Uuid
+  dependencyKey        String   @map("dependency_key")
+  availabilityPercent  Int      @map("availability_percent")
+  redundancy            Int      @default(1)
+  commonCauseGroup     String?  @map("common_cause_group")
+  timeoutMs            Int?
+  retryCount           Int      @default(0) @map("retry_count")
+  queueDurable         Boolean  @default(false) @map("queue_durable")
+  sourceEvidence       Json     @default("[]") @map("source_evidence")
+  createdBy            String   @map("created_by") @db.Uuid
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, snapshotId, dependencyKey])
+  @@map("dependency_assumptions")
+}
+
+model FailureMode {
+  id           String   @id @default(uuid()) @db.Uuid
+  workspaceId  String   @map("workspace_id") @db.Uuid
+  snapshotId   String   @map("snapshot_id") @db.Uuid
+  componentKey String   @map("component_key")
+  name         String
+  probabilityPercent Int @map("probability_percent")
+  impact       Json
+  assumptions  Json
+  mitigation  String?
+  status       String   @default("proposed")
+  ownerId      String?  @map("owner_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, snapshotId, componentKey])
+  @@map("failure_modes")
+}
+
+model RecoveryPlan {
+  id            String   @id @default(uuid()) @db.Uuid
+  workspaceId   String   @map("workspace_id") @db.Uuid
+  failureModeId String   @map("failure_mode_id") @db.Uuid
+  rtoSeconds    Int      @map("rto_seconds")
+  rpoSeconds    Int      @map("rpo_seconds")
+  steps         Json
+  ownerId       String   @map("owner_id") @db.Uuid
+  status        String   @default("proposed")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, failureModeId])
+  @@map("recovery_plans")
+}
+
+model ExecutionTrace {
+  id              String   @id @default(uuid()) @db.Uuid
+  workspaceId     String   @map("workspace_id") @db.Uuid
+  snapshotId      String?  @map("snapshot_id") @db.Uuid
+  correlationId   String   @map("correlation_id")
+  rootSpanId      String?  @map("root_span_id")
+  source          String
+  startedAt       DateTime @map("started_at")
+  finishedAt      DateTime? @map("finished_at")
+  metadata        Json     @default("{}")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@unique([workspaceId, correlationId])
+  @@index([workspaceId, startedAt])
+  @@map("execution_traces")
+}
+
+model ExecutionSpan {
+  id             String   @id @default(uuid()) @db.Uuid
+  workspaceId    String   @map("workspace_id") @db.Uuid
+  traceId        String   @map("trace_id")
+  spanId         String   @map("span_id")
+  parentSpanId   String?  @map("parent_span_id")
+  operation      String
+  kind           String
+  startedAt      DateTime @map("started_at")
+  finishedAt     DateTime @map("finished_at")
+  status         String
+  retryNumber    Int      @default(0) @map("retry_number")
+  queueName      String?  @map("queue_name")
+  lockKey        String?  @map("lock_key")
+  attributes     Json     @default("{}")
+
+  @@unique([traceId, spanId])
+  @@index([workspaceId, traceId, startedAt])
+  @@map("execution_spans")
+}
+
+model ThreatFinding {
+  id           String   @id @default(uuid()) @db.Uuid
+  workspaceId  String   @map("workspace_id") @db.Uuid
+  snapshotId   String   @map("snapshot_id") @db.Uuid
+  componentKey String   @map("component_key")
+  category     String
+  severity     String
+  title        String
+  evidence     Json
+  precondition String
+  impact       String
+  mitigation   String
+  verification String
+  status       String   @default("proposed")
+  ownerId      String?  @map("owner_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, snapshotId, severity, status])
+  @@map("threat_findings")
+}
+
+model Customer {
+  id               String   @id @default(uuid()) @db.Uuid
+  workspaceId      String   @map("workspace_id") @db.Uuid
+  name             String
+  segment          String?
+  consentClass     String   @map("consent_class")
+  retentionUntil   DateTime? @map("retention_until")
+  createdBy        String   @map("created_by") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  @@index([workspaceId, consentClass, retentionUntil])
+  @@map("customers")
+}
+
+model CustomerRequest {
+  id                String   @id @default(uuid()) @db.Uuid
+  workspaceId       String   @map("workspace_id") @db.Uuid
+  customerId        String   @map("customer_id") @db.Uuid
+  title             String
+  quote             String?
+  sourceSystem      String   @map("source_system")
+  sourceExternalId  String?  @map("source_external_id")
+  status            String   @default("new")
+  linkedIssueId     String?  @map("linked_issue_id") @db.Uuid
+  linkedProjectId   String?  @map("linked_project_id") @db.Uuid
+  createdBy         String   @map("created_by") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@index([workspaceId, customerId, status])
+  @@index([workspaceId, sourceSystem, sourceExternalId])
+  @@map("customer_requests")
+}
+
+model Evidence {
+  id                String   @id @default(uuid()) @db.Uuid
+  workspaceId       String   @map("workspace_id") @db.Uuid
+  customerId        String?  @map("customer_id") @db.Uuid
+  requestId         String?  @map("request_id") @db.Uuid
+  kind              String
+  quote             String
+  sourceUrl         String?  @map("source_url")
+  sensitivity       String   @default("internal")
+  extractorVersion  String?  @map("extractor_version")
+  confidence        Int?
+  reviewStatus      String   @default("proposed") @map("review_status")
+  createdBy         String   @map("created_by") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, customerId, reviewStatus])
+  @@map("evidence")
+}
+
+model Opportunity {
+  id               String   @id @default(uuid()) @db.Uuid
+  workspaceId      String   @map("workspace_id") @db.Uuid
+  title            String
+  description      String
+  expectedValue    Int?     @map("expected_value")
+  evidenceIds      Json     @default("[]") @map("evidence_ids")
+  status           String   @default("proposed")
+  ownerId          String?  @map("owner_id") @db.Uuid
+  createdBy        String   @map("created_by") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, status, createdAt])
+  @@map("opportunities")
 }
