@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { KanbanFlowView } from "@/components/kanban-flow";
+import { ArchitectureView } from "@/components/architecture-view";
 import { AgentRunPanel } from "@/components/agent-run-panel";
 import { AvatarStack, HealthBadge, PriorityIcon, ProgressBar, WorkflowStateBadge } from "@/components/domain";
 import { formatDate } from "@/lib/utils";
@@ -23,6 +24,7 @@ const navItems = [
   { key: "roadmap", label: "Roadmap", icon: Road },
   { key: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { key: "flow", label: "Kanban flow", icon: Blocks },
+  { key: "architecture", label: "Architecture", icon: GitBranch },
 ];
 
 const fallbackUser: Person = { id: "current-user", name: "Workspace member", email: "", initials: "WM", color: "#64748b" };
@@ -183,6 +185,7 @@ export function WorkspaceApp() {
           {section === "demand" && <DemandView teams={workspaceTeams} announce={announce} />}
           {section === "settings" && <SettingsView announce={announce} />}
           {section === "flow" && <KanbanFlowView announce={announce} />}
+          {section === "architecture" && <ArchitectureView announce={announce} />}
           {(section === "dashboard" || section === "my-work") && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal={section === "my-work"} dashboard={dashboard} currentUser={currentUser} workspaceSlug={workspace.slug} workspaceTeamCount={workspaceTeams.length} onSelect={selectIssue} router={router} />}
           {!navItems.some((item) => item.key === section) && section !== "settings" && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal dashboard={dashboard} currentUser={currentUser} workspaceSlug={workspace.slug} workspaceTeamCount={workspaceTeams.length} onSelect={selectIssue} router={router} />}
         </main>
