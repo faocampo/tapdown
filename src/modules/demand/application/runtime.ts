@@ -3,7 +3,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/lib/db";
 import { assertTeamAccess, effectiveTeamRole } from "@/lib/auth/authorization";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
-import { demandCreateSchema, demandTriageSchema, type DemandCreateInput, type DemandTriageInput } from "./schemas";
+import { bulkDemandTriageSchema, demandCreateSchema, demandTriageSchema, type BulkDemandTriageInput, type DemandCreateInput, type DemandTriageInput } from "./schemas";
 
 const isPostgresMode = () => process.env.KANBAN_PERSISTENCE_MODE === "postgres";
 const demandStatuses = ["new", "accepted", "duplicate", "declined", "snoozed", "deferred"] as const;
@@ -61,4 +61,11 @@ export async function triageDemand(actor: TransitionActor, id: string, raw: Dema
     if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(result)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
     return result;
   });
+}
+
+export async function bulkTriageDemand(actor: TransitionActor, raw: BulkDemandTriageInput, requestId: string, idempotencyKey?: string) {
+  const input = bulkDemandTriageSchema.parse(raw);
+  const uniqueIds = [...new Set(input.demandIds)];
+  const results = await Promise.all(uniqueIds.map((id) => triageDemand(actor, id, { decision: input.decision, reason: input.reason }, requestId, idempotencyKey ? `${idempotencyKey}:${id}` : undefined)));
+  return { items: results, count: results.length };
 }
