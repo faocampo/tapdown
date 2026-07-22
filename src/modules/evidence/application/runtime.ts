@@ -1,8 +1,39 @@
+import { createHash } from "node:crypto";
 import { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/lib/db";
 import { assertTeamAccess } from "@/lib/auth/authorization";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 import { uiEvidenceSchema, type UIEvidenceInput } from "./schemas";
 const isPostgresMode = () => process.env.KANBAN_PERSISTENCE_MODE === "postgres";
-export async function createUIEvidence(actor: TransitionActor, raw: UIEvidenceInput, requestId: string) { const input = uiEvidenceSchema.parse(raw); if (!isPostgresMode()) return { id: crypto.randomUUID(), workspaceId: actor.workspaceId, ...input, redactionStatus: "pending", createdBy: actor.userId }; const prisma = getPrisma(); let teamId: string | undefined; if (input.issueId) { const issue = await prisma.issue.findFirst({ where: { id: input.issueId, workspaceId: actor.workspaceId }, select: { teamId: true } }); if (!issue) throw Object.assign(new Error("Issue was not found."), { code: "NOT_FOUND" }); teamId = issue.teamId; assertTeamAccess(actor, actor.workspaceId, teamId, "issue.write"); } const row = await prisma.uIEvidence.create({ data: { workspaceId: actor.workspaceId, issueId: input.issueId, route: input.route, viewport: input.viewport as Prisma.InputJsonValue, browser: input.browser, environment: input.environment, commitRevision: input.commitRevision, featureFlags: input.featureFlags as Prisma.InputJsonValue, actorRole: input.actorRole, screenshotUri: input.screenshotUri, accessibilityUri: input.accessibilityUri, traceUri: input.traceUri, metadata: input.metadata as Prisma.InputJsonValue, createdBy: actor.userId } }); await prisma.activity.create({ data: { workspaceId: actor.workspaceId, issueId: input.issueId, actorId: actor.userId, eventType: "ui.evidence.created", newValue: { evidenceId: row.id, redactionStatus: row.redactionStatus }, requestId } }); return row; }
-export async function listUIEvidence(actor: TransitionActor, issueId?: string) { if (!isPostgresMode()) return []; return getPrisma().uIEvidence.findMany({ where: { workspaceId: actor.workspaceId, issueId }, orderBy: { createdAt: "desc" }, take: 100 }); }
+export async function createUIEvidence(actor: TransitionActor, raw: UIEvidenceInput, requestId: string, idempotencyKey?: string) {
+  const input = uiEvidenceSchema.parse(raw);
+  if (!isPostgresMode()) return { id: crypto.randomUUID(), workspaceId: actor.workspaceId, ...input, redactionStatus: "pending", createdBy: actor.userId };
+  const prisma = getPrisma();
+  return prisma.$transaction(async (tx) => {
+    const payloadHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+    if (idempotencyKey) {
+      const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+      if (replay) {
+        if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" });
+        return JSON.parse(JSON.stringify(replay.response));
+      }
+    }
+    if (input.issueId) {
+      const issue = await tx.issue.findFirst({ where: { id: input.issueId, workspaceId: actor.workspaceId }, select: { teamId: true } });
+      if (!issue) throw Object.assign(new Error("Issue was not found."), { code: "NOT_FOUND" });
+      assertTeamAccess(actor, actor.workspaceId, issue.teamId, "issue.write");
+    }
+    const row = await tx.uIEvidence.create({ data: { workspaceId: actor.workspaceId, issueId: input.issueId, route: input.route, viewport: input.viewport as Prisma.InputJsonValue, browser: input.browser, environment: input.environment, commitRevision: input.commitRevision, featureFlags: input.featureFlags as Prisma.InputJsonValue, actorRole: input.actorRole, screenshotUri: input.screenshotUri, accessibilityUri: input.accessibilityUri, traceUri: input.traceUri, metadata: input.metadata as Prisma.InputJsonValue, createdBy: actor.userId } });
+    await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId: input.issueId, actorId: actor.userId, eventType: "ui.evidence.created", newValue: { evidenceId: row.id, redactionStatus: row.redactionStatus }, requestId } });
+    if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(row)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+    return row;
+  });
+}
+export async function listUIEvidence(actor: TransitionActor, issueId?: string) {
+  if (!isPostgresMode()) return [];
+  const prisma = getPrisma();
+  if (actor.role === "admin") return prisma.uIEvidence.findMany({ where: { workspaceId: actor.workspaceId, issueId }, orderBy: { createdAt: "desc" }, take: 100 });
+  const visibleIssues = await prisma.issue.findMany({ where: { workspaceId: actor.workspaceId, teamId: { in: actor.teamIds } }, select: { id: true } });
+  const visibleIssueIds = visibleIssues.map((issue) => issue.id);
+  return prisma.uIEvidence.findMany({ where: { workspaceId: actor.workspaceId, issueId, OR: [{ createdBy: actor.userId }, { issueId: { in: visibleIssueIds } }] }, orderBy: { createdAt: "desc" }, take: 100 });
+}

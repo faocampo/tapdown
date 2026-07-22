@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/lib/db";
 import { assertTeamAccess } from "@/lib/auth/authorization";
@@ -7,6 +8,54 @@ import { workRuntime } from "@/modules/work/application/runtime";
 import { uiAnnotationSchema, uiIssueDraftSchema, visualComparisonSchema } from "./advanced-schemas";
 const isPostgresMode = () => process.env.KANBAN_PERSISTENCE_MODE === "postgres";
 function notFound(message: string): never { throw Object.assign(new Error(message), { code: "NOT_FOUND" }); }
-export async function createUIAnnotation(actor: TransitionActor, evidenceId: string, raw: unknown, requestId: string) { const input = uiAnnotationSchema.parse(raw); if (!isPostgresMode()) return { id: crypto.randomUUID(), evidenceId, ...input, createdBy: actor.userId }; const prisma = getPrisma(); return prisma.$transaction(async (tx) => { const evidence = await tx.uIEvidence.findFirst({ where: { id: evidenceId, workspaceId: actor.workspaceId } }); if (!evidence) notFound("UI evidence was not found."); if (actor.role !== "admin" && evidence.createdBy !== actor.userId) throw Object.assign(new Error("Only the evidence owner or administrator can annotate this evidence."), { code: "FORBIDDEN" }); const annotation = await tx.uIAnnotation.create({ data: { workspaceId: actor.workspaceId, evidenceId, x: input.x, y: input.y, width: input.width, height: input.height, description: input.description, severity: input.severity, componentKey: input.componentKey, createdBy: actor.userId } }); await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "ui.evidence.annotated", newValue: { evidenceId, annotationId: annotation.id }, requestId } }); return annotation; }); }
-export async function createVisualComparison(actor: TransitionActor, raw: unknown, requestId: string) { const input = visualComparisonSchema.parse(raw); if (!isPostgresMode()) return { id: crypto.randomUUID(), ...input, outcome: input.pixelDifference <= input.thresholdPercent ? "passed" : "needs_review" }; const prisma = getPrisma(); return prisma.$transaction(async (tx) => { const evidence = await tx.uIEvidence.findMany({ where: { id: { in: [input.beforeEvidenceId, input.afterEvidenceId] }, workspaceId: actor.workspaceId } }); if (evidence.length !== 2) notFound("Both UI evidence records are required."); const outcome = input.pixelDifference <= input.thresholdPercent && Object.keys(input.accessibilityDiff).length === 0 ? "passed" : "needs_review"; const comparison = await tx.visualComparison.create({ data: { workspaceId: actor.workspaceId, beforeEvidenceId: input.beforeEvidenceId, afterEvidenceId: input.afterEvidenceId, diffUri: input.diffUri, pixelDifference: input.pixelDifference, thresholdPercent: input.thresholdPercent, accessibilityDiff: input.accessibilityDiff as Prisma.InputJsonValue, outcome } }); await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "ui.visual_comparison.created", newValue: { comparisonId: comparison.id, outcome }, requestId } }); return comparison; }); }
+export async function createUIAnnotation(actor: TransitionActor, evidenceId: string, raw: unknown, requestId: string, idempotencyKey?: string) {
+  const input = uiAnnotationSchema.parse(raw);
+  if (!isPostgresMode()) return { id: crypto.randomUUID(), evidenceId, ...input, createdBy: actor.userId };
+  const prisma = getPrisma();
+  return prisma.$transaction(async (tx) => {
+    const payloadHash = createHash("sha256").update(JSON.stringify({ evidenceId, input })).digest("hex");
+    if (idempotencyKey) {
+      const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+      if (replay) {
+        if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" });
+        return JSON.parse(JSON.stringify(replay.response));
+      }
+    }
+    const evidence = await tx.uIEvidence.findFirst({ where: { id: evidenceId, workspaceId: actor.workspaceId } });
+    if (!evidence) notFound("UI evidence was not found.");
+    if (actor.role !== "admin" && evidence.createdBy !== actor.userId) throw Object.assign(new Error("Only the evidence owner or administrator can annotate this evidence."), { code: "FORBIDDEN" });
+    const annotation = await tx.uIAnnotation.create({ data: { workspaceId: actor.workspaceId, evidenceId, x: input.x, y: input.y, width: input.width, height: input.height, description: input.description, severity: input.severity, componentKey: input.componentKey, createdBy: actor.userId } });
+    await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "ui.evidence.annotated", newValue: { evidenceId, annotationId: annotation.id }, requestId } });
+    if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(annotation)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+    return annotation;
+  });
+}
+export async function createVisualComparison(actor: TransitionActor, raw: unknown, requestId: string, idempotencyKey?: string) {
+  const input = visualComparisonSchema.parse(raw);
+  if (!isPostgresMode()) return { id: crypto.randomUUID(), ...input, outcome: input.pixelDifference <= input.thresholdPercent ? "passed" : "needs_review" };
+  const prisma = getPrisma();
+  return prisma.$transaction(async (tx) => {
+    const payloadHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+    if (idempotencyKey) {
+      const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+      if (replay) {
+        if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" });
+        return JSON.parse(JSON.stringify(replay.response));
+      }
+    }
+    const evidence = await tx.uIEvidence.findMany({ where: { id: { in: [input.beforeEvidenceId, input.afterEvidenceId] }, workspaceId: actor.workspaceId }, select: { id: true, issueId: true, createdBy: true } });
+    if (evidence.length !== 2) notFound("Both UI evidence records are required.");
+    if (actor.role !== "admin") {
+      const issueIds = evidence.flatMap((item) => item.issueId ? [item.issueId] : []);
+      const visibleIssues = issueIds.length ? await tx.issue.findMany({ where: { id: { in: issueIds }, workspaceId: actor.workspaceId, teamId: { in: actor.teamIds } }, select: { id: true } }) : [];
+      const visibleIssueIds = new Set(visibleIssues.map((issue) => issue.id));
+      if (evidence.some((item) => item.createdBy !== actor.userId && (!item.issueId || !visibleIssueIds.has(item.issueId)))) throw Object.assign(new Error("You do not have permission to compare this evidence."), { code: "FORBIDDEN" });
+    }
+    const outcome = input.pixelDifference <= input.thresholdPercent && Object.keys(input.accessibilityDiff).length === 0 ? "passed" : "needs_review";
+    const comparison = await tx.visualComparison.create({ data: { workspaceId: actor.workspaceId, beforeEvidenceId: input.beforeEvidenceId, afterEvidenceId: input.afterEvidenceId, diffUri: input.diffUri, pixelDifference: input.pixelDifference, thresholdPercent: input.thresholdPercent, accessibilityDiff: input.accessibilityDiff as Prisma.InputJsonValue, outcome } });
+    await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "ui.visual_comparison.created", newValue: { comparisonId: comparison.id, outcome }, requestId } });
+    if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(comparison)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+    return comparison;
+  });
+}
 export async function createUIIssueDraft(actor: TransitionActor, evidenceId: string, raw: unknown, requestId: string, rawIdempotencyKey: string) { const input = uiIssueDraftSchema.parse(raw); assertTeamAccess(actor, actor.workspaceId, input.teamId, "issue.write"); const description = `${input.description}\n\nAcceptance criteria:\n${input.acceptanceCriteria.map((criterion) => `- ${criterion}`).join("\n")}`; if (!input.confirmed) return { requiresConfirmation: true, evidenceId, proposedIssue: { teamId: input.teamId, projectId: input.projectId, title: input.title, description, acceptanceCriteria: input.acceptanceCriteria } }; if (!isPostgresMode()) return { requiresConfirmation: false, evidenceId, issue: { id: crypto.randomUUID(), title: input.title, description, teamId: input.teamId } }; const evidence = await getPrisma().uIEvidence.findFirst({ where: { id: evidenceId, workspaceId: actor.workspaceId, redactionStatus: "approved" } }); if (!evidence) throw Object.assign(new Error("Redacted evidence approval is required before issue creation."), { code: "FORBIDDEN" }); return { requiresConfirmation: false, evidenceId, issue: await workRuntime.createIssue(actor, { workspaceId: actor.workspaceId, teamId: input.teamId, projectId: input.projectId, title: input.title, description, priority: "medium", assigneeIds: [], labelIds: [] }, idempotencyKeyHash(rawIdempotencyKey), requestId) }; }
