@@ -5,9 +5,11 @@ import { assertTeamAccess } from "@/lib/auth/authorization";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 import { uiEvidenceSchema, type UIEvidenceInput } from "./schemas";
 const isPostgresMode = () => process.env.KANBAN_PERSISTENCE_MODE === "postgres";
+const isUuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 export async function createUIEvidence(actor: TransitionActor, raw: UIEvidenceInput, requestId: string, idempotencyKey?: string) {
   const input = uiEvidenceSchema.parse(raw);
   if (!isPostgresMode()) return { id: crypto.randomUUID(), workspaceId: actor.workspaceId, ...input, redactionStatus: "pending", createdBy: actor.userId };
+  if (input.issueId && !isUuid(input.issueId)) throw Object.assign(new Error("Persistent UI evidence requires a UUID issue identifier."), { code: "VALIDATION_FAILED" });
   const prisma = getPrisma();
   return prisma.$transaction(async (tx) => {
     const payloadHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
