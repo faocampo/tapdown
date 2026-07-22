@@ -273,18 +273,34 @@ export const workRuntime = {
     if (!isPostgresMode()) {
       const visible = demoVisibleIssues(actor);
       const openByState = visible.reduce<Record<string, number>>((groups, issue) => ({ ...groups, [issue.stateId]: (groups[issue.stateId] ?? 0) + 1 }), {});
-      return { openByState, blockedCount: visible.filter((issue) => issue.blockedReason).length, completedCount: visible.filter((issue) => issue.stateId === "dev-done").length, projects: demoProjects.map(({ id, name, progress, health }) => ({ id, name, progress, health })), initiatives: demoInitiatives.map(({ id, name, progress }) => ({ id, name, progress })) };
+      return { openByState, blockedCount: visible.filter((issue) => issue.blockedReason).length, completedCount: visible.filter((issue) => issue.stateId === "dev-done").length, projects: demoProjects.map(({ id, name, progress, health }) => ({ id, name, progress, health })), initiatives: demoInitiatives.map(({ id, name, progress }) => ({ id, name, progress })), flow: { wip: 0, throughput: 0, previousThroughput: 0, daily: [], dataQuality: "unavailable" as const } };
     }
     const prisma = getPrisma();
     const where: Prisma.IssueWhereInput = { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) };
-    const [groups, blockedCount, completedCount, projects, initiatives] = await Promise.all([
+    const from = new Date(Date.now() - 30 * 86_400_000);
+    const previousFrom = new Date(from.getTime() - 30 * 86_400_000);
+    const teamRows = await prisma.team.findMany({ where: { workspaceId: actor.workspaceId, isArchived: false, ...visibleTeamWhere(actor) }, select: { id: true, workflowId: true } });
+    const teamIds = teamRows.map((team) => team.id);
+    const [groups, blockedCount, completedCount, projects, initiatives, currentWip, throughput, previousThroughput] = await Promise.all([
       prisma.issue.groupBy({ by: ["stateId"], where, _count: { _all: true } }),
       prisma.issue.count({ where: { ...where, blockedFromStateId: { not: null } } }),
       prisma.issue.count({ where: { ...where, state: { category: "completed" } } }),
       prisma.project.findMany({ where: { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) }, select: { id: true, name: true, computedProgress: true, manualProgress: true, health: true, progressMode: true } }),
       prisma.initiative.findMany({ where: { workspaceId: actor.workspaceId, archivedAt: null }, select: { id: true, name: true, computedProgress: true, manualProgress: true, progressMode: true } }),
+      prisma.issue.count({ where: { ...where, committedAt: { not: null }, deliveredAt: null, state: { category: { not: "cancelled" } } } }),
+      prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, teamId: { in: teamIds }, deliveredAt: { gte: from, lte: new Date() }, cancelledAt: null, dataQuality: "exact" } }),
+      prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, teamId: { in: teamIds }, deliveredAt: { gte: previousFrom, lt: from }, cancelledAt: null, dataQuality: "exact" } }),
     ]);
-    return { openByState: Object.fromEntries(groups.map((group) => [group.stateId, group._count._all])), blockedCount, completedCount, projects: projects.map((project) => ({ id: project.id, name: project.name, progress: project.progressMode === "manual" ? project.manualProgress ?? 0 : project.computedProgress, health: project.health })), initiatives: initiatives.map((initiative) => ({ id: initiative.id, name: initiative.name, progress: initiative.progressMode === "manual" ? initiative.manualProgress ?? 0 : initiative.computedProgress })) };
+    const dailyRows = await prisma.kanbanMetricDaily.findMany({ where: { workspaceId: actor.workspaceId, teamId: { in: teamIds }, reportingDate: { gte: from } }, select: { reportingDate: true, endOfDayWip: true, arrivals: true, commitments: true, deliveries: true, cancellations: true, blockedItems: true, accumulatedBlockedSeconds: true, lastObservedAt: true }, orderBy: [{ reportingDate: "asc" }, { lastObservedAt: "asc" }] });
+    const daily = new Map<string, { date: string; wip: number; arrivals: number; commitments: number; deliveries: number; cancellations: number; blockedItems: number; blockedSeconds: number; lastObservedAt: number }>();
+    for (const row of dailyRows) {
+      const date = row.reportingDate.toISOString().slice(0, 10);
+      const current = daily.get(date) ?? { date, wip: 0, arrivals: 0, commitments: 0, deliveries: 0, cancellations: 0, blockedItems: 0, blockedSeconds: 0, lastObservedAt: 0 };
+      current.arrivals += row.arrivals; current.commitments += row.commitments; current.deliveries += row.deliveries; current.cancellations += row.cancellations; current.blockedItems = Math.max(current.blockedItems, row.blockedItems); current.blockedSeconds += row.accumulatedBlockedSeconds;
+      if (row.lastObservedAt.getTime() >= current.lastObservedAt) { current.wip = row.endOfDayWip; current.lastObservedAt = row.lastObservedAt.getTime(); }
+      daily.set(date, current);
+    }
+    return { openByState: Object.fromEntries(groups.map((group) => [group.stateId, group._count._all])), blockedCount, completedCount, projects: projects.map((project) => ({ id: project.id, name: project.name, progress: project.progressMode === "manual" ? project.manualProgress ?? 0 : project.computedProgress, health: project.health })), initiatives: initiatives.map((initiative) => ({ id: initiative.id, name: initiative.name, progress: initiative.progressMode === "manual" ? initiative.manualProgress ?? 0 : initiative.computedProgress })), flow: { wip: currentWip, throughput, previousThroughput, daily: [...daily.values()].map((metric) => ({ date: metric.date, wip: metric.wip, arrivals: metric.arrivals, commitments: metric.commitments, deliveries: metric.deliveries, cancellations: metric.cancellations, blockedItems: metric.blockedItems, blockedSeconds: metric.blockedSeconds })), dataQuality: dailyRows.length ? "exact" as const : "unavailable" as const } };
   },
 
   async getProject(actor: TransitionActor, id: string) {

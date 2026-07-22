@@ -21,6 +21,8 @@ describe("work runtime", () => {
     expect(search.every((result) => result.type === "issue")).toBe(true);
     expect(dashboard.blockedCount).toBe(0);
     expect(dashboard.completedCount).toBeGreaterThanOrEqual(0);
+    expect(dashboard.flow.dataQuality).toBe("unavailable");
+    expect(dashboard.flow.daily).toEqual([]);
   });
 
   it("keeps explicit fixture-mode creation in the in-memory demo boundary", async () => {

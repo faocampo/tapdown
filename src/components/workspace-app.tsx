@@ -26,6 +26,7 @@ const navItems = [
 const currentUser: Person = { id: "current-user", name: "Current user", email: "", initials: "CU", color: "#64748b" };
 type ActionItem = { id: string; label: string; category: string; description: string; shortcut?: string; requiresResource: boolean; reversible?: boolean };
 type IntegrationHealth = { id: string; provider: string; status: string; credentialConfigured: boolean; lastWebhook: { status: string; receivedAt: string; processedAt?: string | null } | null };
+type DashboardData = { blockedCount: number; completedCount: number; flow: { wip: number; throughput: number; previousThroughput: number; daily: Array<{ date: string; deliveries: number }>; dataQuality: "exact" | "unavailable" } };
 const fallbackState = (id: string): WorkflowState => ({ id, name: "Unknown state", category: "unstarted", color: "#94a3b8", position: 0 });
 const stateFor = (id: string, states: WorkflowState[]) => states.find((state) => state.id === id) ?? fallbackState(id);
 
@@ -40,6 +41,7 @@ export function WorkspaceApp() {
   const [workspaceProjects, setWorkspaceProjects] = useState<Project[]>([]);
   const [workspaceInitiatives, setWorkspaceInitiatives] = useState<Initiative[]>([]);
   const [actions, setActions] = useState<ActionItem[]>([]);
+  const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [selectedIssue, setSelectedIssue] = useState<Issue | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -87,6 +89,8 @@ export function WorkspaceApp() {
     }).catch((error) => { if (active) announce(error instanceof Error ? error.message : "Workspace context could not be loaded."); });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => { let active = true; void fetch("/api/v1/dashboard", { cache: "no-store" }).then(async (response) => { if (!response.ok) return; const body = await response.json() as { data?: DashboardData }; if (active && body.data) setDashboard(body.data); }).catch(() => undefined); return () => { active = false; }; }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -153,8 +157,8 @@ export function WorkspaceApp() {
           {section === "initiatives" && <InitiativesView initiatives={workspaceInitiatives} />}
           {section === "settings" && <SettingsView announce={announce} />}
           {section === "flow" && <KanbanFlowView announce={announce} />}
-          {(section === "dashboard" || section === "my-work") && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal={section === "my-work"} onSelect={selectIssue} router={router} />}
-          {!navItems.some((item) => item.key === section) && section !== "settings" && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal onSelect={selectIssue} router={router} />}
+          {(section === "dashboard" || section === "my-work") && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal={section === "my-work"} dashboard={dashboard} onSelect={selectIssue} router={router} />}
+          {!navItems.some((item) => item.key === section) && section !== "settings" && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal dashboard={dashboard} onSelect={selectIssue} router={router} />}
         </main>
       </div>
       {createOpen && <CreateIssueDialog teams={workspaceTeams} onClose={() => setCreateOpen(false)} onCreate={addIssue} />}
@@ -189,12 +193,14 @@ function PageHeader({ eyebrow, title, description, children }: { eyebrow?: strin
   return <div className="page-header"><div className="page-heading">{eyebrow && <div className="eyebrow">{eyebrow}</div>}<h1>{title}</h1><p>{description}</p></div>{children && <div className="header-actions">{children}</div>}</div>;
 }
 
-function DashboardView({ issues, teams, projects, states, personal, onSelect, router }: { issues: Issue[]; teams: Team[]; projects: Project[]; states: WorkflowState[]; personal: boolean; onSelect: (issue: Issue) => void; router: ReturnType<typeof useRouter> }) {
+function DashboardView({ issues, teams, projects, states, personal, dashboard, onSelect, router }: { issues: Issue[]; teams: Team[]; projects: Project[]; states: WorkflowState[]; personal: boolean; dashboard: DashboardData | null; onSelect: (issue: Issue) => void; router: ReturnType<typeof useRouter> }) {
   const mine = issues.filter((issue) => issue.assignees.some((person) => person.id === currentUser.id));
   const open = issues.filter((issue) => stateFor(issue.stateId, states).category !== "completed");
   const blocked = issues.filter((issue) => issue.blockedReason);
   const completed = issues.filter((issue) => stateFor(issue.stateId, states).category === "completed");
   const overdue = issues.filter((issue) => issue.dueDate && new Date(issue.dueDate) < new Date() && stateFor(issue.stateId, states).category !== "completed");
+  const daily = dashboard?.flow.daily ?? [];
+  const maxDeliveries = Math.max(1, ...daily.map((day) => day.deliveries));
   return (
     <div className="page">
       <PageHeader eyebrow={personal ? "Today" : "Delivery overview"} title={personal ? `Good morning, ${currentUser.name.split(" ")[0]}` : "Workspace dashboard"} description={personal ? "Here’s the work that needs your attention today." : "Live delivery health across six product and engineering teams."}>
@@ -202,12 +208,12 @@ function DashboardView({ issues, teams, projects, states, personal, onSelect, ro
       </PageHeader>
       <div className="metric-grid">
         <Metric icon={CircleDot} label={personal ? "Assigned to me" : "Open work"} value={personal ? mine.length : open.length} foot="Live workspace query" onClick={() => router.push("/w/curve/issues")} />
-        <Metric icon={Activity} label="Completed in loaded window" value={completed.length} foot="Live workspace query" positive />
-        <Metric icon={CircleDot} label="Blocked" value={blocked.length} foot={blocked.length ? "Needs attention" : "No blockers"} onClick={() => router.push("/w/curve/issues?state=blocked")} />
+        <Metric icon={Activity} label="Completed in loaded window" value={dashboard?.completedCount ?? completed.length} foot={dashboard ? "Authoritative workspace query" : "Loading workspace query"} positive />
+        <Metric icon={CircleDot} label="Blocked" value={dashboard?.blockedCount ?? blocked.length} foot={(dashboard?.blockedCount ?? blocked.length) ? "Needs attention" : "No blockers"} onClick={() => router.push("/w/curve/issues?state=blocked")} />
         <Metric icon={CalendarDays} label="Overdue" value={overdue.length} foot="Across 3 teams" onClick={() => router.push("/w/curve/issues?due=overdue")} />
       </div>
       <div className="dashboard-grid">
-        <section className="panel"><div className="panel-header"><h2>Issue throughput</h2><span>Completed · last 30 days</span></div><div className="chart-area" aria-label="30-day throughput bar chart">{[28,39,32,48,44,60,52,70,63,82,74,88,68,94,81,100,76,84].map((height, index) => <span className="chart-bar" style={{ height: `${height}%` }} key={index} />)}</div><div className="chart-labels"><span>Jun 22</span><span>Jul 1</span><span>Jul 10</span><span>Today</span></div></section>
+        <section className="panel"><div className="panel-header"><h2>Issue throughput</h2><span>{dashboard ? `Completed · last 30 days · ${dashboard.flow.throughput}` : "Loading persisted history"}</span></div>{daily.length ? <><div className="chart-area" aria-label="30-day throughput bar chart">{daily.map((day) => <span className="chart-bar" title={`${day.date}: ${day.deliveries} deliveries`} style={{ height: `${Math.max(4, day.deliveries / maxDeliveries * 100)}%` }} key={day.date} />)}</div><div className="chart-labels"><span>{daily[0]?.date}</span><span>{daily[Math.floor(daily.length / 3)]?.date}</span><span>{daily[Math.floor(daily.length * 2 / 3)]?.date}</span><span>{daily[daily.length - 1]?.date}</span></div></> : <div className="empty-chart">No persisted daily delivery history is available yet.</div>}</section>
         <section className="panel"><div className="panel-header"><h2>Open work by priority</h2><span>{open.length} issues</span></div><div className="priority-list">{(["urgent", "high", "medium", "low", "none"] as Priority[]).map((priority, index) => { const count = open.filter((issue) => issue.priority === priority).length; const colors = ["#ef4444", "#f59e0b", "#6366f1", "#60a5fa", "#b6b7bf"]; return <div className="priority-row" key={priority}><PriorityIcon priority={priority} withLabel /><div className="priority-track"><span style={{ width: `${Math.max(8, count / Math.max(open.length, 1) * 100)}%`, background: colors[index] }} /></div><strong>{count}</strong></div>; })}</div></section>
         <section className="panel project-list"><div className="panel-header"><h2>Project health</h2><span>5 active projects</span></div>{projects.slice(0, 5).map((project) => <div className="project-row" key={project.id}><div className="project-name"><strong>{project.name}</strong><span>{teams.find((team) => team.id === project.teamId)?.name}</span></div><HealthBadge health={project.health} /><div className="progress-cell"><ProgressBar value={project.progress} /><span>{project.progress}%</span></div><AvatarStack people={[project.owner]} /><span className="date-cell">{formatDate(project.targetDate)}</span></div>)}</section>
       </div>
