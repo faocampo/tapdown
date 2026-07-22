@@ -1,4 +1,3 @@
-import { developmentWorkflow, seedIssues } from "@/modules/work/infrastructure/seed";
 import { assertTransition } from "@/modules/work/domain/rules";
 import { calculateFlowMetrics } from "../domain/metrics";
 import { deterministicForecast } from "../domain/forecast";
@@ -6,7 +5,7 @@ import { capacitySnapshot, evaluateSle, evaluateTransition, KanbanError, recomme
 import { rankReplenishment } from "../domain/replenishment";
 import type { ForecastResult, FlowIssue, KanbanExperiment, KanbanPolicy, KanbanReview, ReplenishmentCandidate, TransitionActor, TransitionCommand } from "../domain/types";
 import type { KanbanPolicyInput } from "./schemas";
-import { kanbanStore } from "./demo-store";
+import { demoSeedIssues, demoWorkflow, kanbanStore } from "./demo-store";
 
 const locks = new Map<string, Promise<void>>();
 async function serial<T>(key: string, operation: () => Promise<T> | T): Promise<T> {
@@ -29,7 +28,7 @@ function assertManager(actor: TransitionActor) {
 
 function policyForTeam(teamId: string) {
   const issue = kanbanStore.issues.find((candidate) => candidate.teamId === teamId);
-  return activePolicy(issue?.workflowId ?? developmentWorkflow.id);
+  return activePolicy(issue?.workflowId ?? demoWorkflow.id);
 }
 
 export class KanbanApplicationService {
@@ -41,7 +40,7 @@ export class KanbanApplicationService {
     const policy: KanbanPolicy = validatePolicy({
       ...input, id: crypto.randomUUID(), workspaceId: actor.workspaceId, workflowId,
       version: Math.max(0, ...versions.map((candidate) => candidate.version)) + 1, status: "draft",
-      states: developmentWorkflow.states, createdAt: new Date().toISOString(),
+      states: demoWorkflow.states, createdAt: new Date().toISOString(),
     });
     kanbanStore.policies.push(policy);
     kanbanStore.audits.push({ id: crypto.randomUUID(), eventType: "kanban.policy.created", actorId: actor.userId, payload: { policyId: policy.id, version: policy.version }, createdAt: new Date().toISOString() });
@@ -83,12 +82,12 @@ export class KanbanApplicationService {
     if (!policy) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "The workflow has no active Kanban policy.");
     const issues = kanbanStore.issues.filter((issue) => issue.teamId === teamId);
     const capacity = capacitySnapshot(policy, issues);
-    const source = new Map(seedIssues.map((issue) => [issue.id, issue]));
+    const source = new Map(demoSeedIssues.map((issue) => [issue.id, issue]));
     const columns = policy.states.map((state) => ({
       state,
       items: issues.filter((issue) => issue.stateId === state.id).map((issue) => {
         const sle = evaluateSle(policy, issue); const latestResponsibleStart = issue.classOfService === "fixed_date" && issue.dueDate && sle.targetSeconds ? new Date(new Date(issue.dueDate).getTime() - sle.targetSeconds * 1000).toISOString() : undefined;
-        return { ...source.get(issue.id), ...issue, allowedStateIds: developmentWorkflow.transitions.filter((transition) => transition.from === issue.stateId).map((transition) => transition.to), sle, latestResponsibleStart, fixedDateRisk: Boolean(latestResponsibleStart && new Date() >= new Date(latestResponsibleStart)) };
+        return { ...source.get(issue.id), ...issue, allowedStateIds: demoWorkflow.transitions.filter((transition) => transition.from === issue.stateId).map((transition) => transition.to), sle, latestResponsibleStart, fixedDateRisk: Boolean(latestResponsibleStart && new Date() >= new Date(latestResponsibleStart)) };
       }),
     }));
     const defaultSle = policy.serviceLevels.find((sle) => !sle.classOfService)!;
@@ -106,7 +105,7 @@ export class KanbanApplicationService {
       const issue = kanbanStore.issues.find((candidate) => candidate.id === command.issueId);
       if (!issue) throw new KanbanError("KANBAN_POLICY_INVALID", "Issue was not found.");
       if (issue.version !== command.expectedVersion) throw new KanbanError("FLOW_VERSION_CONFLICT", "The issue changed after this board was loaded.", { expectedVersion: command.expectedVersion, currentVersion: issue.version });
-      assertTransition(developmentWorkflow, issue.stateId, command.toStateId, actor.role);
+      assertTransition(demoWorkflow, issue.stateId, command.toStateId, actor.role);
       const policy = activePolicy(issue.workflowId);
       if (!policy) return this.legacyTransition(issue, command.toStateId);
       const teamIssues = kanbanStore.issues.filter((candidate) => candidate.teamId === issue.teamId);
@@ -152,7 +151,7 @@ export class KanbanApplicationService {
     if (!issue) throw new KanbanError("KANBAN_POLICY_INVALID", "Issue was not found.");
     if (issue.workspaceId !== actor.workspaceId || (actor.role !== "admin" && !actor.teamIds.includes(issue.teamId))) throw new KanbanError("FORBIDDEN", "You do not have access to this team.");
     if (issue.version !== command.expectedVersion) throw new KanbanError("FLOW_VERSION_CONFLICT", "The issue changed after this board was loaded.");
-    assertTransition(developmentWorkflow, issue.stateId, command.toStateId, actor.role);
+    assertTransition(demoWorkflow, issue.stateId, command.toStateId, actor.role);
     return this.legacyTransition(issue, command.toStateId);
   }
 
@@ -202,7 +201,7 @@ export class KanbanApplicationService {
     const metrics = calculateFlowMetrics(kanbanStore.metricSamples, kanbanStore.issues);
     return { arrivals: kanbanStore.issues.length, deliveries: metrics.throughput, cancellations: kanbanStore.flowRuns.filter((run) => run.cancelledAt).length, capability: metrics, risk: kanbanStore.issues.length > metrics.throughput ? "demand_exceeds_capability" : "balanced" };
   }
-  serviceNetwork() { return { workflows: [{ id: developmentWorkflow.id, name: developmentWorkflow.name, teams: [...new Set(kanbanStore.issues.map((issue) => issue.teamId))], wip: calculateFlowMetrics(kanbanStore.metricSamples, kanbanStore.issues).wip }], relationships: [] }; }
+  serviceNetwork() { return { workflows: [{ id: demoWorkflow.id, name: demoWorkflow.name, teams: [...new Set(kanbanStore.issues.map((issue) => issue.teamId))], wip: calculateFlowMetrics(kanbanStore.metricSamples, kanbanStore.issues).wip }], relationships: [] }; }
 }
 
 export const kanbanApplication = new KanbanApplicationService();

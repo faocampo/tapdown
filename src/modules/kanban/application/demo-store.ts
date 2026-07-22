@@ -76,6 +76,9 @@ export const kanbanStore: DemoStore = globalThis.__curveKanbanStore ?? {
   audits: [], outbox: [], reviews: [], experiments: [], cadences: [], transitionResponses: new Map(),
 };
 
+export const demoWorkflow = developmentWorkflow;
+export const demoSeedIssues = seedIssues;
+
 if (process.env.NODE_ENV !== "production") globalThis.__curveKanbanStore = kanbanStore;
 
 export function resetKanbanStore() {
