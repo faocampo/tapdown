@@ -3,6 +3,7 @@ import { z } from "zod";
 import { kanbanRuntime } from "@/modules/kanban/application/runtime";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 import { workRuntime } from "@/modules/work/application/runtime";
+import { getDemand, listDemand } from "@/modules/demand/application/runtime";
 
 const content = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
 
@@ -66,6 +67,11 @@ export function createCurveMcpServer(actor: TransitionActor) {
     title: "Get service network", description: "Read authorized team workflows, cross-team relationships, and aggregate flow signals.",
     inputSchema: z.object({ workspace: z.string().min(1) }), annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ workspace }) => { assertWorkspace(workspace); return content(await kanbanRuntime.serviceNetwork(actor)); });
+
+  server.registerTool("get_demand_inbox", {
+    title: "Get demand inbox", description: "Read authorized incoming demand and its current triage state.",
+    inputSchema: z.object({ workspace: z.string().min(1), teamId: z.string().min(1).optional(), status: z.enum(["new", "accepted", "duplicate", "declined", "snoozed", "deferred"]).optional(), demandId: z.string().uuid().optional() }), annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async ({ workspace, teamId, status, demandId }) => { assertWorkspace(workspace); return content(demandId ? await getDemand(actor, demandId) : await listDemand(actor, teamId, status)); });
 
   server.registerTool("create_issue_draft", {
     title: "Draft a Curve issue", description: "Validate and return an issue proposal. This tool does not persist any record.",
