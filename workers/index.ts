@@ -3,19 +3,58 @@ import { Prisma } from "@/generated/prisma/client";
 export interface Job<T = unknown> { id: string; type: string; attempt: number; workspaceId: string; payload: T }
 export interface JobContext { log: (event: Record<string, unknown>) => void; markCompleted: (id: string) => Promise<void>; markFailed: (id: string, error: string, retryAt?: Date) => Promise<void>; enqueue?: (job: Omit<Job, "attempt">) => Promise<void> }
 
+export function resolveNotificationRecipients(input: { userIds: string[]; teamId: string; preferences: Array<{ userId: string; scopeKey: string; enabled: boolean }> }) {
+  const userIds = [...new Set(input.userIds)];
+  return userIds.filter((userId) => {
+    const teamPreference = input.preferences.find((preference) => preference.userId === userId && preference.scopeKey === `team:${input.teamId}`);
+    const userPreference = input.preferences.find((preference) => preference.userId === userId && preference.scopeKey === "user");
+    return (teamPreference ?? userPreference)?.enabled ?? true;
+  });
+}
+
 async function evaluateKanbanAlerts(workspaceId: string) {
   if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") return 0;
   const { getPrisma } = await import("@/lib/db");
   const prisma = getPrisma(); const now = new Date();
+  const recipientCache = new Map<string, string[]>();
+  const recipientsFor = async (teamId: string, outcome: string) => {
+    const cacheKey = `${teamId}:${outcome}`;
+    const cached = recipientCache.get(cacheKey);
+    if (cached) return cached;
+    const [teamMembers, admins] = await Promise.all([
+      prisma.teamMembership.findMany({ where: { teamId }, select: { userId: true } }),
+      prisma.membership.findMany({ where: { workspaceId, status: "active", role: "admin" }, select: { userId: true } }),
+    ]);
+    const userIds = [...new Set([...teamMembers.map((member) => member.userId), ...admins.map((member) => member.userId)])];
+    if (!userIds.length) { recipientCache.set(cacheKey, []); return []; }
+    const preferences = await prisma.notificationPreference.findMany({ where: { workspaceId, userId: { in: userIds }, outcome, channel: "in_app", scopeKey: { in: ["user", `team:${teamId}`] } }, select: { userId: true, scopeKey: true, enabled: true } });
+    const eligible = resolveNotificationRecipients({ userIds, teamId, preferences });
+    recipientCache.set(cacheKey, eligible);
+    return eligible;
+  };
   const issues = await prisma.issue.findMany({ where: { workspaceId, archivedAt: null, committedAt: { not: null }, deliveredAt: null }, include: { team: { select: { id: true, workflowId: true } }, blocks: { where: { resolvedAt: null }, select: { id: true, escalationAt: true } } }, take: 2_000 });
   let created = 0;
+  const emit = async (input: { teamId: string; issueId: string; outcome: string; type: string; title: string; body: string; actionUrl: string; deduplicationKey: string }) => {
+    const recipients = await recipientsFor(input.teamId, input.outcome);
+    for (const recipientId of recipients) {
+      const deduplicationKey = `${input.deduplicationKey}:${recipientId}`;
+      const result = await prisma.kanbanNotification.upsert({ where: { deduplicationKey }, update: {}, create: { workspaceId, teamId: input.teamId, issueId: input.issueId, recipientId, type: input.type, title: input.title, body: input.body, actionUrl: input.actionUrl, deduplicationKey } });
+      if (result.createdAt.getTime() >= now.getTime() - 1_000) created += 1;
+    }
+  };
   for (const issue of issues) {
     const policy = issue.team.workflowId ? await prisma.kanbanPolicy.findFirst({ where: { workspaceId, workflowId: issue.team.workflowId, status: { in: ["observing", "enforced"] } }, include: { sles: true, classPolicies: true }, orderBy: { version: "desc" } }) : null;
     if (!policy || !issue.committedAt) continue;
     const sle = policy.sles.find((candidate) => candidate.classOfService === issue.classOfService) ?? policy.sles.find((candidate) => candidate.classOfService === null);
-    if (sle) { const progress = (now.getTime() - issue.committedAt.getTime()) / 1000 / sle.targetSeconds; const status = progress >= 1 ? "breached" : progress >= .7 ? "warning" : null; if (status) { const result = await prisma.kanbanNotification.upsert({ where: { deduplicationKey: `hourly:sle:${issue.id}:${policy.version}:${status}` }, update: {}, create: { workspaceId, teamId: issue.teamId, issueId: issue.id, type: `sle_${status}`, title: `${issue.identifier} SLE ${status}`, body: `Work-item age is ${Math.round(progress * 100)}% of the ${sle.targetProbability}% target.`, actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `hourly:sle:${issue.id}:${policy.version}:${status}` } }); if (result.createdAt.getTime() >= now.getTime() - 1_000) created += 1; } }
-    for (const block of issue.blocks) if (block.escalationAt && block.escalationAt <= now) await prisma.kanbanNotification.upsert({ where: { deduplicationKey: `hourly:block:${block.id}` }, update: {}, create: { workspaceId, teamId: issue.teamId, issueId: issue.id, type: "blocker_escalation", title: `${issue.identifier} blocker requires escalation`, body: "A blocker passed its configured escalation time.", actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `hourly:block:${block.id}` } });
-    const classPolicy = policy.classPolicies.find((candidate) => candidate.key === issue.classOfService); const threshold = classPolicy?.inactivityThresholdSeconds; if (threshold && issue.currentStateEnteredAt && now.getTime() - issue.currentStateEnteredAt.getTime() >= threshold * 1000) await prisma.kanbanNotification.upsert({ where: { deduplicationKey: `hourly:stale:${issue.id}:${policy.version}` }, update: {}, create: { workspaceId, teamId: issue.teamId, issueId: issue.id, type: "stale_work", title: `${issue.identifier} may be stale`, body: `No state change for ${Math.round((now.getTime() - issue.currentStateEnteredAt.getTime()) / 86_400_000)} days.`, actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `hourly:stale:${issue.id}:${policy.version}` } });
+    if (sle) {
+      const progress = (now.getTime() - issue.committedAt.getTime()) / 1000 / sle.targetSeconds;
+      const status = progress >= 1 ? "breached" : progress >= .7 ? "warning" : null;
+      if (status) await emit({ teamId: issue.teamId, issueId: issue.id, outcome: status === "breached" ? "sle_breach" : "sle_warning", type: `sle_${status}`, title: `${issue.identifier} SLE ${status}`, body: `Work-item age is ${Math.round(progress * 100)}% of the ${sle.targetProbability}% target.`, actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `hourly:sle:${issue.id}:${policy.version}:${status}` });
+    }
+    for (const block of issue.blocks) if (block.escalationAt && block.escalationAt <= now) await emit({ teamId: issue.teamId, issueId: issue.id, outcome: "blocker_escalation", type: "blocker_escalation", title: `${issue.identifier} blocker requires escalation`, body: "A blocker passed its configured escalation time.", actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `hourly:block:${block.id}` });
+    const classPolicy = policy.classPolicies.find((candidate) => candidate.key === issue.classOfService);
+    const threshold = classPolicy?.inactivityThresholdSeconds;
+    if (threshold && issue.currentStateEnteredAt && now.getTime() - issue.currentStateEnteredAt.getTime() >= threshold * 1000) await emit({ teamId: issue.teamId, issueId: issue.id, outcome: "stale_work", type: "stale_work", title: `${issue.identifier} may be stale`, body: `No state change for ${Math.round((now.getTime() - issue.currentStateEnteredAt.getTime()) / 86_400_000)} days.`, actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `hourly:stale:${issue.id}:${policy.version}` });
   }
   return created;
 }

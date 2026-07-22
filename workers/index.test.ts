@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { processJob, supportedJobTypes } from "./index";
+import { processJob, resolveNotificationRecipients, supportedJobTypes } from "./index";
 
 describe("Kanban worker", () => {
   it("supports the Kanban outbox event family", () => {
@@ -9,5 +9,8 @@ describe("Kanban worker", () => {
     const enqueue = vi.fn(async () => undefined); const markCompleted = vi.fn(async () => undefined);
     await processJob({ id: "review:1:window", type: "kanban.review.reminder", attempt: 1, workspaceId: "workspace", payload: { reviewId: "1" } }, { log: vi.fn(), markCompleted, markFailed: vi.fn(), enqueue });
     expect(enqueue).toHaveBeenCalledTimes(1); expect(markCompleted).toHaveBeenCalledWith("review:1:window");
+  });
+  it("applies team preferences before user preferences and defaults to enabled", () => {
+    expect(resolveNotificationRecipients({ userIds: ["u1", "u2", "u3"], teamId: "team-web", preferences: [{ userId: "u1", scopeKey: "user", enabled: false }, { userId: "u1", scopeKey: "team:team-web", enabled: true }, { userId: "u2", scopeKey: "team:team-web", enabled: false }] })).toEqual(["u1", "u3"]);
   });
 });
