@@ -44,6 +44,10 @@ The initial workspace has roughly 24 members across six teams. Every feature mus
 - Select Postgres full-text search in v1 and retain a `SearchProvider` port for a future dedicated engine.
 - Select a purpose-built worker deployment on EKS with a Postgres transactional outbox, leased `SKIP LOCKED` polling, idempotent projections, exponential retry, and dead-letter handling.
 
+## Supabase bootstrap
+
+After the Prisma migrations are applied, run `npm run bootstrap:supabase` to create the Curve workspace, six teams, an observing Kanban policy, sample work, and an administrator. The command generates an administrator password when `BOOTSTRAP_ADMIN_PASSWORD` is absent; retain the output securely. Set `BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_PASSWORD` before a rerun when the credential must remain unchanged.
+
 ## Source documents
 
 Technical integration and security assertions are grounded in the primary documentation listed in [References](11-references.md).

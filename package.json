@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "bootstrap:supabase": "tsx scripts/bootstrap-supabase.ts",
     "prisma:generate": "prisma generate",
     "prisma:validate": "prisma validate"
   },
