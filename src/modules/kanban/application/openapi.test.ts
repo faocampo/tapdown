@@ -33,4 +33,9 @@ describe("Kanban OpenAPI contract", () => {
     const actionGet = document.paths["/api/v1/actions"].get as { parameters?: Array<{ name: string }> };
     expect(actionGet.parameters?.map((parameter) => parameter.name)).toEqual(expect.arrayContaining(["teamId", "resourceId"]));
   });
+
+  it("publishes architecture issue-link reads and writes", () => {
+    const document = curveOpenApiDocument();
+    expect(document.paths["/api/v1/issues/{id}/architecture-links"]).toEqual(expect.objectContaining({ get: expect.any(Object), post: expect.any(Object) }));
+  });
 });
