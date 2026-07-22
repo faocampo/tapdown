@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createUIEvidence } from "./runtime";
-import { reviewUIEvidence, reviewVisualComparison } from "./advanced-runtime";
+import { listVisualComparisons, reviewUIEvidence, reviewVisualComparison } from "./advanced-runtime";
 
 const actor = { userId: "member-1", workspaceId: "workspace-curve", role: "member" as const, teamIds: ["team-web"] };
 
@@ -44,5 +44,9 @@ describe("UI evidence runtime", () => {
     await expect(reviewVisualComparison(actor, "comparison-1", { outcome: "accepted", reason: "Before and after satisfy the approved threshold." }, "request-4", "key-4")).rejects.toMatchObject({ code: "FORBIDDEN" });
     const manager = { ...actor, userId: "manager-1", role: "manager" as const };
     await expect(reviewVisualComparison(manager, "comparison-1", { outcome: "accepted", reason: "Before and after satisfy the approved threshold." }, "request-5", "key-5")).resolves.toMatchObject({ outcome: "accepted", reviewerId: "manager-1" });
+  });
+
+  it("returns an empty comparison list when persistent evidence is unavailable", async () => {
+    await expect(listVisualComparisons(actor, "evidence-1")).resolves.toEqual([]);
   });
 });

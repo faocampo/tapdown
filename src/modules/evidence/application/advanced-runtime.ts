@@ -96,6 +96,19 @@ export async function createVisualComparison(actor: TransitionActor, raw: unknow
     return comparison;
   });
 }
+export async function listVisualComparisons(actor: TransitionActor, evidenceId?: string) {
+  if (!isPostgresMode()) return [];
+  const prisma = getPrisma();
+  const comparisons = await prisma.visualComparison.findMany({ where: { workspaceId: actor.workspaceId, ...(evidenceId ? { OR: [{ beforeEvidenceId: evidenceId }, { afterEvidenceId: evidenceId }] } : {}) }, orderBy: { createdAt: "desc" }, take: 100 });
+  if (actor.role === "admin" || !comparisons.length) return comparisons;
+  const evidenceIds = [...new Set(comparisons.flatMap((comparison) => [comparison.beforeEvidenceId, comparison.afterEvidenceId]))];
+  const evidence = await prisma.uIEvidence.findMany({ where: { workspaceId: actor.workspaceId, id: { in: evidenceIds } }, select: { id: true, issueId: true, createdBy: true } });
+  const issueIds = [...new Set(evidence.flatMap((item) => item.issueId ? [item.issueId] : []))];
+  const visibleIssues = issueIds.length ? await prisma.issue.findMany({ where: { workspaceId: actor.workspaceId, id: { in: issueIds }, teamId: { in: actor.teamIds } }, select: { id: true } }) : [];
+  const visibleIssueIds = new Set(visibleIssues.map((issue) => issue.id));
+  const visibleEvidenceIds = new Set(evidence.filter((item) => item.createdBy === actor.userId || (item.issueId ? visibleIssueIds.has(item.issueId) : false)).map((item) => item.id));
+  return comparisons.filter((comparison) => visibleEvidenceIds.has(comparison.beforeEvidenceId) && visibleEvidenceIds.has(comparison.afterEvidenceId));
+}
 export async function reviewVisualComparison(actor: TransitionActor, comparisonId: string, raw: unknown, requestId: string, idempotencyKey?: string) {
   if (actor.role !== "admin" && actor.role !== "manager") throw Object.assign(new Error("A manager or administrator is required."), { code: "FORBIDDEN" });
   const input = visualComparisonReviewSchema.parse(raw);

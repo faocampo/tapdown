@@ -61,6 +61,7 @@ describe("Kanban OpenAPI contract", () => {
     expect(document.paths["/api/v1/ui-evidence/{id}"]).toEqual(expect.objectContaining({ patch: expect.any(Object) }));
     expect(document.components.schemas).toHaveProperty("UIEvidenceReviewInput");
     expect(document.components.schemas).toHaveProperty("UIEvidenceInput");
+    expect(document.paths["/api/v1/ui-evidence/comparisons"]).toEqual(expect.objectContaining({ get: expect.any(Object), post: expect.any(Object) }));
     expect(document.paths["/api/v1/ui-evidence/comparisons/{id}"]).toEqual(expect.objectContaining({ patch: expect.any(Object) }));
     expect(document.components.schemas).toHaveProperty("UIComparisonReviewInput");
   });
