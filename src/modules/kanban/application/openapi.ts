@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { forecastSchema, kanbanPolicyInputSchema, transitionIssueSchema } from "./schemas";
+import { agentRunCreateSchema, approvalDecisionSchema } from "@/modules/agent/application/schemas";
+import { filterAstSchema } from "@/modules/work/application/filter";
 
 export function curveOpenApiDocument(origin = "http://localhost:3000") {
   return {
@@ -13,11 +15,24 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       "/api/v1/teams/{teamId}/kanban-board": { get: { operationId: "getKanbanBoard", summary: "Read board columns, capacity, SLE state, and transition targets", responses: { "200": { description: "Server-authoritative board" } } } },
       "/api/v1/teams/{teamId}/flow-metrics": { get: { operationId: "getFlowMetrics", summary: "Read WIP, throughput, age, cycle time, and data quality", responses: { "200": { description: "Flow metrics" } } } },
       "/api/v1/kanban/forecasts": { post: { operationId: "getFlowForecast", summary: "Run a deterministic throughput forecast", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ForecastInput" } } } }, responses: { "200": { description: "P50, P70, P85, and P95 outcomes" }, "422": { description: "INSUFFICIENT_FLOW_HISTORY" } } } },
+      "/api/v1/views": { get: { operationId: "listSavedViews", summary: "List authorized saved views" }, post: { operationId: "createSavedView", summary: "Create a versioned saved view" } },
+      "/api/v1/views/{id}": { patch: { operationId: "updateSavedView", summary: "Update a saved view with optimistic concurrency" } },
+      "/api/v1/issues/{id}/agent-runs": { get: { operationId: "listAgentRuns", summary: "List agent runs for an issue" }, post: { operationId: "createAgentRun", summary: "Queue an isolated agent run" } },
+      "/api/v1/agent-runs/{id}": { get: { operationId: "getAgentRun", summary: "Read agent run status, events, approvals, and artifacts" }, patch: { operationId: "transitionAgentRun", summary: "Transition an agent run state" } },
+      "/api/v1/agent-runs/{id}/approvals": { post: { operationId: "manageAgentApproval", summary: "Request or decide a scoped agent approval" } },
+      "/api/v1/architecture/snapshots": { get: { operationId: "listArchitectureSnapshots", summary: "List versioned architecture snapshots" }, post: { operationId: "createArchitectureSnapshot", summary: "Create a deterministic architecture snapshot" } },
+      "/api/v1/architecture/snapshots/{id}": { get: { operationId: "getArchitectureSnapshot", summary: "Read architecture components, relationships, and reviews" } },
+      "/api/v1/ui-evidence": { get: { operationId: "listUIEvidence", summary: "List redaction-aware UI evidence" }, post: { operationId: "createUIEvidence", summary: "Capture immutable UI evidence metadata" } },
+      "/api/v1/reports": { get: { operationId: "listReportSnapshots", summary: "List authorized report snapshots" }, post: { operationId: "createReportSnapshot", summary: "Freeze source data for a stakeholder report" } },
+      "/api/v1/reports/{id}": { patch: { operationId: "decideOrDeliverReport", summary: "Approve a report or queue idempotent delivery" } },
     },
     components: { schemas: {
       TransitionIssueInput: z.toJSONSchema(transitionIssueSchema, { unrepresentable: "any" }),
       KanbanPolicyInput: z.toJSONSchema(kanbanPolicyInputSchema, { unrepresentable: "any" }),
       ForecastInput: z.toJSONSchema(forecastSchema, { unrepresentable: "any" }),
+      SavedViewFilter: z.toJSONSchema(filterAstSchema, { unrepresentable: "any" }),
+      AgentRunInput: z.toJSONSchema(agentRunCreateSchema, { unrepresentable: "any" }),
+      AgentApprovalDecision: z.toJSONSchema(approvalDecisionSchema, { unrepresentable: "any" }),
       ApiError: { type: "object", required: ["error"], properties: { error: { type: "object", required: ["code", "message", "requestId"], properties: { code: { type: "string" }, message: { type: "string" }, requestId: { type: "string" }, details: {} } } } },
     } },
   };

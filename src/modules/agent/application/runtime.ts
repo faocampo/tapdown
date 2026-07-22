@@ -1,0 +1,108 @@
+import { createHash } from "node:crypto";
+import { Prisma } from "@/generated/prisma/client";
+import { getPrisma } from "@/lib/db";
+import { assertAuthorized, assertTeamAccess } from "@/lib/auth/authorization";
+import type { TransitionActor } from "@/modules/kanban/domain/types";
+import { agentRunCreateSchema, approvalClassSchema, type AgentRunCreateInput } from "./schemas";
+
+const isPostgresMode = () => process.env.KANBAN_PERSISTENCE_MODE === "postgres";
+type RunState = "queued" | "provisioning" | "running" | "awaiting_input" | "awaiting_approval" | "completed" | "failed" | "cancelled" | "expired";
+const transitions: Record<RunState, RunState[]> = { queued: ["provisioning", "cancelled", "expired"], provisioning: ["running", "failed", "cancelled", "expired"], running: ["awaiting_input", "awaiting_approval", "completed", "failed", "cancelled", "expired"], awaiting_input: ["running", "cancelled", "expired"], awaiting_approval: ["running", "cancelled", "expired"], completed: [], failed: [], cancelled: [], expired: [] };
+
+function forbidden(message: string): never { throw Object.assign(new Error(message), { code: "FORBIDDEN" }); }
+function notFound(message: string): never { throw Object.assign(new Error(message), { code: "NOT_FOUND" }); }
+export function isValidAgentRunTransition(from: RunState, to: RunState) { return transitions[from].includes(to); }
+function validateTransition(from: RunState, to: RunState) { if (!isValidAgentRunTransition(from, to)) throw Object.assign(new Error(`Agent run cannot transition from ${from} to ${to}.`), { code: "CONFLICT" }); }
+
+async function authorizeTeam(actor: TransitionActor, teamId: string) { assertTeamAccess(actor, actor.workspaceId, teamId, "agent.run.start"); }
+
+export async function createAgentRun(actor: TransitionActor, rawInput: AgentRunCreateInput, requestId: string) {
+  const input = agentRunCreateSchema.parse(rawInput);
+  await authorizeTeam(actor, input.teamId);
+  assertAuthorized(actor, "agent.run.start", { workspaceId: actor.workspaceId, teamId: input.teamId });
+  if (!isPostgresMode()) return { id: crypto.randomUUID(), workspaceId: actor.workspaceId, teamId: input.teamId, issueId: input.issueId, state: "queued", sourceRevision: input.sourceRevision, taskPacketHash: createHash("sha256").update(JSON.stringify(input)).digest("hex"), requestedBy: actor.userId, createdAt: new Date().toISOString() };
+  const prisma = getPrisma();
+  return prisma.$transaction(async (tx) => {
+    const [provider, environment, policy] = await Promise.all([
+      tx.agentProviderConnection.findFirst({ where: { id: input.providerConnectionId, workspaceId: actor.workspaceId, status: "active" } }),
+      tx.agentEnvironment.findFirst({ where: { id: input.environmentId, workspaceId: actor.workspaceId, status: "active" } }),
+      tx.executionPolicy.findFirst({ where: { id: input.executionPolicyId, workspaceId: actor.workspaceId, isActive: true } }),
+    ]);
+    if (!provider || !environment || !policy) notFound("The provider, environment, or execution policy is not available.");
+    const allowedProviders = Array.isArray(policy.allowedProviders) ? policy.allowedProviders.map(String) : [];
+    if (allowedProviders.length && !allowedProviders.includes(provider.provider)) forbidden("The execution policy does not allow this provider.");
+    let issue: { id: string; teamId: string; identifier: string; title: string; description: Prisma.JsonValue; version: number } | null = null;
+    if (input.issueId) {
+      issue = await tx.issue.findFirst({ where: { id: input.issueId, workspaceId: actor.workspaceId, teamId: input.teamId, archivedAt: null }, select: { id: true, teamId: true, identifier: true, title: true, description: true, version: true } });
+      if (!issue) notFound("The issue is not visible in the selected team.");
+    }
+    const packet = { issue: issue ? { id: issue.id, identifier: issue.identifier, title: issue.title, description: issue.description, version: issue.version } : undefined, acceptanceCriteria: input.acceptanceCriteria, selectedCommentIds: input.selectedCommentIds, repository: { provider: provider.provider, repositoryUrl: environment.repositoryUrl, revision: input.sourceRevision }, policy: { id: policy.id, version: policy.version }, capturedAt: new Date().toISOString() };
+    const taskPacketHash = createHash("sha256").update(JSON.stringify(packet)).digest("hex");
+    const run = await tx.agentRun.create({ data: { workspaceId: actor.workspaceId, teamId: input.teamId, issueId: input.issueId, projectId: input.projectId, providerConnectionId: provider.id, environmentId: environment.id, executionPolicyId: policy.id, state: "queued", accountableUserId: input.accountableUserId ?? actor.userId, requestedBy: actor.userId, sourceRevision: input.sourceRevision, taskPacket: packet as Prisma.InputJsonValue, taskPacketHash, budgetCents: policy.maxBudgetCents } });
+    await tx.agentRunEvent.create({ data: { workspaceId: actor.workspaceId, runId: run.id, sequence: 1, type: "run.queued", payload: { requestId, provider: provider.provider, environmentId: environment.id, policyId: policy.id } } });
+    await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "agent.run.queued", aggregateType: "agent_run", aggregateId: run.id, payload: { runId: run.id, provider: provider.provider }, deduplicationKey: `agent-run-queued:${run.id}` } });
+    return run;
+  });
+}
+
+function visibleRunWhere(actor: TransitionActor, id?: string) { return { workspaceId: actor.workspaceId, ...(id ? { id } : {}), ...(actor.role === "admin" ? {} : { teamId: { in: actor.teamIds } }) }; }
+
+export async function listAgentRuns(actor: TransitionActor, issueId?: string) {
+  if (!isPostgresMode()) return [];
+  return getPrisma().agentRun.findMany({ where: { ...visibleRunWhere(actor), issueId }, orderBy: { createdAt: "desc" }, take: 100, select: { id: true, workspaceId: true, teamId: true, issueId: true, state: true, sourceRevision: true, taskPacketHash: true, requestedBy: true, accountableUserId: true, budgetCents: true, startedAt: true, finishedAt: true, failureReason: true, createdAt: true, updatedAt: true } });
+}
+
+export async function getAgentRun(actor: TransitionActor, id: string) {
+  if (!isPostgresMode()) notFound("Agent run was not found.");
+  const run = await getPrisma().agentRun.findFirst({ where: visibleRunWhere(actor, id) });
+  if (!run) notFound("Agent run was not found.");
+  const [events, approvals, artifacts] = await Promise.all([getPrisma().agentRunEvent.findMany({ where: { runId: id, workspaceId: actor.workspaceId }, orderBy: { sequence: "asc" } }), getPrisma().agentApproval.findMany({ where: { runId: id, workspaceId: actor.workspaceId }, orderBy: { requestedAt: "asc" } }), getPrisma().agentArtifact.findMany({ where: { runId: id, workspaceId: actor.workspaceId }, orderBy: { createdAt: "asc" } })]);
+  return { ...run, events, approvals, artifacts };
+}
+
+export async function transitionAgentRun(actor: TransitionActor, id: string, to: RunState, payload: Record<string, unknown>, requestId: string) {
+  assertAuthorized(actor, "agent.run.start", { workspaceId: actor.workspaceId, teamId: actor.teamIds[0] });
+  if (!isPostgresMode()) return { id, state: to };
+  const prisma = getPrisma();
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`select pg_advisory_xact_lock(hashtext(${`agent-run:${id}`}))`;
+    const run = await tx.agentRun.findFirst({ where: visibleRunWhere(actor, id) }); if (!run) notFound("Agent run was not found.");
+    validateTransition(run.state as RunState, to);
+    const sequence = (await tx.agentRunEvent.aggregate({ where: { runId: id }, _max: { sequence: true } }))._max.sequence ?? 0;
+    const now = new Date();
+    const updated = await tx.agentRun.update({ where: { id }, data: { state: to, startedAt: to === "running" ? (run.startedAt ?? now) : undefined, finishedAt: ["completed", "failed", "cancelled", "expired"].includes(to) ? now : undefined, failureReason: to === "failed" && typeof payload.reason === "string" ? payload.reason : undefined } });
+    await tx.agentRunEvent.create({ data: { workspaceId: actor.workspaceId, runId: id, sequence: sequence + 1, type: `run.${to}`, payload: payload as Prisma.InputJsonValue, actorId: actor.userId } });
+    await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: `agent.run.${to}`, aggregateType: "agent_run", aggregateId: id, payload: { runId: id, requestId, ...payload }, deduplicationKey: `agent-run-${id}-${sequence + 1}` } });
+    return updated;
+  });
+}
+
+export async function requestAgentApproval(actor: TransitionActor, runId: string, rawClass: string, scope: Record<string, unknown>, requestId: string) {
+  const approvalClass = approvalClassSchema.parse(rawClass);
+  if (!isPostgresMode()) return { id: crypto.randomUUID(), runId, class: approvalClass, status: "pending" };
+  const prisma = getPrisma();
+  return prisma.$transaction(async (tx) => {
+    const run = await tx.agentRun.findFirst({ where: visibleRunWhere(actor, runId) }); if (!run) notFound("Agent run was not found.");
+    assertAuthorized(actor, "agent.run.start", { workspaceId: actor.workspaceId, teamId: run.teamId ?? undefined });
+    const approval = await tx.agentApproval.create({ data: { workspaceId: actor.workspaceId, runId, class: approvalClass, scope: scope as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 15 * 60_000) } });
+    await tx.agentRun.update({ where: { id: runId }, data: { state: "awaiting_approval" } });
+    await tx.agentRunEvent.create({ data: { workspaceId: actor.workspaceId, runId, sequence: ((await tx.agentRunEvent.aggregate({ where: { runId }, _max: { sequence: true } }))._max.sequence ?? 0) + 1, type: "approval.requested", payload: { approvalId: approval.id, class: approvalClass, requestId }, actorId: actor.userId } });
+    return approval;
+  });
+}
+
+export async function decideAgentApproval(actor: TransitionActor, approvalId: string, decision: "approved" | "rejected", reason: string, requestId: string) {
+  if (!isPostgresMode()) return { id: approvalId, status: decision };
+  assertAuthorized(actor, "agent.run.start", { workspaceId: actor.workspaceId, teamId: actor.teamIds[0] });
+  const prisma = getPrisma();
+  return prisma.$transaction(async (tx) => {
+    const approval = await tx.agentApproval.findFirst({ where: { id: approvalId, workspaceId: actor.workspaceId, status: "pending" } }); if (!approval) notFound("Approval was not found or is already decided.");
+    if (approval.expiresAt <= new Date()) throw Object.assign(new Error("Approval has expired."), { code: "CONFLICT" });
+    const updated = await tx.agentApproval.update({ where: { id: approvalId }, data: { status: decision, decidedAt: new Date(), decidedBy: actor.userId, reason } });
+    const sequence = (await tx.agentRunEvent.aggregate({ where: { runId: approval.runId }, _max: { sequence: true } }))._max.sequence ?? 0;
+    await tx.agentRunEvent.create({ data: { workspaceId: actor.workspaceId, runId: approval.runId, sequence: sequence + 1, type: `approval.${decision}`, payload: { approvalId, reason, requestId }, actorId: actor.userId } });
+    if (decision === "rejected") await tx.agentRun.update({ where: { id: approval.runId }, data: { state: "cancelled", finishedAt: new Date(), failureReason: reason } });
+    else await tx.agentRun.update({ where: { id: approval.runId, state: "awaiting_approval" }, data: { state: "running" } });
+    return updated;
+  });
+}

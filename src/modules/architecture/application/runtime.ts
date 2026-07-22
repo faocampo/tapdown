@@ -1,0 +1,19 @@
+import { createHash } from "node:crypto";
+import { Prisma } from "@/generated/prisma/client";
+import { getPrisma } from "@/lib/db";
+import type { TransitionActor } from "@/modules/kanban/domain/types";
+import { architectureSnapshotSchema, type ArchitectureSnapshotInput } from "./schemas";
+
+const isPostgresMode = () => process.env.KANBAN_PERSISTENCE_MODE === "postgres";
+function manager(actor: TransitionActor) { if (actor.role !== "admin" && actor.role !== "manager") throw Object.assign(new Error("A manager or administrator is required."), { code: "FORBIDDEN" }); }
+function notFound(): never { throw Object.assign(new Error("Architecture snapshot was not found."), { code: "NOT_FOUND" }); }
+
+export async function createArchitectureSnapshot(actor: TransitionActor, raw: ArchitectureSnapshotInput, requestId: string) {
+  manager(actor); const input = architectureSnapshotSchema.parse(raw); const keys = new Set(input.components.map((component) => component.key)); if (input.relationships.some((edge) => !keys.has(edge.sourceKey) || !keys.has(edge.targetKey))) throw Object.assign(new Error("Every architecture relationship must reference components in the same snapshot."), { code: "VALIDATION_FAILED" });
+  const datasetHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+  if (!isPostgresMode()) return { id: crypto.randomUUID(), workspaceId: actor.workspaceId, revision: input.revision, datasetHash, components: input.components, relationships: input.relationships, status: "draft" };
+  const prisma = getPrisma(); return prisma.$transaction(async (tx) => { const snapshot = await tx.architectureSnapshot.create({ data: { workspaceId: actor.workspaceId, revision: input.revision, datasetHash, createdBy: actor.userId } }); await tx.architectureComponent.createMany({ data: input.components.map((component) => ({ workspaceId: actor.workspaceId, snapshotId: snapshot.id, key: component.key, name: component.name, kind: component.kind, description: component.description, evidence: component.evidence as Prisma.InputJsonValue, confidence: Math.min(...component.evidence.map((item) => item.confidence), 100) })) }); await tx.architectureRelationship.createMany({ data: input.relationships.map((edge) => ({ workspaceId: actor.workspaceId, snapshotId: snapshot.id, sourceKey: edge.sourceKey, targetKey: edge.targetKey, type: edge.type, evidence: edge.evidence as Prisma.InputJsonValue, confidence: edge.confidence })) }); await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "architecture.snapshot.created", newValue: { snapshotId: snapshot.id, revision: input.revision, datasetHash }, requestId } }); return { ...snapshot, components: input.components.length, relationships: input.relationships.length }; });
+}
+
+export async function listArchitectureSnapshots(actor: TransitionActor) { if (!isPostgresMode()) return []; return getPrisma().architectureSnapshot.findMany({ where: { workspaceId: actor.workspaceId }, orderBy: { capturedAt: "desc" }, take: 50 }); }
+export async function getArchitectureSnapshot(actor: TransitionActor, id: string) { if (!isPostgresMode()) notFound(); const snapshot = await getPrisma().architectureSnapshot.findFirst({ where: { id, workspaceId: actor.workspaceId } }); if (!snapshot) notFound(); const [components, relationships, reviews] = await Promise.all([getPrisma().architectureComponent.findMany({ where: { snapshotId: id, workspaceId: actor.workspaceId }, orderBy: { key: "asc" } }), getPrisma().architectureRelationship.findMany({ where: { snapshotId: id, workspaceId: actor.workspaceId }, orderBy: { sourceKey: "asc" } }), getPrisma().architectureReview.findMany({ where: { snapshotId: id, workspaceId: actor.workspaceId }, orderBy: { createdAt: "desc" } })]); return { ...snapshot, components, relationships, reviews }; }

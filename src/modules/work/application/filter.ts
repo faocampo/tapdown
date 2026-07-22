@@ -1,0 +1,18 @@
+import { z } from "zod";
+
+const predicate = z.object({ field: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_.]{0,63}$/), operator: z.enum(["eq", "neq", "in", "not_in", "contains", "gte", "lte", "is_empty"]), value: z.unknown().optional() });
+export const filterAstSchema = z.object({
+  version: z.literal(1),
+  entity: z.enum(["issue", "project", "initiative", "team", "workflow"]),
+  scope: z.object({ workspaceId: z.string().min(1), teamId: z.string().min(1).optional() }),
+  predicates: z.array(predicate).max(30).default([]),
+  sort: z.array(z.object({ field: z.string().min(1).max(64), direction: z.enum(["asc", "desc"]) })).max(5).default([]),
+  group: z.string().max(64).optional(),
+  layout: z.enum(["list", "board", "table"]).default("list"),
+  visibleFields: z.array(z.string().max(64)).max(50).default([]),
+  density: z.enum(["comfortable", "compact"]).default("comfortable"),
+});
+export type FilterAst = z.infer<typeof filterAstSchema>;
+
+export function serializeFilterAst(ast: FilterAst) { return encodeURIComponent(JSON.stringify(filterAstSchema.parse(ast))); }
+export function parseFilterAst(value: string) { return filterAstSchema.parse(JSON.parse(decodeURIComponent(value))); }

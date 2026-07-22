@@ -1,0 +1,5 @@
+import { NextRequest, NextResponse } from "next/server";
+import { apiError, idempotencyKey, requestId, withApiErrorBoundary } from "@/lib/api";
+import { resolveActor } from "@/lib/auth/actor";
+import { decideReport, queueReportDelivery } from "@/modules/reports/application/runtime";
+export async function PATCH(request: NextRequest, context: { params: Promise<{ id: string }> }) { const id = requestId(request.headers); return withApiErrorBoundary(async () => { if (!idempotencyKey(request.headers)) return apiError("VALIDATION_FAILED", "Idempotency-Key is required.", 422, id); const actor = await resolveActor(); const params = await context.params; const body = await request.json() as { decision?: unknown; reason?: unknown; channel?: unknown; recipient?: unknown }; const data = typeof body.decision === "string" ? await decideReport(actor, params.id, body, id) : await queueReportDelivery(actor, params.id, body, id); return NextResponse.json({ data, requestId: id }, { headers: { "x-request-id": id } }); }, id); }
