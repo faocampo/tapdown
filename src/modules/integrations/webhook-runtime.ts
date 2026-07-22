@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/lib/db";
+import type { TransitionActor } from "@/modules/kanban/domain/types";
 
 type WebhookInput = { provider: "gitlab" | "slack"; workspaceId: string; providerEventId: string; payload: unknown; normalized: Record<string, unknown>; requestId: string };
 
@@ -20,6 +21,13 @@ export async function persistWebhookEvent(input: WebhookInput) {
     await tx.outboxEvent.create({ data: { workspaceId: input.workspaceId, eventType: "integration.webhook.received", aggregateType: "webhook_event", aggregateId: event.id, payload: { provider: input.provider, providerEventId: input.providerEventId, webhookEventId: event.id, normalized: input.normalized } as Prisma.InputJsonValue, deduplicationKey: `webhook:${integration.id}:${input.providerEventId}` } });
     return { status: "accepted", providerEventId: input.providerEventId, webhookEventId: event.id } as const;
   });
+}
+
+export async function listIntegrationHealth(actor: TransitionActor) {
+  if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") return [];
+  const prisma = getPrisma();
+  const integrations = await prisma.integration.findMany({ where: { workspaceId: actor.workspaceId }, select: { id: true, provider: true, status: true, encryptedCredentialRef: true, webhookEvents: { orderBy: { receivedAt: "desc" }, take: 1, select: { status: true, receivedAt: true, processedAt: true } } }, orderBy: { provider: "asc" } });
+  return integrations.map((integration) => ({ id: integration.id, provider: integration.provider, status: integration.status, credentialConfigured: Boolean(integration.encryptedCredentialRef), lastWebhook: integration.webhookEvents[0] ? { status: integration.webhookEvents[0].status, receivedAt: integration.webhookEvents[0].receivedAt.toISOString(), processedAt: integration.webhookEvents[0].processedAt?.toISOString() } : null }));
 }
 
 export function normalizeGitLabWebhook(payload: Record<string, unknown>) {
