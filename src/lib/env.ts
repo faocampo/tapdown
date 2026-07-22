@@ -17,6 +17,9 @@ const runtimeEnvironmentSchema = z.object({
   ALLOWED_GOOGLE_DOMAIN: optionalString,
   GITLAB_WEBHOOK_WORKSPACE_ID: optionalUuid,
   SLACK_WEBHOOK_WORKSPACE_ID: optionalUuid,
+  CURVE_AGENT_EXECUTABLE: optionalString,
+  CURVE_AGENT_ALLOWED_ROOT: optionalString,
+  CURVE_AGENT_ARTIFACT_ROOT: optionalString,
 });
 
 export type RuntimeEnvironment = z.infer<typeof runtimeEnvironmentSchema>;
@@ -48,6 +51,8 @@ export function getRuntimeEnvironment(source: NodeJS.ProcessEnv = process.env): 
   if (environment.NODE_ENV === "production" && !supabaseConfigured) issues.push("NEXT_PUBLIC_SUPABASE_URL/NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY");
   if (environment.NODE_ENV === "production" && !environment.APP_ENCRYPTION_KEY) issues.push("APP_ENCRYPTION_KEY");
   if (environment.KANBAN_PERSISTENCE_MODE === "postgres" && !environment.DATABASE_URL) issues.push("DATABASE_URL");
+  const agentConfiguration = [environment.CURVE_AGENT_EXECUTABLE, environment.CURVE_AGENT_ALLOWED_ROOT, environment.CURVE_AGENT_ARTIFACT_ROOT];
+  if (agentConfiguration.some(Boolean) && !agentConfiguration.every(Boolean)) issues.push("CURVE_AGENT_EXECUTABLE/CURVE_AGENT_ALLOWED_ROOT/CURVE_AGENT_ARTIFACT_ROOT");
 
   if (issues.length > 0) throw new RuntimeConfigurationError(issues);
   return environment;

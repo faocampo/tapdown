@@ -1,4 +1,4 @@
-export type ProviderRunContext = { runId: string; workspaceId: string; repositoryUrl: string; sourceRevision: string; filesystemRoot: string; allowedCommands: string[]; deniedPaths: string[]; allowExternalNetwork: boolean; maxRuntimeSec: number; maxBudgetCents: number };
+export type ProviderRunContext = { runId: string; workspaceId: string; repositoryUrl: string; sourceRevision: string; filesystemRoot: string; taskPacket?: unknown; allowedCommands: string[]; deniedPaths: string[]; allowExternalNetwork: boolean; maxRuntimeSec: number; maxBudgetCents: number };
 export type ProviderEvent = { type: "log" | "question" | "approval_required" | "artifact" | "completed" | "failed"; payload: Record<string, unknown>; occurredAt: string };
 export type ProviderHandle = { providerRunId: string };
 export type ProviderArtifact = { kind: "branch" | "commit" | "patch" | "test_result" | "screenshot" | "review" | "failure"; uri: string; checksum: string; metadata?: Record<string, unknown> };
@@ -13,6 +13,7 @@ export interface AgentProviderAdapter {
   cancel(handle: ProviderHandle): Promise<void>;
   collectArtifacts(handle: ProviderHandle): Promise<ProviderArtifact[]>;
   verifyCompletion(handle: ProviderHandle): Promise<{ verified: boolean; reason?: string }>;
+  cleanup?(handle: ProviderHandle): Promise<void>;
 }
 
 const adapters = new Map<string, AgentProviderAdapter>();

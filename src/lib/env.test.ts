@@ -28,4 +28,8 @@ describe("runtime environment", () => {
     const environment = getRuntimeEnvironment({ NODE_ENV: "test", CURVE_DEMO_MODE: "true", KANBAN_PERSISTENCE_MODE: "demo" });
     expect(environment.CURVE_DEMO_MODE).toBe(true);
   });
+
+  it("requires the complete worker agent boundary when configured", () => {
+    expect(() => getRuntimeEnvironment({ ...validProduction, CURVE_AGENT_EXECUTABLE: "/usr/local/bin/agent" })).toThrowError(RuntimeConfigurationError);
+  });
 });

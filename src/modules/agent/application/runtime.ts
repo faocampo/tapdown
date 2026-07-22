@@ -16,13 +16,21 @@ function validateTransition(from: RunState, to: RunState) { if (!isValidAgentRun
 
 async function authorizeTeam(actor: TransitionActor, teamId: string) { assertTeamAccess(actor, actor.workspaceId, teamId, "agent.run.start"); }
 
-export async function createAgentRun(actor: TransitionActor, rawInput: AgentRunCreateInput, requestId: string) {
+export async function createAgentRun(actor: TransitionActor, rawInput: AgentRunCreateInput, requestId: string, idempotencyKey?: string) {
   const input = agentRunCreateSchema.parse(rawInput);
   await authorizeTeam(actor, input.teamId);
   assertAuthorized(actor, "agent.run.start", { workspaceId: actor.workspaceId, teamId: input.teamId });
   if (!isPostgresMode()) return { id: crypto.randomUUID(), workspaceId: actor.workspaceId, teamId: input.teamId, issueId: input.issueId, state: "queued", sourceRevision: input.sourceRevision, taskPacketHash: createHash("sha256").update(JSON.stringify(input)).digest("hex"), requestedBy: actor.userId, createdAt: new Date().toISOString() };
   const prisma = getPrisma();
   return prisma.$transaction(async (tx) => {
+    const payloadHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+    if (idempotencyKey) {
+      const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+      if (replay) {
+        if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" });
+        return JSON.parse(JSON.stringify(replay.response));
+      }
+    }
     const [provider, environment, policy] = await Promise.all([
       tx.agentProviderConnection.findFirst({ where: { id: input.providerConnectionId, workspaceId: actor.workspaceId, status: "active" } }),
       tx.agentEnvironment.findFirst({ where: { id: input.environmentId, workspaceId: actor.workspaceId, status: "active" } }),
@@ -36,11 +44,14 @@ export async function createAgentRun(actor: TransitionActor, rawInput: AgentRunC
       issue = await tx.issue.findFirst({ where: { id: input.issueId, workspaceId: actor.workspaceId, teamId: input.teamId, archivedAt: null }, select: { id: true, teamId: true, identifier: true, title: true, description: true, version: true } });
       if (!issue) notFound("The issue is not visible in the selected team.");
     }
-    const packet = { issue: issue ? { id: issue.id, identifier: issue.identifier, title: issue.title, description: issue.description, version: issue.version } : undefined, acceptanceCriteria: input.acceptanceCriteria, selectedCommentIds: input.selectedCommentIds, repository: { provider: provider.provider, repositoryUrl: environment.repositoryUrl, revision: input.sourceRevision }, policy: { id: policy.id, version: policy.version }, capturedAt: new Date().toISOString() };
+    const selectedComments = input.selectedCommentIds.length ? await tx.comment.findMany({ where: { id: { in: input.selectedCommentIds }, workspaceId: actor.workspaceId, issueId: input.issueId, deletedAt: null }, select: { id: true, plaintext: true, authorId: true, createdAt: true }, orderBy: { createdAt: "asc" } }) : [];
+    if (selectedComments.length !== input.selectedCommentIds.length) notFound("One or more selected comments are not visible on the issue.");
+    const packet = { issue: issue ? { id: issue.id, identifier: issue.identifier, title: issue.title, description: issue.description, version: issue.version } : undefined, acceptanceCriteria: input.acceptanceCriteria, selectedComments, repository: { provider: provider.provider, repositoryUrl: environment.repositoryUrl, revision: input.sourceRevision }, policy: { id: policy.id, version: policy.version }, capturedAt: new Date().toISOString() };
     const taskPacketHash = createHash("sha256").update(JSON.stringify(packet)).digest("hex");
     const run = await tx.agentRun.create({ data: { workspaceId: actor.workspaceId, teamId: input.teamId, issueId: input.issueId, projectId: input.projectId, providerConnectionId: provider.id, environmentId: environment.id, executionPolicyId: policy.id, state: "queued", accountableUserId: input.accountableUserId ?? actor.userId, requestedBy: actor.userId, sourceRevision: input.sourceRevision, taskPacket: packet as Prisma.InputJsonValue, taskPacketHash, budgetCents: policy.maxBudgetCents } });
     await tx.agentRunEvent.create({ data: { workspaceId: actor.workspaceId, runId: run.id, sequence: 1, type: "run.queued", payload: { requestId, provider: provider.provider, environmentId: environment.id, policyId: policy.id } } });
     await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "agent.run.queued", aggregateType: "agent_run", aggregateId: run.id, payload: { runId: run.id, provider: provider.provider }, deduplicationKey: `agent-run-queued:${run.id}` } });
+    if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(run)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
     return run;
   });
 }
