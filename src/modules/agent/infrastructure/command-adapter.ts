@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, isAbsolute, relative, resolve } from "node:path";
 import { AgentProviderAdapter, type ProviderArtifact, type ProviderEvent, type ProviderHandle, type ProviderRunContext, registerAgentProviderAdapter } from "../domain/provider";
 
-type Prepared = ProviderRunContext & { taskDirectory: string; taskFile: string; executable: string };
+type Prepared = ProviderRunContext & { taskDirectory: string; taskFile: string; executable: string; repositoryRoot: string; worktreePath: string };
 type ProcessHandle = ProviderHandle & { child: ChildProcess; prepared: Prepared; exitCode: number | null; signal: NodeJS.Signals | null; finished: Promise<void> };
 
 const preparedRuns = new Map<string, Prepared>();
@@ -61,13 +61,28 @@ class CommandAgentAdapter implements AgentProviderAdapter {
   constructor(provider: string) { this.provider = provider; }
 
   async prepare(context: ProviderRunContext) {
-    const filesystemRoot = assertRepositoryScope(context.filesystemRoot);
+    const repositoryRoot = assertRepositoryScope(context.filesystemRoot);
     const executable = configuredExecutable();
-    const taskDirectory = await mkdtemp(`${tmpdir()}/curve-agent-${context.runId}-`);
+    const safeRunId = context.runId.replace(/[^a-zA-Z0-9_-]/g, "_");
+    const taskDirectory = await mkdtemp(`${tmpdir()}/curve-agent-${safeRunId}-`);
     const taskFile = `${taskDirectory}/task-packet.json`;
-    await writeFile(taskFile, JSON.stringify({ runId: context.runId, workspaceId: context.workspaceId, repositoryUrl: context.repositoryUrl, sourceRevision: context.sourceRevision, taskPacket: context.taskPacket ?? null, policy: { allowedCommands: context.allowedCommands, deniedPaths: context.deniedPaths, allowExternalNetwork: context.allowExternalNetwork, maxRuntimeSec: context.maxRuntimeSec, maxBudgetCents: context.maxBudgetCents } }, null, 2), { mode: 0o600 });
+    const worktreePath = await mkdtemp(`${allowedRoot()}/.curve-agent-worktree-${safeRunId}-`);
+    await rm(worktreePath, { recursive: true, force: true });
+    const worktree = await runCommand("git", ["worktree", "add", "--detach", worktreePath, context.sourceRevision], repositoryRoot, Math.max(30_000, context.maxRuntimeSec * 1_000));
+    if (worktree.code !== 0) {
+      await rm(taskDirectory, { recursive: true, force: true });
+      await rm(worktreePath, { recursive: true, force: true });
+      throw new Error(worktree.stderr || "Unable to provision a detached agent worktree.");
+    }
+    try {
+      await writeFile(taskFile, JSON.stringify({ runId: context.runId, workspaceId: context.workspaceId, repositoryUrl: context.repositoryUrl, sourceRevision: context.sourceRevision, filesystemRoot: worktreePath, taskPacket: context.taskPacket ?? null, policy: { allowedCommands: context.allowedCommands, deniedPaths: context.deniedPaths, allowExternalNetwork: context.allowExternalNetwork, maxRuntimeSec: context.maxRuntimeSec, maxBudgetCents: context.maxBudgetCents } }, null, 2), { mode: 0o600 });
+    } catch (error) {
+      await runCommand("git", ["worktree", "remove", "--force", worktreePath], repositoryRoot).catch(() => undefined);
+      await rm(taskDirectory, { recursive: true, force: true });
+      throw error;
+    }
     const preparedId = `${context.runId}:${taskDirectory}`;
-    preparedRuns.set(preparedId, { ...context, filesystemRoot, taskDirectory, taskFile, executable });
+    preparedRuns.set(preparedId, { ...context, filesystemRoot: worktreePath, repositoryRoot, worktreePath, taskDirectory, taskFile, executable });
     return { preparedId };
   }
 
@@ -136,7 +151,7 @@ class CommandAgentAdapter implements AgentProviderAdapter {
     catch (error) { return { verified: false, reason: error instanceof Error ? error.message : "Unable to verify the resulting commit." }; }
   }
 
-  async cleanup(handle: ProviderHandle) { const processHandle = activeRuns.get(handle.providerRunId.split(":")[0]); if (processHandle) { activeRuns.delete(processHandle.prepared.runId); preparedRuns.delete(handle.providerRunId); await rm(processHandle.prepared.taskDirectory, { recursive: true, force: true }); } }
+  async cleanup(handle: ProviderHandle) { const processHandle = activeRuns.get(handle.providerRunId.split(":")[0]); if (processHandle) { activeRuns.delete(processHandle.prepared.runId); preparedRuns.delete(handle.providerRunId); await runCommand("git", ["worktree", "remove", "--force", processHandle.prepared.worktreePath], processHandle.prepared.repositoryRoot).catch(() => undefined); await rm(processHandle.prepared.taskDirectory, { recursive: true, force: true }); } }
 }
 
 export function registerConfiguredAgentAdapters() {
