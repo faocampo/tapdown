@@ -4,7 +4,7 @@ import { getPrisma } from "@/lib/db";
 import { assertTeamAccess } from "@/lib/auth/authorization";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 import { architectureSnapshotSchema, type ArchitectureSnapshotInput } from "./schemas";
-import { availabilityModelSchema, executionTraceSchema, threatFindingReviewSchema, type AvailabilityModelInput, type ExecutionTraceInput, type ThreatFindingReviewInput } from "./schemas";
+import { availabilityModelSchema, executionTraceQuerySchema, executionTraceSchema, threatFindingReviewSchema, type AvailabilityModelInput, type ExecutionTraceInput, type ExecutionTraceQuery, type ThreatFindingReviewInput } from "./schemas";
 import { calculateAvailability } from "../domain/availability";
 import { analyzeExecutionThread } from "../domain/execution-thread";
 import { generateC4View } from "../domain/c4";
@@ -33,6 +33,26 @@ export async function runAvailabilityModel(actor: TransitionActor, raw: Availabi
 export async function ingestExecutionTrace(actor: TransitionActor, raw: ExecutionTraceInput, requestId: string, idempotencyKey?: string) {
   const input = executionTraceSchema.parse(raw); const analysis = analyzeExecutionThread(input.spans, input.correlationId); if (!isPostgresMode()) return { trace: { id: crypto.randomUUID(), correlationId: input.correlationId, source: input.source }, analysis };
   const prisma = getPrisma(); return prisma.$transaction(async (tx) => { const payloadHash = createHash("sha256").update(JSON.stringify(input)).digest("hex"); if (idempotencyKey) { const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } }); if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); } } const trace = await tx.executionTrace.upsert({ where: { workspaceId_correlationId: { workspaceId: actor.workspaceId, correlationId: input.correlationId } }, update: { finishedAt: input.finishedAt ? new Date(input.finishedAt) : undefined, metadata: input.metadata as Prisma.InputJsonValue }, create: { workspaceId: actor.workspaceId, snapshotId: input.snapshotId, correlationId: input.correlationId, rootSpanId: analysis.rootSpanId, source: input.source, startedAt: new Date(input.startedAt), finishedAt: input.finishedAt ? new Date(input.finishedAt) : undefined, metadata: input.metadata as Prisma.InputJsonValue } }); await tx.executionSpan.createMany({ data: input.spans.map((span) => ({ workspaceId: actor.workspaceId, traceId: trace.id, spanId: span.spanId, parentSpanId: span.parentSpanId, operation: span.operation, kind: span.kind, startedAt: new Date(span.startedAt), finishedAt: new Date(span.finishedAt), status: span.status, retryNumber: span.retryNumber, queueName: span.queueName, lockKey: span.lockKey, attributes: span.attributes as Prisma.InputJsonValue })), skipDuplicates: true }); await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "architecture.execution_trace.ingested", newValue: { traceId: trace.id, correlationId: input.correlationId, findings: analysis.findings.length }, requestId } }); const response = { trace, analysis }; if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(response)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } }); return response; });
+}
+
+export async function listExecutionTraces(actor: TransitionActor, raw: ExecutionTraceQuery) {
+  const query = executionTraceQuerySchema.parse(raw);
+  if (!isPostgresMode()) return [];
+  const prisma = getPrisma();
+  const traces = await prisma.executionTrace.findMany({
+    where: { workspaceId: actor.workspaceId, ...(query.correlationId ? { correlationId: query.correlationId } : {}), ...(query.traceId ? { id: query.traceId } : {}) },
+    orderBy: { startedAt: "desc" },
+    take: query.limit,
+  });
+  if (!traces.length) return [];
+  const spans = await prisma.executionSpan.findMany({ where: { workspaceId: actor.workspaceId, traceId: { in: traces.map((trace) => trace.id) } }, orderBy: { startedAt: "asc" } });
+  const spansByTrace = new Map<string, typeof spans>();
+  for (const span of spans) spansByTrace.set(span.traceId, [...(spansByTrace.get(span.traceId) ?? []), span]);
+  return traces.map((trace) => {
+    const traceSpans = spansByTrace.get(trace.id) ?? [];
+    const analysis = analyzeExecutionThread(traceSpans.map((span) => ({ spanId: span.spanId, parentSpanId: span.parentSpanId ?? undefined, operation: span.operation, kind: span.kind, startedAt: span.startedAt.toISOString(), finishedAt: span.finishedAt.toISOString(), status: span.status, retryNumber: span.retryNumber, queueName: span.queueName ?? undefined, lockKey: span.lockKey ?? undefined, attributes: (span.attributes && typeof span.attributes === "object" && !Array.isArray(span.attributes) ? span.attributes : {}) as Record<string, unknown> })), trace.correlationId);
+    return { ...trace, spans: traceSpans, analysis };
+  });
 }
 
 export async function listThreatFindings(actor: TransitionActor, snapshotId: string) { if (!isPostgresMode()) return []; return getPrisma().threatFinding.findMany({ where: { snapshotId, workspaceId: actor.workspaceId }, orderBy: [{ severity: "asc" }, { componentKey: "asc" }] }); }
