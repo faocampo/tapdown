@@ -4,7 +4,7 @@ import { getPrisma } from "@/lib/db";
 import { assertTeamAccess } from "@/lib/auth/authorization";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 import { architectureSnapshotSchema, type ArchitectureSnapshotInput } from "./schemas";
-import { availabilityModelSchema, executionTraceSchema, type AvailabilityModelInput, type ExecutionTraceInput } from "./schemas";
+import { availabilityModelSchema, executionTraceSchema, threatFindingReviewSchema, type AvailabilityModelInput, type ExecutionTraceInput, type ThreatFindingReviewInput } from "./schemas";
 import { calculateAvailability } from "../domain/availability";
 import { analyzeExecutionThread } from "../domain/execution-thread";
 import { generateC4View } from "../domain/c4";
@@ -44,6 +44,34 @@ export async function listModelResults(actor: TransitionActor, snapshotId: strin
 }
 export async function generateThreatFindings(actor: TransitionActor, snapshotId: string, requestId: string, idempotencyKey?: string) {
   manager(actor); if (!isPostgresMode()) return []; const prisma = getPrisma(); return prisma.$transaction(async (tx) => { const payloadHash = createHash("sha256").update(JSON.stringify({ snapshotId })).digest("hex"); if (idempotencyKey) { const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } }); if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); } } await tx.$queryRaw`select pg_advisory_xact_lock(hashtext(${`architecture-threat:${snapshotId}`}))`; const snapshot = await tx.architectureSnapshot.findFirst({ where: { id: snapshotId, workspaceId: actor.workspaceId } }); if (!snapshot) notFound(); const existing = await tx.threatFinding.findMany({ where: { snapshotId, workspaceId: actor.workspaceId }, orderBy: [{ severity: "asc" }, { componentKey: "asc" }] }); if (existing.length) { if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(existing)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } }); return existing; } const components = await tx.architectureComponent.findMany({ where: { snapshotId, workspaceId: actor.workspaceId }, orderBy: { key: "asc" } }); const categories = ["spoofing", "tampering", "repudiation", "information_disclosure", "denial_of_service", "elevation_of_privilege"]; const findings = components.flatMap((component) => categories.map((category) => ({ workspaceId: actor.workspaceId, snapshotId, componentKey: component.key, category, severity: category === "information_disclosure" || category === "elevation_of_privilege" ? "high" : "medium", title: `${category.replaceAll("_", " ")} risk at ${component.name}`, evidence: (component.evidence === null ? [] : component.evidence) as Prisma.InputJsonValue, precondition: `An untrusted actor reaches the ${component.kind} boundary without the stated control.`, impact: `The ${category.replaceAll("_", " ")} condition affects ${component.name}.`, mitigation: "Define and verify an explicit trust boundary, authorization control, and audit trail.", verification: "Add a negative authorization test and retain its trace or test artifact.", status: "proposed" }))); await tx.threatFinding.createMany({ data: findings }); await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "architecture.threat_findings.generated", newValue: { snapshotId, count: findings.length, status: "proposed" }, requestId } }); const result = await tx.threatFinding.findMany({ where: { snapshotId, workspaceId: actor.workspaceId }, orderBy: [{ severity: "asc" }, { componentKey: "asc" }] }); if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(result)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } }); return result; });
+}
+
+export async function reviewThreatFinding(actor: TransitionActor, snapshotId: string, findingId: string, raw: ThreatFindingReviewInput, requestId: string, idempotencyKey?: string) {
+  manager(actor);
+  const input = threatFindingReviewSchema.parse(raw);
+  if (!isPostgresMode()) return { id: findingId, snapshotId, ...input, reviewedBy: actor.userId, reviewedAt: new Date().toISOString() };
+  const prisma = getPrisma();
+  return prisma.$transaction(async (tx) => {
+    const payloadHash = createHash("sha256").update(JSON.stringify({ snapshotId, findingId, input })).digest("hex");
+    if (idempotencyKey) {
+      const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+      if (replay) {
+        if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" });
+        return JSON.parse(JSON.stringify(replay.response));
+      }
+    }
+    const finding = await tx.threatFinding.findFirst({ where: { id: findingId, snapshotId, workspaceId: actor.workspaceId }, select: { id: true, snapshotId: true, componentKey: true, severity: true, status: true } });
+    if (!finding) notFound("Threat finding was not found.");
+    if (input.ownerId) {
+      const owner = await tx.membership.findFirst({ where: { workspaceId: actor.workspaceId, userId: input.ownerId, status: "active" }, select: { userId: true } });
+      if (!owner) throw Object.assign(new Error("The threat-finding owner is not an active workspace member."), { code: "VALIDATION_FAILED" });
+    }
+    const updated = await tx.threatFinding.update({ where: { id: finding.id }, data: { severity: input.severity, status: input.status, ownerId: input.ownerId, } });
+    await tx.architectureReview.create({ data: { workspaceId: actor.workspaceId, snapshotId, status: "reviewed", findings: { findingId, previous: { severity: finding.severity, status: finding.status }, next: { severity: input.severity, status: input.status, ownerId: input.ownerId ?? null }, reason: input.reason } as Prisma.InputJsonValue, reviewedBy: actor.userId, reviewedAt: new Date() } });
+    await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "architecture.threat_finding.reviewed", newValue: { findingId, snapshotId, severity: input.severity, status: input.status, ownerId: input.ownerId ?? null, reason: input.reason }, requestId } });
+    if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(updated)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+    return updated;
+  });
 }
 
 export async function getC4View(actor: TransitionActor, snapshotId: string, level: "system" | "container" | "component") { const snapshot = await getArchitectureSnapshot(actor, snapshotId); return generateC4View(level, snapshot.components, snapshot.relationships); }

@@ -4,6 +4,7 @@ import { agentConfigurationMutationSchema, agentRunCreateSchema, approvalDecisio
 import { filterAstSchema } from "@/modules/work/application/filter";
 import { demandCreateSchema, demandTriageSchema } from "@/modules/demand/application/schemas";
 import { customerRequestSchema, customerSchema, evidenceSchema } from "@/modules/evidence/application/customer-schemas";
+import { threatFindingReviewSchema } from "@/modules/architecture/application/schemas";
 
 export function curveOpenApiDocument(origin = "http://localhost:3000") {
   return {
@@ -28,7 +29,8 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       "/api/v1/architecture/snapshots/compare": { get: { operationId: "compareArchitectureSnapshots", summary: "Compare two authorized architecture snapshot revisions" } },
       "/api/v1/architecture/models/availability": { post: { operationId: "runAvailabilityModel", summary: "Calculate deterministic availability from explicit assumptions" } },
       "/api/v1/architecture/execution-traces": { post: { operationId: "ingestExecutionTrace", summary: "Ingest trace spans and return deterministic thread findings" } },
-      "/api/v1/architecture/snapshots/{id}/threat-findings": { get: { operationId: "generateThreatFindings", summary: "Generate reviewable STRIDE candidates from architecture evidence" } },
+      "/api/v1/architecture/snapshots/{id}/threat-findings": { get: { operationId: "listThreatFindings", summary: "List reviewable STRIDE candidates from architecture evidence" }, post: { operationId: "generateThreatFindings", summary: "Generate reviewable STRIDE candidates from architecture evidence" } },
+      "/api/v1/architecture/snapshots/{id}/threat-findings/{findingId}": { patch: { operationId: "reviewThreatFinding", summary: "Review and persist a threat finding decision", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ThreatFindingReviewInput" } } } } } },
       "/api/v1/architecture/extract": { post: { operationId: "extractArchitectureSnapshot", summary: "Extract a deterministic graph from repository and deployment evidence" } },
       "/api/v1/architecture/snapshots/{id}/c4": { get: { operationId: "getC4View", summary: "Render an accessible C4 architecture view" } },
       "/api/v1/ui-evidence": { get: { operationId: "listUIEvidence", summary: "List redaction-aware UI evidence" }, post: { operationId: "createUIEvidence", summary: "Capture immutable UI evidence metadata" } },
@@ -70,6 +72,7 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       CustomerInput: z.toJSONSchema(customerSchema, { unrepresentable: "any" }),
       CustomerRequestInput: z.toJSONSchema(customerRequestSchema, { unrepresentable: "any" }),
       CustomerEvidenceInput: z.toJSONSchema(evidenceSchema, { unrepresentable: "any" }),
+      ThreatFindingReviewInput: z.toJSONSchema(threatFindingReviewSchema, { unrepresentable: "any" }),
       ApiError: { type: "object", required: ["error"], properties: { error: { type: "object", required: ["code", "message", "requestId"], properties: { code: { type: "string" }, message: { type: "string" }, requestId: { type: "string" }, details: {} } } } },
     } },
   };
