@@ -22,10 +22,16 @@ describe("UI evidence runtime", () => {
       environment: "local",
       commitRevision: "working tree",
       actorRole: "workspace-member",
+      scenarioKey: "issue-board-regression",
+      testRunId: "run-42",
+      consoleErrors: ["Unexpected console error"],
+      networkFailures: [{ url: "https://curve.example.test/api/issues", method: "GET", status: 500 }],
+      accessibilitySnapshot: { violations: [] },
+      sensitiveDataClass: "internal",
       featureFlags: {},
       metadata: {},
     }, "request-1", "key-1");
-    expect(evidence).toMatchObject({ issueId: "issue-1", route: "/w/demo/issues", redactionStatus: "pending" });
+    expect(evidence).toMatchObject({ issueId: "issue-1", route: "/w/demo/issues", scenarioKey: "issue-board-regression", testRunId: "run-42", consoleErrors: ["Unexpected console error"], redactionStatus: "pending" });
   });
 
   it("requires a manager for redaction review and returns the reviewed status in demo mode", async () => {

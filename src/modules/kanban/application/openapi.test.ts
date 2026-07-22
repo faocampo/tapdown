@@ -60,5 +60,6 @@ describe("Kanban OpenAPI contract", () => {
     const document = curveOpenApiDocument();
     expect(document.paths["/api/v1/ui-evidence/{id}"]).toEqual(expect.objectContaining({ patch: expect.any(Object) }));
     expect(document.components.schemas).toHaveProperty("UIEvidenceReviewInput");
+    expect(document.components.schemas).toHaveProperty("UIEvidenceInput");
   });
 });

@@ -1280,12 +1280,19 @@ model UIEvidence {
   screenshotUri   String?  @map("screenshot_uri")
   accessibilityUri String? @map("accessibility_uri")
   traceUri        String?  @map("trace_uri")
+  scenarioKey     String?  @map("scenario_key")
+  testRunId       String?  @map("test_run_id")
+  consoleErrors   Json     @default("[]") @map("console_errors")
+  networkFailures Json     @default("[]") @map("network_failures")
+  accessibilitySnapshot Json @default("{}") @map("accessibility_snapshot")
+  sensitiveDataClass String @default("internal") @map("sensitive_data_class")
   redactionStatus String   @default("pending") @map("redaction_status")
   metadata        Json     @default("{}")
   createdBy       String   @map("created_by") @db.Uuid
   createdAt       DateTime @default(now()) @map("created_at")
 
   @@index([workspaceId, issueId, createdAt])
+  @@index([workspaceId, scenarioKey, testRunId])
   @@map("ui_evidence")
 }
 
