@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { apiError, idempotencyKey, requestId, withApiErrorBoundary } from "@/lib/api";
+import { apiError, idempotencyKey, requestId, scopedIdempotencyKey, withApiErrorBoundary } from "@/lib/api";
 import { resolveActor } from "@/lib/auth/actor";
 import { filterAstSchema } from "@/modules/work/application/filter";
 import { createView, listViews } from "@/modules/work/application/views-runtime";
@@ -14,5 +14,5 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   const id = requestId(request.headers);
-  return withApiErrorBoundary(async () => { if (!idempotencyKey(request.headers)) return apiError("VALIDATION_FAILED", "Idempotency-Key is required.", 422, id); const actor = await resolveActor(); const data = await createView(actor, createSchema.parse(await request.json()), id); return NextResponse.json({ data, requestId: id }, { status: 201, headers: { "x-request-id": id } }); }, id);
+  return withApiErrorBoundary(async () => { const rawKey = idempotencyKey(request.headers); if (!rawKey) return apiError("VALIDATION_FAILED", "Idempotency-Key is required.", 422, id); const actor = await resolveActor(); const input = createSchema.parse(await request.json()); const data = await createView(actor, input, id, scopedIdempotencyKey(rawKey, { actorId: actor.userId, workspaceId: actor.workspaceId, action: "view.create", resourceId: input.teamId ?? actor.workspaceId, payload: input })); return NextResponse.json({ data, requestId: id }, { status: 201, headers: { "x-request-id": id } }); }, id);
 }

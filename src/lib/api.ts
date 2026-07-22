@@ -22,7 +22,7 @@ export function idempotencyKey(headers: Headers) {
 }
 
 export function scopedIdempotencyKey(rawKey: string, scope: { actorId: string; workspaceId: string; action: string; resourceId: string; payload: unknown }) {
-  return createHash("sha256").update(JSON.stringify({ rawKey, ...scope })).digest("hex");
+  return createHash("sha256").update(JSON.stringify({ rawKey, actorId: scope.actorId, workspaceId: scope.workspaceId, action: scope.action, resourceId: scope.resourceId })).digest("hex");
 }
 
 export function idempotencyKeyHash(rawKey: string) {

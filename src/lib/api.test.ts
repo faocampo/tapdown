@@ -8,11 +8,12 @@ describe("API request identity", () => {
     expect(idempotencyKey(new Headers())).toBeNull();
   });
 
-  it("binds idempotency to the actor, resource, action, workspace, and payload", () => {
+  it("binds idempotency to the actor, resource, action, and workspace", () => {
     const scope = { actorId: "user-1", workspaceId: "workspace-1", action: "issue.transition", resourceId: "issue-1", payload: { toStateId: "done" } };
     expect(scopedIdempotencyKey("same-key", scope)).toHaveLength(64);
     expect(scopedIdempotencyKey("same-key", scope)).not.toBe(scopedIdempotencyKey("same-key", { ...scope, actorId: "user-2" }));
     expect(scopedIdempotencyKey("same-key", scope)).not.toBe(scopedIdempotencyKey("same-key", { ...scope, resourceId: "issue-2" }));
+    expect(scopedIdempotencyKey("same-key", scope)).toBe(scopedIdempotencyKey("same-key", { ...scope, payload: { toStateId: "blocked" } }));
   });
 
   it("keeps the key identity stable so payload changes can be rejected", () => {
