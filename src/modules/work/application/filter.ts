@@ -16,3 +16,19 @@ export type FilterAst = z.infer<typeof filterAstSchema>;
 
 export function serializeFilterAst(ast: FilterAst) { return encodeURIComponent(JSON.stringify(filterAstSchema.parse(ast))); }
 export function parseFilterAst(value: string) { return filterAstSchema.parse(JSON.parse(decodeURIComponent(value))); }
+
+export function matchesFilter(record: Record<string, unknown>, ast: FilterAst) {
+  return ast.predicates.every((predicate) => {
+    const value = record[predicate.field];
+    const values = Array.isArray(predicate.value) ? predicate.value.map(String) : [String(predicate.value ?? "")];
+    if (predicate.operator === "eq") return String(value ?? "") === String(predicate.value ?? "");
+    if (predicate.operator === "neq") return String(value ?? "") !== String(predicate.value ?? "");
+    if (predicate.operator === "in") return values.includes(String(value ?? ""));
+    if (predicate.operator === "not_in") return !values.includes(String(value ?? ""));
+    if (predicate.operator === "contains") return String(value ?? "").toLowerCase().includes(String(predicate.value ?? "").toLowerCase());
+    if (predicate.operator === "is_empty") return value === null || value === undefined || value === "";
+    if (predicate.operator === "gte") return String(value ?? "") >= String(predicate.value ?? "");
+    if (predicate.operator === "lte") return String(value ?? "") <= String(predicate.value ?? "");
+    return false;
+  });
+}

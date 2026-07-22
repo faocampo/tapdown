@@ -5,8 +5,8 @@ import { assertAuthorized, assertTeamAccess, effectiveTeamRole } from "@/lib/aut
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 import type { Issue, Person } from "../domain/types";
 import type { IssueCreateInput } from "./schemas";
-import type { FilterAst } from "./filter";
-import { compileIssueFilter } from "./query-compiler";
+import { matchesFilter, type FilterAst } from "./filter";
+import { compileInitiativeFilter, compileIssueFilter, compileProjectFilter } from "./query-compiler";
 
 const isPostgresMode = () => process.env.KANBAN_PERSISTENCE_MODE === "postgres";
 const isUuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -88,15 +88,17 @@ export const workRuntime = {
     const prisma = getPrisma(); const [workspace, user, teams, workflows] = await Promise.all([prisma.workspace.findFirst({ where: { id: actor.workspaceId }, select: { id: true, slug: true, name: true, timezone: true } }), prisma.user.findUnique({ where: { id: actor.userId }, select: { id: true, email: true, displayName: true, avatarUrl: true } }), prisma.team.findMany({ where: { workspaceId: actor.workspaceId, isArchived: false, ...visibleTeamWhere(actor) }, select: { id: true, key: true, name: true, color: true, workflowId: true }, orderBy: { name: "asc" } }), prisma.workflow.findMany({ where: { workspaceId: actor.workspaceId, teams: actor.role === "admin" ? undefined : { some: { id: { in: actor.teamIds }, isArchived: false } } }, include: { states: { orderBy: { position: "asc" } }, teams: { where: { isArchived: false }, select: { id: true } } }, orderBy: { name: "asc" } })]); if (!workspace || !user) throw Object.assign(new Error("Workspace context was not found."), { code: "NOT_FOUND" }); const transitions = await prisma.workflowTransition.findMany({ where: { workflowId: { in: workflows.map((workflow) => workflow.id) } } }); return { workspace, actor: { ...person(user), role: actor.role }, capabilities: { canManagePolicies: actor.role !== "member", canStartAgentRuns: actor.role !== "member", canDeliverReports: actor.role !== "member" }, teams, workflows: workflows.map((workflow) => ({ ...workflow, transitions: transitions.filter((transition) => transition.workflowId === workflow.id).map((transition) => ({ from: transition.fromStateId, to: transition.toStateId })) })) };
   },
 
-  async listProjects(actor: TransitionActor) {
-    if (!isPostgresMode()) { const { projects } = await getDemoState(); return projects.filter((project) => actor.role === "admin" || actor.teamIds.includes(project.teamId)); }
-    const rows = await getPrisma().project.findMany({ where: { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) }, orderBy: { updatedAt: "desc" }, select: { id: true, teamId: true, initiativeId: true, name: true, description: true, state: true, health: true, startDate: true, targetDate: true, progressMode: true, manualProgress: true, computedProgress: true } });
+  async listProjects(actor: TransitionActor, filter?: FilterAst) {
+    if (filter) compileProjectFilter(actor, filter);
+    if (!isPostgresMode()) { const { projects } = await getDemoState(); return projects.filter((project) => (actor.role === "admin" || actor.teamIds.includes(project.teamId)) && (!filter || matchesFilter(project as unknown as Record<string, unknown>, filter))); }
+    const rows = await getPrisma().project.findMany({ where: filter ? compileProjectFilter(actor, filter) : { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) }, orderBy: [{ updatedAt: "desc" }, { id: "desc" }], select: { id: true, teamId: true, initiativeId: true, name: true, description: true, state: true, health: true, startDate: true, targetDate: true, progressMode: true, manualProgress: true, computedProgress: true } });
     return rows.map((row) => ({ id: row.id, name: row.name, summary: textFromJson(row.description), teamId: row.teamId, initiativeId: row.initiativeId ?? undefined, state: row.state as "planned" | "active" | "paused" | "completed" | "cancelled", health: row.health as "on_track" | "at_risk" | "off_track", owner: unassignedPerson, startDate: row.startDate?.toISOString().slice(0, 10) ?? "", targetDate: row.targetDate?.toISOString().slice(0, 10) ?? "", progressMode: row.progressMode, progress: row.progressMode === "manual" ? row.manualProgress ?? 0 : row.computedProgress }));
   },
 
-  async listInitiatives(actor: TransitionActor) {
-    if (!isPostgresMode()) return (await getDemoState()).initiatives;
-    const rows = await getPrisma().initiative.findMany({ where: { workspaceId: actor.workspaceId, archivedAt: null }, include: { projects: { select: { id: true } } }, orderBy: { updatedAt: "desc" } });
+  async listInitiatives(actor: TransitionActor, filter?: FilterAst) {
+    if (filter) compileInitiativeFilter(actor, filter);
+    if (!isPostgresMode()) return (await getDemoState()).initiatives.filter((initiative) => !filter || matchesFilter(initiative as unknown as Record<string, unknown>, filter));
+    const rows = await getPrisma().initiative.findMany({ where: filter ? compileInitiativeFilter(actor, filter) : { workspaceId: actor.workspaceId, archivedAt: null }, include: { projects: { select: { id: true } } }, orderBy: [{ updatedAt: "desc" }, { id: "desc" }] });
     return rows.map((row) => ({ id: row.id, name: row.name, summary: textFromJson(row.description), state: row.state as "planned" | "active" | "completed" | "cancelled", owner: unassignedPerson, startDate: row.startDate?.toISOString().slice(0, 10) ?? "", targetDate: row.targetDate?.toISOString().slice(0, 10) ?? "", progress: row.progressMode === "manual" ? row.manualProgress ?? 0 : row.computedProgress, projectIds: row.projects.map((project) => project.id) }));
   },
 
@@ -117,8 +119,9 @@ export const workRuntime = {
   async listIssues(actor: TransitionActor, input: { query?: string; size: number; cursor?: string; filter?: FilterAst }): Promise<IssueListResult> {
     if (!isPostgresMode()) {
       const visible = await demoVisibleIssues(actor);
+      if (input.filter) compileIssueFilter(actor, input.filter);
       const query = input.query?.toLowerCase();
-      const filtered = (query ? visible.filter((issue) => `${issue.identifier} ${issue.title} ${issue.description}`.toLowerCase().includes(query)) : visible).filter((issue) => !input.filter || input.filter.predicates.every((predicate) => predicate.operator === "eq" ? String((issue as unknown as Record<string, unknown>)[predicate.field] ?? "") === String(predicate.value) : true));
+      const filtered = (query ? visible.filter((issue) => `${issue.identifier} ${issue.title} ${issue.description}`.toLowerCase().includes(query)) : visible).filter((issue) => !input.filter || matchesFilter(issue as unknown as Record<string, unknown>, input.filter));
       const start = input.cursor ? Math.max(0, filtered.findIndex((issue) => issue.id === input.cursor) + 1) : 0;
       const page = filtered.slice(start, start + input.size);
       return { records: page, nextCursor: filtered.length > start + input.size ? page.at(-1)?.id ?? null : null };
