@@ -50,4 +50,10 @@ describe("Kanban OpenAPI contract", () => {
     expect(document.paths["/api/v1/kanban/notification-preferences"]).toEqual(expect.objectContaining({ get: expect.any(Object), patch: expect.any(Object) }));
     expect(document.components.schemas).toHaveProperty("NotificationPreferenceInput");
   });
+
+  it("publishes UI evidence redaction review", () => {
+    const document = curveOpenApiDocument();
+    expect(document.paths["/api/v1/ui-evidence/{id}"]).toEqual(expect.objectContaining({ patch: expect.any(Object) }));
+    expect(document.components.schemas).toHaveProperty("UIEvidenceReviewInput");
+  });
 });

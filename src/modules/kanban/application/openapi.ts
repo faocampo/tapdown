@@ -5,6 +5,7 @@ import { filterAstSchema } from "@/modules/work/application/filter";
 import { demandCreateSchema, demandTriageSchema } from "@/modules/demand/application/schemas";
 import { customerRequestSchema, customerSchema, evidenceSchema } from "@/modules/evidence/application/customer-schemas";
 import { threatFindingReviewSchema } from "@/modules/architecture/application/schemas";
+import { uiEvidenceReviewSchema } from "@/modules/evidence/application/advanced-schemas";
 
 export function curveOpenApiDocument(origin = "http://localhost:3000") {
   return {
@@ -35,6 +36,7 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       "/api/v1/architecture/extract": { post: { operationId: "extractArchitectureSnapshot", summary: "Extract a deterministic graph from repository and deployment evidence" } },
       "/api/v1/architecture/snapshots/{id}/c4": { get: { operationId: "getC4View", summary: "Render an accessible C4 architecture view" } },
       "/api/v1/ui-evidence": { get: { operationId: "listUIEvidence", summary: "List redaction-aware UI evidence" }, post: { operationId: "createUIEvidence", summary: "Capture immutable UI evidence metadata" } },
+      "/api/v1/ui-evidence/{id}": { patch: { operationId: "reviewUIEvidenceRedaction", summary: "Approve or reject UI evidence redaction before downstream use", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/UIEvidenceReviewInput" } } } } } },
       "/api/v1/reports": { get: { operationId: "listReportSnapshots", summary: "List authorized report snapshots" }, post: { operationId: "createReportSnapshot", summary: "Freeze source data for a stakeholder report" } },
       "/api/v1/reports/{id}": { patch: { operationId: "decideOrDeliverReport", summary: "Approve a report or queue idempotent delivery" } },
       "/api/v1/reports/{id}/deliveries": { get: { operationId: "listReportDeliveries", summary: "List persisted report delivery attempts and provider status" } },
@@ -75,6 +77,7 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       CustomerRequestInput: z.toJSONSchema(customerRequestSchema, { unrepresentable: "any" }),
       CustomerEvidenceInput: z.toJSONSchema(evidenceSchema, { unrepresentable: "any" }),
       ThreatFindingReviewInput: z.toJSONSchema(threatFindingReviewSchema, { unrepresentable: "any" }),
+      UIEvidenceReviewInput: z.toJSONSchema(uiEvidenceReviewSchema, { unrepresentable: "any" }),
       ApiError: { type: "object", required: ["error"], properties: { error: { type: "object", required: ["code", "message", "requestId"], properties: { code: { type: "string" }, message: { type: "string" }, requestId: { type: "string" }, details: {} } } } },
     } },
   };

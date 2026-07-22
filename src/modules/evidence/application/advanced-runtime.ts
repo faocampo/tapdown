@@ -1,13 +1,39 @@
 import { createHash } from "node:crypto";
 import { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/lib/db";
-import { assertTeamAccess } from "@/lib/auth/authorization";
+import { assertManager, assertTeamAccess } from "@/lib/auth/authorization";
 import { idempotencyKeyHash } from "@/lib/api";
 import { executeAction } from "@/modules/actions/registry";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
-import { uiAnnotationSchema, uiIssueDraftSchema, visualComparisonSchema } from "./advanced-schemas";
+import { uiAnnotationSchema, uiEvidenceReviewSchema, uiIssueDraftSchema, visualComparisonSchema } from "./advanced-schemas";
 const isPostgresMode = () => process.env.KANBAN_PERSISTENCE_MODE === "postgres";
 function notFound(message: string): never { throw Object.assign(new Error(message), { code: "NOT_FOUND" }); }
+export async function reviewUIEvidence(actor: TransitionActor, evidenceId: string, raw: unknown, requestId: string, idempotencyKey?: string) {
+  const input = uiEvidenceReviewSchema.parse(raw);
+  if (actor.role !== "admin" && actor.role !== "manager") throw Object.assign(new Error("A manager or administrator is required to review UI evidence."), { code: "FORBIDDEN" });
+  if (!isPostgresMode()) return { id: evidenceId, redactionStatus: input.status, reviewReason: input.reason, reviewedBy: actor.userId };
+  const prisma = getPrisma();
+  return prisma.$transaction(async (tx) => {
+    const payloadHash = createHash("sha256").update(JSON.stringify({ evidenceId, input })).digest("hex");
+    if (idempotencyKey) {
+      const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+      if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); }
+    }
+    const evidence = await tx.uIEvidence.findFirst({ where: { id: evidenceId, workspaceId: actor.workspaceId }, select: { id: true, issueId: true, metadata: true } });
+    if (!evidence) notFound("UI evidence was not found.");
+    if (evidence.issueId) {
+      const issue = await tx.issue.findFirst({ where: { id: evidence.issueId, workspaceId: actor.workspaceId }, select: { teamId: true } });
+      if (!issue) notFound("The linked issue was not found.");
+      assertTeamAccess(actor, actor.workspaceId, issue.teamId);
+      assertManager(actor, actor.workspaceId, issue.teamId);
+    }
+    const metadata = evidence.metadata && typeof evidence.metadata === "object" && !Array.isArray(evidence.metadata) ? evidence.metadata as Record<string, unknown> : {};
+    const updated = await tx.uIEvidence.update({ where: { id: evidenceId }, data: { redactionStatus: input.status, metadata: { ...metadata, redactionReview: { status: input.status, reason: input.reason, reviewedBy: actor.userId, reviewedAt: new Date().toISOString() } } as Prisma.InputJsonValue } });
+    await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId: evidence.issueId, actorId: actor.userId, eventType: "ui.evidence.redaction_reviewed", newValue: { evidenceId, status: input.status, reason: input.reason }, requestId } });
+    if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(updated)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+    return updated;
+  });
+}
 export async function createUIAnnotation(actor: TransitionActor, evidenceId: string, raw: unknown, requestId: string, idempotencyKey?: string) {
   const input = uiAnnotationSchema.parse(raw);
   if (!isPostgresMode()) return { id: crypto.randomUUID(), evidenceId, ...input, createdBy: actor.userId };
