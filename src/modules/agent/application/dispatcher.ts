@@ -2,6 +2,12 @@ import { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/lib/db";
 import { getAgentProviderAdapter, redactAgentText } from "../domain/provider";
 import { registerConfiguredAgentAdapters } from "../infrastructure/command-adapter";
+import { approvalClassSchema } from "../application/schemas";
+
+export function requiredApprovalClasses(value: unknown) {
+  if (!Array.isArray(value)) return [] as string[];
+  return [...new Set(value.map((item) => approvalClassSchema.safeParse(item)).filter((result) => result.success).map((result) => result.data))];
+}
 
 export async function dispatchAgentRun(runId: string) {
   if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") return { status: "skipped", reason: "Persistent agent execution is disabled." };
@@ -17,6 +23,19 @@ export async function dispatchAgentRun(runId: string) {
   if (!adapter) return markDispatchFailed(prisma, run.workspaceId, runId, `No adapter is configured for provider ${connection.provider}.`);
   const claimed = await prisma.agentRun.updateMany({ where: { id: runId, workspaceId: run.workspaceId, state: "queued" }, data: { state: "provisioning" } });
   if (!claimed.count) return { status: "already_claimed" };
+  const requiredApprovals = requiredApprovalClasses(policy.approvalClasses);
+  if (requiredApprovals.length) {
+    await prisma.$transaction(async (tx) => {
+      const existing = await tx.agentApproval.findMany({ where: { workspaceId: run.workspaceId, runId, status: "pending" }, select: { class: true } });
+      const existingClasses = new Set(existing.map((approval) => approval.class));
+      const missing = requiredApprovals.filter((approvalClass) => !existingClasses.has(approvalClass as never));
+      if (missing.length) await tx.agentApproval.createMany({ data: missing.map((approvalClass) => ({ workspaceId: run.workspaceId, runId, class: approvalClass as never, scope: { source: "execution_policy", policyId: policy.id } as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 15 * 60_000) })) });
+      await tx.agentRun.update({ where: { id: runId }, data: { state: "awaiting_approval" } });
+      const sequence = (await tx.agentRunEvent.aggregate({ where: { runId }, _max: { sequence: true } }))._max.sequence ?? 0;
+      await tx.agentRunEvent.create({ data: { workspaceId: run.workspaceId, runId, sequence: sequence + 1, type: "approval.policy_gate", payload: { classes: requiredApprovals, policyId: policy.id } as Prisma.InputJsonValue, actorId: run.requestedBy } });
+    });
+    return { status: "awaiting_approval", classes: requiredApprovals };
+  }
   let handle;
   try {
     await appendRunEvent(prisma, run.workspaceId, runId, "run.provisioning", { provider: connection.provider });

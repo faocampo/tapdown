@@ -196,7 +196,13 @@ export async function decideAgentApproval(actor: TransitionActor, approvalId: st
     const sequence = (await tx.agentRunEvent.aggregate({ where: { runId: approval.runId }, _max: { sequence: true } }))._max.sequence ?? 0;
     await tx.agentRunEvent.create({ data: { workspaceId: actor.workspaceId, runId: approval.runId, sequence: sequence + 1, type: `approval.${decision}`, payload: { approvalId, reason, requestId }, actorId: actor.userId } });
     if (decision === "rejected") await tx.agentRun.update({ where: { id: approval.runId }, data: { state: "cancelled", finishedAt: new Date(), failureReason: reason } });
-    else await tx.agentRun.update({ where: { id: approval.runId, state: "awaiting_approval" }, data: { state: "running" } });
+    else {
+      const pending = await tx.agentApproval.count({ where: { runId: approval.runId, workspaceId: actor.workspaceId, status: "pending" } });
+      if (!pending) {
+        await tx.agentRun.update({ where: { id: approval.runId, state: "awaiting_approval" }, data: { state: "queued" } });
+        await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "agent.run.queued", aggregateType: "agent_run", aggregateId: approval.runId, payload: { runId: approval.runId, resumedAfterApproval: true }, deduplicationKey: `agent-run-resume:${approval.runId}:${approval.id}` } });
+      }
+    }
     if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(updated)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
     return updated;
   });
