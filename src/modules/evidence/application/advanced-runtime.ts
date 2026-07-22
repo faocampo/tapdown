@@ -30,6 +30,18 @@ export async function createUIAnnotation(actor: TransitionActor, evidenceId: str
     return annotation;
   });
 }
+export async function listUIAnnotations(actor: TransitionActor, evidenceId: string) {
+  if (!isPostgresMode()) return [];
+  const prisma = getPrisma();
+  const evidence = await prisma.uIEvidence.findFirst({ where: { id: evidenceId, workspaceId: actor.workspaceId }, select: { id: true, issueId: true, createdBy: true } });
+  if (!evidence) notFound("UI evidence was not found.");
+  if (actor.role !== "admin" && evidence.createdBy !== actor.userId) {
+    if (!evidence.issueId) throw Object.assign(new Error("You do not have permission to read annotations for this evidence."), { code: "FORBIDDEN" });
+    const issue = await prisma.issue.findFirst({ where: { id: evidence.issueId, workspaceId: actor.workspaceId, teamId: { in: actor.teamIds } }, select: { id: true } });
+    if (!issue) throw Object.assign(new Error("You do not have permission to read annotations for this evidence."), { code: "FORBIDDEN" });
+  }
+  return prisma.uIAnnotation.findMany({ where: { workspaceId: actor.workspaceId, evidenceId }, orderBy: { createdAt: "asc" }, take: 100 });
+}
 export async function createVisualComparison(actor: TransitionActor, raw: unknown, requestId: string, idempotencyKey?: string) {
   const input = visualComparisonSchema.parse(raw);
   if (!isPostgresMode()) return { id: crypto.randomUUID(), ...input, outcome: input.pixelDifference <= input.thresholdPercent ? "passed" : "needs_review" };

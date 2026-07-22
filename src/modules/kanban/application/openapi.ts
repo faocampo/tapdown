@@ -43,7 +43,7 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       "/api/v1/initiatives": { post: { operationId: "createInitiative", summary: "Create an initiative" } },
       "/api/v1/initiatives/{id}": { get: { operationId: "getInitiative", summary: "Read an initiative" }, patch: { operationId: "updateInitiative", summary: "Update an initiative with optimistic concurrency" } },
       "/api/v1/issues/{id}/architecture-links": { post: { operationId: "linkIssueArchitecture", summary: "Associate an issue with an architecture component" } },
-      "/api/v1/ui-evidence/{id}/annotations": { post: { operationId: "annotateUIEvidence", summary: "Add a scoped UI evidence annotation" } },
+      "/api/v1/ui-evidence/{id}/annotations": { get: { operationId: "listUIEvidenceAnnotations", summary: "List authorized UI evidence annotations" }, post: { operationId: "annotateUIEvidence", summary: "Add a scoped UI evidence annotation" } },
       "/api/v1/ui-evidence/comparisons": { post: { operationId: "compareUIEvidence", summary: "Record a visual and accessibility comparison" } },
       "/api/v1/ui-evidence/{id}/issue-draft": { post: { operationId: "draftIssueFromUIEvidence", summary: "Draft or confirm an issue from approved UI evidence" } },
       "/api/v1/demand": { get: { operationId: "listDemand", summary: "List authorized demand inbox items" }, post: { operationId: "createDemand", summary: "Capture an append-only demand item" } },

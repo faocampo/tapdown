@@ -16,4 +16,9 @@ describe("Kanban OpenAPI contract", () => {
     expect(document.paths["/api/v1/customer-requests"]).toEqual(expect.objectContaining({ get: expect.any(Object), post: expect.any(Object) }));
     expect(document.components.schemas).toEqual(expect.objectContaining({ CustomerInput: expect.any(Object), CustomerRequestInput: expect.any(Object), CustomerEvidenceInput: expect.any(Object) }));
   });
+
+  it("publishes the annotation read contract", () => {
+    const document = curveOpenApiDocument();
+    expect(document.paths["/api/v1/ui-evidence/{id}/annotations"]).toEqual(expect.objectContaining({ get: expect.any(Object), post: expect.any(Object) }));
+  });
 });
