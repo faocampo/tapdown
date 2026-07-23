@@ -372,6 +372,7 @@ function ShortcutHelpDialog({ onClose }: { onClose: () => void }) {
     { keys: "/", action: "Search workspace and actions" },
     { keys: "G then I", action: "Open Issues" },
     { keys: "G then R", action: "Open Roadmap" },
+    { keys: "?", action: "Show keyboard shortcuts" },
     { keys: "Esc", action: "Close the current dialog or drawer" },
   ];
   return <div className="overlay" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby="keyboard-shortcuts-title"><header className="modal-header"><Command size={16} /><h2 id="keyboard-shortcuts-title">Keyboard shortcuts</h2><button ref={closeButton} type="button" className="icon-button" onClick={onClose} aria-label="Close keyboard shortcuts"><X size={16} /></button></header><div className="modal-body"><p className="property-hint">Workspace commands are inactive while you are typing in a field or editable area.</p><dl style={{ display: "grid", gridTemplateColumns: "minmax(130px, auto) 1fr", gap: "10px 16px", margin: "16px 0 0" }}>{shortcuts.map((shortcut) => <div style={{ display: "contents" }} key={shortcut.keys}><dt><kbd>{shortcut.keys}</kbd></dt><dd style={{ margin: 0 }}>{shortcut.action}</dd></div>)}</dl></div><footer className="modal-footer"><Button variant="secondary" type="button" onClick={onClose}>Close</Button></footer></section></div>;

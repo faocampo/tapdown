@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isTextEntryTarget, resolveWorkspaceHotkey } from "./workspace-hotkeys";
+import { hasTextEntryFocus, isTextEntryTarget, resolveWorkspaceHotkey } from "./workspace-hotkeys";
 
 function keyEvent(key: string, target: EventTarget | null, options: Partial<KeyboardEvent> = {}) {
   return { key, target, altKey: false, ctrlKey: false, isComposing: false, metaKey: false, repeat: false, shiftKey: false, ...options } as Pick<KeyboardEvent, "altKey" | "ctrlKey" | "isComposing" | "key" | "metaKey" | "repeat" | "shiftKey" | "target">;
@@ -20,14 +20,28 @@ describe("workspace hotkeys", () => {
   it("does not intercept text entry controls or editable descendants", () => {
     const input = document.createElement("input");
     const textarea = document.createElement("textarea");
+    const select = document.createElement("select");
     const editable = document.createElement("div"); editable.setAttribute("contenteditable", "true");
     const editableChild = document.createElement("span"); editable.append(editableChild);
     const textbox = document.createElement("div"); textbox.setAttribute("role", "textbox");
-    for (const target of [input, textarea, editableChild, textbox]) {
+    for (const target of [input, textarea, select, editableChild, textbox]) {
       expect(isTextEntryTarget(target)).toBe(true);
       expect(resolveWorkspaceHotkey(keyEvent("c", target), null, 100)).toEqual({ nextSequence: null });
       expect(resolveWorkspaceHotkey(keyEvent("k", target, { ctrlKey: true }), null, 100)).toEqual({ nextSequence: null });
     }
+  });
+
+  it("uses the focused element even when the event target is a non-editable ancestor", () => {
+    const input = document.createElement("input");
+    document.body.append(input);
+    input.focus();
+
+    expect(hasTextEntryFocus(document.body)).toBe(true);
+    expect(resolveWorkspaceHotkey(keyEvent("c", document.body), null, 100)).toEqual({ nextSequence: null });
+    expect(resolveWorkspaceHotkey(keyEvent("/", document.body), null, 100)).toEqual({ nextSequence: null });
+    expect(resolveWorkspaceHotkey(keyEvent("k", document.body, { metaKey: true }), null, 100)).toEqual({ nextSequence: null });
+
+    input.remove();
   });
 
   it("ignores composing, repeated, modified, and expired navigation input", () => {

@@ -20,8 +20,15 @@ export function isTextEntryTarget(target: EventTarget | null) {
   return false;
 }
 
+export function hasTextEntryFocus(
+  eventTarget: EventTarget | null,
+  activeElement: EventTarget | null = typeof document === "undefined" ? null : document.activeElement,
+) {
+  return isTextEntryTarget(eventTarget) || isTextEntryTarget(activeElement);
+}
+
 export function resolveWorkspaceHotkey(event: KeyboardInput, sequence: WorkspaceHotkeySequence, now = Date.now()): WorkspaceHotkeyResult {
-  if (event.isComposing || event.repeat || event.altKey || isTextEntryTarget(event.target)) return { nextSequence: null };
+  if (event.isComposing || event.repeat || event.altKey || hasTextEntryFocus(event.target)) return { nextSequence: null };
 
   const key = event.key.toLowerCase();
   const hasCommandModifier = event.metaKey || event.ctrlKey;
