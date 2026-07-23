@@ -113,11 +113,11 @@ kbd { border: 1px solid var(--border-strong); background: white; border-radius: 
 .toolbar-divider { width: 1px; height: 20px; background: var(--border); margin: 0 2px; }
 .toolbar-count { margin-left: auto; color: var(--faint); font-size: 11px; }
 .issue-table { border: 1px solid var(--border); background: var(--surface); border-radius: 0 0 10px 10px; overflow: hidden; }
-.issue-group-header { height: 42px; display: flex; align-items: center; gap: 8px; padding: 0 13px; border-top: 1px solid var(--border); background: #fbfbfc; font-size: 12px; font-weight: 600; }
+.issue-group-header { height: 42px; display: flex; align-items: center; gap: 8px; padding: 0 13px; border-top: 1px solid var(--border); background: #fbfbfc; font-size: 13px; font-weight: 600; }
 .issue-group-header:first-child { border-top: 0; }
 .issue-group-header span:last-child { color: var(--faint); font-weight: 400; }
-.issue-row { display: grid; grid-template-columns: 26px 82px minmax(240px, 1fr) 120px 100px 36px 74px 80px; min-height: 46px; align-items: center; gap: 10px; padding: 0 13px; border-top: 1px solid var(--border); background: white; cursor: pointer; transition: background .15s; }
-.issue-row.has-checkbox { grid-template-columns: 26px 26px 82px minmax(240px, 1fr) 120px 100px 36px 74px 80px; }
+.issue-row { display: grid; grid-template-columns: 26px 78px minmax(320px, 1fr) 110px 90px 34px 74px 80px; min-height: 48px; align-items: center; gap: 10px; padding: 0 13px; border-top: 1px solid var(--border); background: white; cursor: pointer; transition: background .15s; }
+.issue-row.has-checkbox { grid-template-columns: 26px 26px 78px minmax(320px, 1fr) 110px 90px 34px 74px 80px; }
 .issue-row:hover { background: #fafafd; }
 .issue-row.selected { background: #f0f0ff; box-shadow: inset 3px 0 0 var(--accent); }
 .issue-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
