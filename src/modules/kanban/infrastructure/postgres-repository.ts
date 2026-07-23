@@ -14,6 +14,25 @@ import { assertManager, assertTeamAccess, effectiveTeamRole } from "@/lib/auth/a
 
 type DbClient = ReturnType<typeof getPrisma> | Prisma.TransactionClient;
 
+/**
+ * Validate user references before persisting a cross-object Kanban record.
+ * Foreign keys on these denormalized actor fields cannot encode workspace
+ * membership, so the check must happen against the same transaction/client
+ * that performs the write.
+ */
+type WorkspaceMembershipReader = { membership: { findMany: (...args: never[]) => PromiseLike<Array<{ userId: string }>> } };
+
+export async function assertActiveWorkspaceMembers(client: WorkspaceMembershipReader, workspaceId: string, userIds: Array<string | undefined>, label: string) {
+  const uniqueIds = [...new Set(userIds.filter((id): id is string => Boolean(id)))];
+  if (!uniqueIds.length) return;
+  const memberships = await client.membership.findMany({
+    where: { workspaceId, userId: { in: uniqueIds }, status: "active" },
+    select: { userId: true },
+  } as never);
+  const found = new Set(memberships.map((membership) => membership.userId));
+  if (found.size !== uniqueIds.length) throw new KanbanError("FORBIDDEN", `${label} must be an active member of this workspace.`);
+}
+
 async function loadCapacityProjection(client: DbClient, workspaceId: string, teamId: string): Promise<CapacityProjection[]> {
   const rows = await client.$queryRaw<Array<{ effectiveStateId: string; classOfService: string; count: number | bigint }>>(Prisma.sql`
     select coalesce(i.blocked_from_state_id, i.state_id)::text as "effectiveStateId",
@@ -250,6 +269,8 @@ export class PostgresKanbanRepository {
     const team = teamId ? await prisma.team.findFirst({ where: { id: teamId, workspaceId: actor.workspaceId, isArchived: false }, select: { id: true, workflowId: true } }) : null;
     if (teamId && !team) throw new KanbanError("FORBIDDEN", "The cadence team is not available in this workspace.");
     if (team && workflowId && team.workflowId !== workflowId) throw new KanbanError("KANBAN_POLICY_INVALID", "The cadence team and workflow do not match.");
+    const participants = Array.isArray(input.participants) ? input.participants.filter((id): id is string => typeof id === "string") : [];
+    await assertActiveWorkspaceMembers(prisma, actor.workspaceId, [input.facilitatorId as string | undefined, ...participants], "Cadence participants");
     const row = await prisma.kanbanCadenceDefinition.create({ data: { workspaceId: actor.workspaceId, teamId, workflowId, type: input.type as never, name: input.title as string, frequency: input.frequency as string, nextReviewAt: new Date(input.nextReviewAt as string), requiredMetrics: input.requiredMetrics as Prisma.InputJsonValue, savedFilters: {}, defaultAgenda: input.agenda as Prisma.InputJsonValue, facilitatorId: input.facilitatorId as string, participantIds: input.participants as Prisma.InputJsonValue, slackChannelId: input.slackChannelId as string | undefined, reminderLeadSeconds: input.reminderLeadSeconds as number } });
     await getPrisma().activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "kanban.cadence.created", newValue: { cadenceId: row.id }, requestId: crypto.randomUUID() } }); return row;
   }
@@ -270,7 +291,13 @@ export class PostgresKanbanRepository {
   async completeReview(id: string, actor: TransitionActor) { const prisma = getPrisma(); const row = await prisma.kanbanReviewSession.findFirst({ where: { id, workspaceId: actor.workspaceId } }); if (!row) throw new KanbanError("KANBAN_POLICY_INVALID", "Review was not found."); const cadence = await prisma.kanbanCadenceDefinition.findFirst({ where: { id: row.cadenceId, workspaceId: actor.workspaceId }, select: { teamId: true, workflowId: true } }); if (!cadence) throw new KanbanError("KANBAN_POLICY_INVALID", "The review cadence was not found."); await authorizeScopedManager(prisma, actor, cadence.teamId, cadence.workflowId, "review.manage"); return prisma.kanbanReviewSession.update({ where: { id }, data: { status: "completed", completedAt: new Date() } }); }
 
   async listExperiments(actor: TransitionActor) { const prisma = getPrisma(); const workflowIds = actor.role === "admin" ? undefined : (await prisma.team.findMany({ where: { workspaceId: actor.workspaceId, id: { in: actor.teamIds }, isArchived: false, workflowId: { not: null } }, select: { workflowId: true } })).map((team) => team.workflowId!).filter(Boolean); return prisma.kanbanExperiment.findMany({ where: { workspaceId: actor.workspaceId, workflowId: workflowIds ? { in: workflowIds } : undefined }, orderBy: { createdAt: "desc" } }); }
-  async createExperiment(input: Record<string, unknown>, actor: TransitionActor) { const prisma = getPrisma(); await authorizeScopedManager(prisma, actor, undefined, input.workflowId as string, "experiment.manage"); const now = new Date(); return prisma.kanbanExperiment.create({ data: { workspaceId: actor.workspaceId, workflowId: input.workflowId as string, title: input.title as string, problemStatement: input.problem as string, hypothesis: input.hypothesis as string, baselineStart: new Date((input.baselineStart as string | undefined) ?? now), baselineEnd: new Date((input.baselineEnd as string | undefined) ?? now), baselineMetrics: input.baseline as Prisma.InputJsonValue, proposedChange: (input.proposedChange ?? {}) as Prisma.InputJsonValue, targetResult: JSON.stringify(input.target), startDate: now, reviewDate: new Date(input.reviewAt as string), ownerId: input.ownerId as string } }); }
+  async createExperiment(input: Record<string, unknown>, actor: TransitionActor) {
+    const prisma = getPrisma();
+    await authorizeScopedManager(prisma, actor, undefined, input.workflowId as string, "experiment.manage");
+    await assertActiveWorkspaceMembers(prisma, actor.workspaceId, [input.ownerId as string | undefined], "Experiment owner");
+    const now = new Date();
+    return prisma.kanbanExperiment.create({ data: { workspaceId: actor.workspaceId, workflowId: input.workflowId as string, title: input.title as string, problemStatement: input.problem as string, hypothesis: input.hypothesis as string, baselineStart: new Date((input.baselineStart as string | undefined) ?? now), baselineEnd: new Date((input.baselineEnd as string | undefined) ?? now), baselineMetrics: input.baseline as Prisma.InputJsonValue, proposedChange: (input.proposedChange ?? {}) as Prisma.InputJsonValue, targetResult: JSON.stringify(input.target), startDate: now, reviewDate: new Date(input.reviewAt as string), ownerId: input.ownerId as string } });
+  }
   async updateExperiment(id: string, input: Record<string, unknown>, actor: TransitionActor) { const prisma = getPrisma(); const row = await prisma.kanbanExperiment.findFirst({ where: { id, workspaceId: actor.workspaceId } }); if (!row) throw new KanbanError("KANBAN_POLICY_INVALID", "Experiment was not found."); await authorizeScopedManager(prisma, actor, undefined, row.workflowId, "experiment.manage"); return prisma.kanbanExperiment.update({ where: { id }, data: { status: input.status as never, resultSnapshot: input.resultSnapshot as Prisma.InputJsonValue | undefined, conclusion: input.conclusion as string | undefined } }); }
 
   async forecast(input: { teamId: string; workflowId: string; classOfService?: ClassOfService; mode: "items_by_date" | "date_for_items"; historyDays: number; simulations: number; seed: number; horizonDays?: number; itemCount?: number }, actor: TransitionActor) {
