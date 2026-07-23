@@ -116,6 +116,33 @@ describe("workload runtime environment", () => {
     expect(() => getRuntimeEnvironment({ ...validProductionWeb, DB_TRANSACTION_TIMEOUT_MS: "99" })).toThrowError(RuntimeConfigurationError);
   });
 
+  it("validates bounded worker execution and lease-drain configuration", () => {
+    const environment = getWorkerRuntimeEnvironment({
+      ...validProductionWorker,
+      WORKER_ID: "curve-worker.pod-1:42",
+      WORKER_HEARTBEAT_FILE: "/tmp/curve-worker-heartbeat",
+      WORKER_BATCH_SIZE: "25",
+      WORKER_CONCURRENCY: "4",
+      WORKER_LEASE_SECONDS: "60",
+      WORKER_SHUTDOWN_GRACE_MS: "30000",
+    });
+    expect(environment).toMatchObject({
+      WORKER_ID: "curve-worker.pod-1:42",
+      WORKER_BATCH_SIZE: 25,
+      WORKER_CONCURRENCY: 4,
+      WORKER_LEASE_SECONDS: 60,
+      WORKER_SHUTDOWN_GRACE_MS: 30_000,
+      WORKER_MAX_ATTEMPTS: 8,
+    });
+    expect(() => getWorkerRuntimeEnvironment({ ...validProductionWorker, WORKER_ID: "bad worker id" })).toThrowError(RuntimeConfigurationError);
+    expect(() => getWorkerRuntimeEnvironment({ ...validProductionWorker, WORKER_CONCURRENCY: "0" })).toThrowError(RuntimeConfigurationError);
+    expect(() => getWorkerRuntimeEnvironment({
+      ...validProductionWorker,
+      WORKER_LEASE_SECONDS: "30",
+      WORKER_SHUTDOWN_GRACE_MS: "30000",
+    })).toThrowError(expect.objectContaining({ issues: expect.arrayContaining(["WORKER_LEASE_SECONDS_GT_WORKER_SHUTDOWN_GRACE_MS"]) }));
+  });
+
   it("reports only configuration field names and never secret values", () => {
     const secret = "secret-never-leak";
     try {

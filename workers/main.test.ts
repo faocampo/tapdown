@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RuntimeConfigurationError } from "@/lib/env";
-import { requestWorkerShutdown, runWorkerLoop } from "./main";
+import { requestWorkerShutdown, resolveWorkerInstanceId, runWorkerLoop } from "./main";
 
 describe("worker loop", () => {
   beforeEach(() => {
@@ -16,14 +16,35 @@ describe("worker loop", () => {
   it("polls and stops when shutdown is requested", async () => {
     let polls = 0;
     let heartbeats = 0;
+    let pollInput: { workerId: string; batchSize: number; concurrency: number; leaseSeconds: number; maxAttempts: number } | undefined;
     await runWorkerLoop({
-      poll: async () => { polls += 1; requestWorkerShutdown(); return 1; },
+      poll: async (input) => { pollInput = input; polls += 1; requestWorkerShutdown(); return 1; },
       wait: async () => undefined,
       heartbeat: () => { heartbeats += 1; },
       schedule: async () => undefined,
     });
     expect(polls).toBe(1);
     expect(heartbeats).toBe(1);
+    expect(pollInput).toMatchObject({
+      batchSize: 50,
+      concurrency: 5,
+      leaseSeconds: 60,
+      maxAttempts: 8,
+    });
+    expect(pollInput?.workerId).toMatch(/^[A-Za-z0-9_.:-]{1,128}$/);
+  });
+
+  it("interrupts an idle poll wait so shutdown does not wait for the next interval", async () => {
+    vi.stubEnv("WORKER_POLL_INTERVAL_MS", "60000");
+    const startedAt = Date.now();
+    const result = runWorkerLoop({
+      poll: async () => 0,
+      heartbeat: () => undefined,
+      schedule: async () => undefined,
+    });
+    setTimeout(requestWorkerShutdown, 5);
+    await result;
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
   });
 
   it("fails before polling when worker configuration is missing", async () => {
@@ -32,5 +53,11 @@ describe("worker loop", () => {
     const poll = vi.fn().mockResolvedValue(0);
     await expect(runWorkerLoop({ poll, schedule: async () => undefined })).rejects.toBeInstanceOf(RuntimeConfigurationError);
     expect(poll).not.toHaveBeenCalled();
+  });
+
+  it("uses a validated configured identity or one stable process-unique identity", () => {
+    expect(resolveWorkerInstanceId("worker.pod-1:42")).toBe("worker.pod-1:42");
+    expect(resolveWorkerInstanceId()).toBe(resolveWorkerInstanceId());
+    expect(resolveWorkerInstanceId()).toMatch(/^[A-Za-z0-9_.:-]{1,128}$/);
   });
 });

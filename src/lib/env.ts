@@ -3,6 +3,14 @@ import { z } from "zod";
 const optionalString = z.preprocess((value) => value === "" ? undefined : value, z.string().trim().min(1).optional());
 const optionalUrl = z.preprocess((value) => value === "" ? undefined : value, z.string().url().optional());
 const optionalUuid = z.preprocess((value) => value === "" ? undefined : value, z.string().uuid().optional());
+const optionalWorkerId = z.preprocess(
+  (value) => value === "" ? undefined : value,
+  z.string().trim().regex(/^[A-Za-z0-9_.:-]{1,128}$/).optional(),
+);
+const optionalAbsolutePath = z.preprocess(
+  (value) => value === "" ? undefined : value,
+  z.string().trim().max(1_024).regex(/^\/.+/).optional(),
+);
 
 export const runtimeRoles = ["web", "worker", "migration"] as const;
 export type RuntimeRole = (typeof runtimeRoles)[number];
@@ -34,8 +42,15 @@ const runtimeEnvironmentSchema = z.object({
   CURVE_AGENT_EXECUTABLE: optionalString,
   CURVE_AGENT_ALLOWED_ROOT: optionalString,
   CURVE_AGENT_ARTIFACT_ROOT: optionalString,
-  WORKER_ID: optionalString,
-  WORKER_HEARTBEAT_FILE: optionalString,
+  WORKER_ID: optionalWorkerId,
+  WORKER_HEARTBEAT_FILE: optionalAbsolutePath,
+  WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(100).max(60_000).default(1_000),
+  WORKER_BATCH_SIZE: z.coerce.number().int().min(1).max(500).default(50),
+  WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(5),
+  WORKER_LEASE_SECONDS: z.coerce.number().int().min(5).max(900).default(60),
+  WORKER_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(100).default(8),
+  WORKER_SHUTDOWN_GRACE_MS: z.coerce.number().int().min(1_000).max(300_000).default(30_000),
+  WORKER_SCHEDULE_INTERVAL_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(60_000),
   DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
   DB_POOL_IDLE_TIMEOUT_MS: z.coerce.number().int().min(0).max(300_000).default(10_000),
   DB_POOL_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(60_000).default(5_000),
@@ -146,6 +161,9 @@ function validateRuntime(environment: RuntimeEnvironment, expectedRole: RuntimeR
   if (expectedRole === "worker") {
     if (environment.CURVE_DEMO_MODE) issues.push("CURVE_DEMO_MODE=false");
     if (environment.KANBAN_PERSISTENCE_MODE !== "postgres") issues.push("KANBAN_PERSISTENCE_MODE=postgres");
+    if (environment.WORKER_LEASE_SECONDS * 1_000 <= environment.WORKER_SHUTDOWN_GRACE_MS) {
+      issues.push("WORKER_LEASE_SECONDS_GT_WORKER_SHUTDOWN_GRACE_MS");
+    }
     const selected = environment.DATABASE_URL_WORKER ?? (environment.NODE_ENV === "production" ? undefined : environment.DATABASE_URL);
     const issue = databaseIssue(selected, "DATABASE_URL_WORKER", true);
     if (issue) issues.push(issue);

@@ -29,6 +29,32 @@ describe("database RLS request context", () => {
     resetDbRequestContextForTests();
   });
 
+  it("delays a callback-style pooled query result until claims have been cleared", async () => {
+    const calls: string[] = [];
+    const query = vi.fn((input: unknown) => {
+      const text = typeof input === "string" ? input : (input as { text: string }).text;
+      calls.push(text);
+      return Promise.resolve({ rows: [], rowCount: 0, command: "SELECT", oid: 0, fields: [] });
+    });
+    const client = wrapPoolClientForRls({ query } as unknown as PoolClient);
+
+    await runWithDbRequestContext({ workspaceId: "22222222-2222-4222-8222-222222222222" }, () => new Promise<void>((resolve, reject) => {
+      client.query("select 1", (error) => {
+        if (error) reject(error);
+        else {
+          calls.push("callback");
+          resolve();
+        }
+      });
+    }));
+
+    expect(calls[0]).toContain("request.workspace_id");
+    expect(calls[1]).toBe("select 1");
+    expect(calls[2]).toContain("set_config('request.jwt.claims', '', false)");
+    expect(calls[3]).toBe("callback");
+    resetDbRequestContextForTests();
+  });
+
   it("keeps claims transaction-local until commit and clears them afterward", async () => {
     const { client, calls } = fakeClient();
     await runWithDbRequestContext({ userId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" }, async () => {

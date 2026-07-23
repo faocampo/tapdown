@@ -850,6 +850,7 @@ model OutboxEvent {
   status           OutboxStatus @default(pending)
   attempts         Int          @default(0)
   leasedUntil      DateTime?    @map("leased_until")
+  leaseOwner       String?      @map("lease_owner")
   availableAt      DateTime     @default(now()) @map("available_at")
   processedAt      DateTime?    @map("processed_at")
   lastError        String?      @map("last_error")
@@ -857,6 +858,7 @@ model OutboxEvent {
   createdAt        DateTime     @default(now()) @map("created_at")
 
   @@index([status, availableAt])
+  @@index([status, leasedUntil, attempts])
   @@index([workspaceId, createdAt])
   @@map("outbox_events")
 }

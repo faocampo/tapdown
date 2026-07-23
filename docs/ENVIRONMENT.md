@@ -14,6 +14,9 @@ Curve promotes the same immutable container from staging to production. Each env
 | `DB_POOL_MAX`, `DB_POOL_IDLE_TIMEOUT_MS`, `DB_POOL_CONNECTION_TIMEOUT_MS` | Server and worker | PostgreSQL pool bounds and connection timeouts | On capacity changes |
 | `DB_TRANSACTION_MAX_WAIT_MS`, `DB_TRANSACTION_TIMEOUT_MS`, `DB_TRANSACTION_RETRY_LIMIT` | Server and worker | Transaction budgets and serialization retry policy | On contention changes |
 | `DB_SLOW_QUERY_MS`, `OBSERVABILITY_SLOW_REQUEST_MS` | Server and worker | Structured slow-operation telemetry thresholds | When performance targets change |
+| `WORKER_ID`, `WORKER_HEARTBEAT_FILE` | Worker only | Unique lease owner identity and workload probe state | Per worker instance/deployment |
+| `WORKER_POLL_INTERVAL_MS`, `WORKER_BATCH_SIZE`, `WORKER_CONCURRENCY` | Worker only | Bounded claim and execution throughput | On queue capacity changes |
+| `WORKER_LEASE_SECONDS`, `WORKER_MAX_ATTEMPTS`, `WORKER_SHUTDOWN_GRACE_MS`, `WORKER_SCHEDULE_INTERVAL_MS` | Worker only | Lease recovery, retry exhaustion, graceful drain, and scheduled-scan timing | On worker reliability policy changes |
 | `CURVE_USER_REQUESTS_PER_MINUTE`, `CURVE_WORKSPACE_REQUESTS_PER_MINUTE`, `CURVE_INTEGRATION_REQUESTS_PER_MINUTE` | Server | Durable per-user, per-workspace, and per-integration request ceilings; source-IP ceilings are enforced at the request boundary | When traffic policy changes |
 | `SUPABASE_SERVICE_ROLE_KEY` | Server only | Platform security | Quarterly and after exposure |
 | `APP_ENCRYPTION_KEY` | Server only, KMS managed | Security | Annual cryptographic rotation |

@@ -1,6 +1,5 @@
-FROM node:22-alpine AS runtime
+FROM node:22-alpine@sha256:16e22a550f3863206a3f701448c45f7912c6896a62de43add43bb9c86130c3e2 AS build
 WORKDIR /app
-ENV NODE_ENV=production CURVE_RUNTIME_ROLE=worker
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY prisma ./prisma
@@ -8,6 +7,17 @@ COPY prisma.config.ts tsconfig.json tsconfig.worker.json ./
 COPY src ./src
 COPY workers ./workers
 RUN npm run prisma:generate
+RUN npm prune --omit=dev
+
+FROM node:22-alpine@sha256:16e22a550f3863206a3f701448c45f7912c6896a62de43add43bb9c86130c3e2 AS runtime
+WORKDIR /app
+ENV NODE_ENV=production CURVE_RUNTIME_ROLE=worker
+COPY --from=build /app/package.json /app/package-lock.json ./
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/prisma ./prisma
+COPY --from=build /app/prisma.config.ts /app/tsconfig.json /app/tsconfig.worker.json ./
+COPY --from=build /app/src ./src
+COPY --from=build /app/workers ./workers
 RUN addgroup --system --gid 1001 curve && adduser --system --uid 1001 --ingroup curve curve
 USER curve
 CMD ["npm", "run", "worker"]

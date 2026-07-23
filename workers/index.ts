@@ -1,9 +1,10 @@
 import { Prisma } from "@/generated/prisma/client";
 import { evaluateAdditionalFlowSignals } from "@/modules/kanban/domain/signals";
 import { ingestIntegrationDemandSignal } from "@/modules/integrations/demand-ingestion";
+import { sanitizeWorkerDiagnostic } from "./diagnostics";
 
 export interface Job<T = unknown> { id: string; type: string; attempt: number; workspaceId: string; payload: T }
-export interface JobContext { log: (event: Record<string, unknown>) => void; markCompleted: (id: string) => Promise<void>; markFailed: (id: string, error: string, retryAt?: Date) => Promise<void>; enqueue?: (job: Omit<Job, "attempt">) => Promise<void> }
+export interface JobContext { log: (event: Record<string, unknown>) => void; markCompleted: (id: string) => Promise<void>; markFailed: (id: string, error: string, retryAt?: Date) => Promise<void>; enqueue?: (job: Omit<Job, "attempt">) => Promise<void>; maxAttempts?: number }
 
 export function resolveNotificationRecipients(input: { userIds: string[]; teamId: string; preferences: Array<{ userId: string; scopeKey: string; enabled: boolean }> }) {
   const userIds = [...new Set(input.userIds)];
@@ -271,9 +272,9 @@ export async function processJob(job: Job, context: JobContext) {
   if (!handler) { await context.markFailed(job.id, `Unknown job type: ${job.type}`); return; }
   try { await handler(job, context); await context.markCompleted(job.id); }
   catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown worker error";
-    const retryAt = job.attempt < 8 ? new Date(Date.now() + Math.min(300_000, 1_000 * 2 ** job.attempt)) : undefined;
-    await context.markFailed(job.id, message, retryAt);
+    const maximumAttempts = context.maxAttempts ?? 8;
+    const retryAt = job.attempt < maximumAttempts ? new Date(Date.now() + Math.min(300_000, 1_000 * 2 ** Math.max(0, job.attempt))) : undefined;
+    await context.markFailed(job.id, sanitizeWorkerDiagnostic(error), retryAt);
   }
 }
 
