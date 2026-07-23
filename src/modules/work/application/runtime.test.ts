@@ -63,4 +63,18 @@ describe("work runtime", () => {
       await expect(workRuntime.editComment(actor, "issue-1", "c2", "   ", "key-3")).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
     });
   });
+
+  describe("updateInitiative", () => {
+    it("updates an initiative for an admin", async () => {
+      const before = await workRuntime.getInitiative(actor, "i1");
+      const updated = await workRuntime.updateInitiative(actor, "i1", before.version ?? 1, { name: "Renamed initiative", description: "Updated description", state: "active", targetDate: "2026-12-31", manualProgress: 75 }, "key");
+      expect(updated.name).toBe("Renamed initiative");
+      expect(updated.state).toBe("active");
+      expect(updated.progress).toBe(75);
+    });
+
+    it("rejects initiative updates for a member", async () => {
+      await expect(workRuntime.updateInitiative({ ...actor, role: "member" }, "i1", 1, { name: "Renamed" }, "key")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    });
+  });
 });
