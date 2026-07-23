@@ -39,6 +39,10 @@ export const flowMetricsQuerySchema = z.object({
   workflowId: z.string().optional(), projectId: z.string().optional(), classOfService: classOfServiceSchema.optional(),
   from: z.coerce.date().optional(), to: z.coerce.date().optional(),
 });
+export const kanbanBoardQuerySchema = z.object({
+  stateIds: z.array(z.string().min(1)).max(20).default([]),
+  laneLimit: z.coerce.number().int().min(1).max(100).default(100),
+});
 export const flowMetricsResponseSchema = z.object({
   datasetVersion: z.string().regex(/^[0-9a-f]{64}$/),
   dataQuality: z.object({ exact: z.number().int().nonnegative(), estimated: z.number().int().nonnegative(), unavailable: z.number().int().nonnegative() }),

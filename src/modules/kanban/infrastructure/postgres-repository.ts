@@ -200,21 +200,23 @@ export class PostgresKanbanRepository {
     });
   }
 
-  async getBoard(teamId: string, actor: TransitionActor) {
+  async getBoard(teamId: string, actor: TransitionActor, query?: { stateIds: string[]; laneLimit: number }) {
     const prisma = getPrisma();
     const team = await prisma.team.findFirst({ where: { id: teamId, workspaceId: actor.workspaceId } });
     if (!team?.workflowId) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "The team has no workflow configured.");
     assertTeamAccess(actor, actor.workspaceId, teamId);
     const policy = await loadPolicy(prisma, team.workflowId);
     if (!policy) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "The workflow has no active Kanban policy.");
-    const boardWhere = { teamId, archivedAt: null } as const;
-    const issueCount = await prisma.issue.count({ where: boardWhere });
-    if (issueCount > MAX_BOARD_ISSUES) throw new KanbanError("RATE_LIMITED", "This board exceeds the query budget. Narrow the team or archive completed work before loading it.", { issueCount, maximum: MAX_BOARD_ISSUES });
-    const rows = await prisma.issue.findMany({ where: boardWhere, take: MAX_BOARD_ISSUES, include: { team: { select: { workflowId: true } } }, orderBy: [{ state: { position: "asc" } }, { currentStateEnteredAt: "asc" }] });
+    const requestedStateIds = query?.stateIds.length ? query.stateIds : policy.states.map((state) => state.id);
+    if (requestedStateIds.some((stateId) => !policy.states.some((state) => state.id === stateId))) throw new KanbanError("KANBAN_POLICY_INVALID", "A requested board lane is not part of this workflow.");
+    const laneLimit = query?.laneLimit ?? MAX_BOARD_ISSUES;
+    const boardWhere = { teamId, archivedAt: null, stateId: { in: requestedStateIds } } as const;
+    if (!query) { const issueCount = await prisma.issue.count({ where: boardWhere }); if (issueCount > MAX_BOARD_ISSUES) throw new KanbanError("RATE_LIMITED", "This board exceeds the query budget. Narrow the team or archive completed work before loading it.", { issueCount, maximum: MAX_BOARD_ISSUES }); }
+    const rows = (await Promise.all(requestedStateIds.map((stateId) => prisma.issue.findMany({ where: { ...boardWhere, stateId }, take: laneLimit + 1, include: { team: { select: { workflowId: true } } }, orderBy: { currentStateEnteredAt: "asc" } })))).flat();
     const issues = rows.map(mapIssue);
     const capacity = capacitySnapshotFromProjection(policy, await loadCapacityProjection(prisma, actor.workspaceId, teamId));
     const [transitions, dailyWip] = await Promise.all([prisma.workflowTransition.findMany({ where: { workflowId: team.workflowId } }), prisma.kanbanMetricDaily.findMany({ where: { teamId, workflowId: team.workflowId, reportingDate: { gte: new Date(Date.now() - 90 * 86_400_000) } }, select: { endOfDayWip: true } })]);
-    const columns = policy.states.map((state) => ({ state, items: issues.filter((issue) => issue.stateId === state.id).map((issue) => { const sle = evaluateSle(policy, issue); const latestResponsibleStart = issue.classOfService === "fixed_date" && issue.dueDate && sle.targetSeconds ? new Date(new Date(issue.dueDate).getTime() - sle.targetSeconds * 1000).toISOString() : undefined; return { ...issue, allowedStateIds: transitions.filter((transition) => transition.fromStateId === issue.stateId).map((transition) => transition.toStateId), sle, latestResponsibleStart, fixedDateRisk: Boolean(latestResponsibleStart && new Date() >= new Date(latestResponsibleStart)) }; }) }));
+    const columns = policy.states.filter((state) => requestedStateIds.includes(state.id)).map((state) => { const lane = issues.filter((issue) => issue.stateId === state.id); return { state, items: lane.slice(0, laneLimit).map((issue) => { const sle = evaluateSle(policy, issue); const latestResponsibleStart = issue.classOfService === "fixed_date" && issue.dueDate && sle.targetSeconds ? new Date(new Date(issue.dueDate).getTime() - sle.targetSeconds * 1000).toISOString() : undefined; return { ...issue, allowedStateIds: transitions.filter((transition) => transition.fromStateId === issue.stateId).map((transition) => transition.toStateId), sle, latestResponsibleStart, fixedDateRisk: Boolean(latestResponsibleStart && new Date() >= new Date(latestResponsibleStart)) }; }), lane: { itemLimit: laneLimit, complete: lane.length <= laneLimit } }; });
     const defaultSle = policy.serviceLevels.find((sle) => !sle.classOfService)!;
     return { policy: { id: policy.id, version: policy.version, status: policy.status, commitmentStateId: policy.commitmentStateId, deliveryStateId: policy.deliveryStateId, sle: defaultSle }, limits: capacity.limits.map((limit) => ({ ...limit, recommendedMaxItems: recommendWipLimit(limit.currentItems, dailyWip.map((metric) => metric.endOfDayWip)) })), columns, oldestItemSeconds: Math.max(0, ...columns.flatMap((column) => column.items.map((issue) => issue.sle.ageSeconds ?? 0))), generatedAt: new Date().toISOString() };
   }
