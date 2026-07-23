@@ -95,6 +95,38 @@ describe("Kanban OpenAPI contract", () => {
     expect(preference.properties?.outcome?.enum).toContain("view_updates");
   });
 
+  it("publishes review, replenishment, and integration delivery contracts", () => {
+    const document = curveOpenApiDocument();
+    expect(document.paths["/api/v1/kanban/cadences"]).toEqual(expect.objectContaining({ get: expect.any(Object), post: expect.any(Object), patch: expect.any(Object) }));
+    expect(document.paths["/api/v1/kanban/reviews"]).toEqual(expect.objectContaining({ get: expect.any(Object), post: expect.any(Object) }));
+    expect(document.paths["/api/v1/kanban/reviews/{id}"]).toEqual(expect.objectContaining({ patch: expect.any(Object) }));
+    expect(document.paths["/api/v1/kanban/reviews/{id}/complete"]).toEqual(expect.objectContaining({ post: expect.any(Object) }));
+    expect(document.paths["/api/v1/kanban/reviews/{id}/decisions"]).toEqual(expect.objectContaining({ post: expect.any(Object) }));
+    expect(document.paths["/api/v1/kanban/reviews/{id}/decisions/{decisionId}"]).toEqual(expect.objectContaining({ patch: expect.any(Object) }));
+    expect(document.paths["/api/v1/teams/{teamId}/replenishment/pull"]).toEqual(expect.objectContaining({ post: expect.any(Object) }));
+    expect(document.paths["/api/v1/teams/{teamId}/replenishment/decisions"]).toEqual(expect.objectContaining({ get: expect.any(Object) }));
+    expect(document.paths["/api/v1/kanban/experiments"]).toEqual(expect.objectContaining({ get: expect.any(Object), post: expect.any(Object), patch: expect.any(Object) }));
+    expect(document.paths["/api/v1/kanban/demand-capability"]).toEqual(expect.objectContaining({ get: expect.any(Object) }));
+    expect(document.paths["/api/v1/kanban/service-network"]).toEqual(expect.objectContaining({ get: expect.any(Object) }));
+    expect(document.paths["/api/v1/integrations/{id}/artifacts"]).toEqual(expect.objectContaining({ get: expect.any(Object) }));
+    expect(document.paths["/api/v1/integrations/{id}/deliveries/{deliveryId}/replay"]).toEqual(expect.objectContaining({ post: expect.any(Object) }));
+    expect(document.components.schemas).toEqual(expect.objectContaining({
+      CadenceInput: expect.any(Object),
+      CadenceUpdateInput: expect.any(Object),
+      ReviewInput: expect.any(Object),
+      ReviewStartInput: expect.any(Object),
+      ReviewDecisionInput: expect.any(Object),
+      ReviewDecisionUpdateInput: expect.any(Object),
+      ReviewDecisionRecord: expect.any(Object),
+      ReplenishmentDecisionRecord: expect.any(Object),
+      ExperimentInput: expect.any(Object),
+      ExperimentUpdateInput: expect.any(Object),
+      IntegrationArtifact: expect.any(Object),
+      IntegrationDeliveryReceipt: expect.any(Object),
+      IntegrationDeliveryReplayResponse: expect.any(Object),
+    }));
+  });
+
   it("publishes the HTML and PDF report preview format", () => {
     const document = curveOpenApiDocument();
     const preview = document.paths["/api/v1/reports/{id}/preview"].get as { parameters?: Array<{ name: string }> };

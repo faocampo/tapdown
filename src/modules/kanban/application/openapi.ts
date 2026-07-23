@@ -1,5 +1,22 @@
 import { z } from "zod";
-import { flowMetricsResponseSchema, forecastSchema, kanbanBoardQuerySchema, kanbanPolicyInputSchema, notificationPreferenceSchema, transitionIssueSchema } from "./schemas";
+import {
+  cadenceSchema,
+  cadenceUpdateSchema,
+  experimentSchema,
+  experimentUpdateSchema,
+  flowMetricsResponseSchema,
+  forecastSchema,
+  kanbanBoardQuerySchema,
+  kanbanPolicyInputSchema,
+  notificationPreferenceSchema,
+  replenishmentDecisionRecordSchema,
+  reviewDecisionRecordSchema,
+  reviewDecisionSchema,
+  reviewDecisionUpdateSchema,
+  reviewSchema,
+  reviewStartSchema,
+  transitionIssueSchema,
+} from "./schemas";
 import { agentConfigurationMutationSchema, agentRunCreateSchema, approvalDecisionSchema } from "@/modules/agent/application/schemas";
 import { filterAstSchema } from "@/modules/work/application/filter";
 import {
@@ -44,6 +61,7 @@ import { uiEvidenceSchema } from "@/modules/evidence/application/schemas";
 import { clickUpManifestSchema } from "@/modules/imports/application/clickup";
 import { savedViewScopeSchema } from "@/modules/work/application/view-schemas";
 import { reportSnapshotSchema } from "@/modules/reports/application/schemas";
+import { integrationArtifactReadSchema, integrationDeliveryReceiptSchema, integrationDeliveryReplayResponseSchema } from "@/modules/integrations/contracts";
 
 const idempotencyParameter = { $ref: "#/components/parameters/IdempotencyKey" };
 
@@ -61,6 +79,28 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       "/api/v1/workflows/{id}/kanban-policies": { post: { operationId: "createKanbanPolicy", summary: "Create an immutable policy draft version", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/KanbanPolicyInput" } } } }, responses: { "201": { description: "Policy draft created" }, "409": { description: "IDEMPOTENCY_CONFLICT" } } } },
       "/api/v1/teams/{teamId}/kanban-board": { get: { operationId: "getKanbanBoard", summary: "Read bounded board lanes, canonical capacity, SLE state, and transition targets", parameters: [{ name: "stateId", in: "query", schema: { type: "string" }, description: "Repeat to request up to 20 workflow lanes." }, { name: "laneLimit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 100 } }, { name: "filter", in: "query", schema: { type: "string" }, description: "Serialized canonical issue saved-view filter; unsupported flow predicates are rejected." }, { name: "viewId", in: "query", schema: { type: "string", format: "uuid" }, description: "Authorized team-scoped saved view." }], responses: { "200": { description: "Server-authoritative board" } } } },
       "/api/v1/teams/{teamId}/flow-metrics": { get: { operationId: "getFlowMetrics", summary: "Read WIP, throughput, age, cycle time, data quality, and the deterministic metric dataset version", parameters: [{ name: "filter", in: "query", schema: { type: "string" }, description: "Serialized canonical issue saved-view filter." }], responses: { "200": { description: "Flow metrics", content: { "application/json": { schema: { $ref: "#/components/schemas/FlowMetricsResponse" } } } } } } },
+      "/api/v1/teams/{teamId}/replenishment/pull": { post: { operationId: "pullReplenishmentCandidate", summary: "Commit the next eligible replenishment candidate when capacity exists", parameters: [idempotencyParameter, { name: "teamId", in: "path", required: true, schema: { type: "string", format: "uuid" } }], responses: { "200": { description: "Pulled issue or null when no eligible item exists" }, "409": { description: "IDEMPOTENCY_CONFLICT" }, "422": { description: "No active policy, SLE, or capacity is available" } } } },
+      "/api/v1/teams/{teamId}/replenishment/decisions": { get: { operationId: "listReplenishmentDecisions", summary: "List reproducible selected, deferred, and rejected replenishment decisions for a team", parameters: [{ name: "teamId", in: "path", required: true, schema: { type: "string", format: "uuid" } }], responses: { "200": { description: "Replenishment decisions", content: { "application/json": { schema: { type: "object", properties: { data: { type: "array", items: { $ref: "#/components/schemas/ReplenishmentDecisionRecord" } } } } } } } } } },
+      "/api/v1/kanban/cadences": {
+        get: { operationId: "listKanbanCadences", summary: "List governed Kanban cadence definitions" },
+        post: { operationId: "createKanbanCadence", summary: "Create a governed Kanban cadence definition", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/CadenceInput" } } } }, responses: { "201": { description: "Cadence created" }, "409": { description: "IDEMPOTENCY_CONFLICT" } } },
+        patch: { operationId: "updateKanbanCadence", summary: "Update a governed Kanban cadence definition", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/CadenceUpdateInput" } } } }, responses: { "200": { description: "Cadence updated" }, "409": { description: "IDEMPOTENCY_CONFLICT" } } },
+      },
+      "/api/v1/kanban/reviews": {
+        get: { operationId: "listKanbanReviews", summary: "List review sessions with frozen snapshots and follow-up decisions" },
+        post: { operationId: "createKanbanReview", summary: "Schedule a Kanban review session", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ReviewInput" } } } }, responses: { "201": { description: "Review created" }, "409": { description: "IDEMPOTENCY_CONFLICT" } } },
+      },
+      "/api/v1/kanban/reviews/{id}": { patch: { operationId: "startKanbanReview", summary: "Start a review and freeze its metric snapshot", parameters: [idempotencyParameter, { name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ReviewStartInput" } } } }, responses: { "200": { description: "Review started with frozen snapshot" }, "409": { description: "IDEMPOTENCY_CONFLICT" } } } },
+      "/api/v1/kanban/reviews/{id}/complete": { post: { operationId: "completeKanbanReview", summary: "Complete a review session and retain follow-up state", parameters: [idempotencyParameter, { name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }], responses: { "200": { description: "Review completed" }, "409": { description: "IDEMPOTENCY_CONFLICT" } } } },
+      "/api/v1/kanban/reviews/{id}/decisions": { post: { operationId: "createKanbanReviewDecision", summary: "Record a review decision or follow-up with owner, due date, and typed links", parameters: [idempotencyParameter, { name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ReviewDecisionInput" } } } }, responses: { "201": { description: "Decision recorded", content: { "application/json": { schema: { type: "object", properties: { data: { $ref: "#/components/schemas/ReviewDecisionRecord" } } } } } }, "409": { description: "IDEMPOTENCY_CONFLICT" } } } },
+      "/api/v1/kanban/reviews/{id}/decisions/{decisionId}": { patch: { operationId: "updateKanbanReviewDecision", summary: "Complete or reopen an owned review follow-up", parameters: [idempotencyParameter, { name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }, { name: "decisionId", in: "path", required: true, schema: { type: "string", format: "uuid" } }], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ReviewDecisionUpdateInput" } } } }, responses: { "200": { description: "Decision updated", content: { "application/json": { schema: { type: "object", properties: { data: { $ref: "#/components/schemas/ReviewDecisionRecord" } } } } } }, "409": { description: "IDEMPOTENCY_CONFLICT" } } } },
+      "/api/v1/kanban/experiments": {
+        get: { operationId: "listKanbanExperiments", summary: "List continuous-improvement experiments" },
+        post: { operationId: "createKanbanExperiment", summary: "Create a continuous-improvement experiment", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ExperimentInput" } } } }, responses: { "201": { description: "Experiment created" }, "409": { description: "IDEMPOTENCY_CONFLICT" } } },
+        patch: { operationId: "updateKanbanExperiment", summary: "Update a continuous-improvement experiment state or conclusion", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ExperimentUpdateInput" } } } }, responses: { "200": { description: "Experiment updated" }, "409": { description: "IDEMPOTENCY_CONFLICT" } } },
+      },
+      "/api/v1/kanban/demand-capability": { get: { operationId: "getDemandCapability", summary: "Read demand versus delivery capability and capacity risk signals" } },
+      "/api/v1/kanban/service-network": { get: { operationId: "getServiceNetwork", summary: "Read advisory cross-team service relationships, WIP, blockers, and handoff age" } },
       "/api/v1/kanban/forecasts": { post: { operationId: "requestFlowForecast", summary: "Queue a deterministic, checkpointed throughput forecast", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ForecastInput" } } } }, responses: { "202": { description: "Forecast accepted by the worker queue" }, "409": { description: "IDEMPOTENCY_CONFLICT" }, "422": { description: "INSUFFICIENT_FLOW_HISTORY" }, "429": { description: "The forecast exceeds its compute or caller quota" } } } },
       "/api/v1/kanban/forecasts/{id}": {
         get: { operationId: "getFlowForecastJob", summary: "Read a queued forecast job", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }], responses: { "200": { description: "Forecast job status, progress, checkpoint, and result" }, "404": { description: "Forecast job was not found" } } },
@@ -185,8 +225,10 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       },
       "/api/v1/bootstrap": { get: { operationId: "getWorkspaceBootstrap", summary: "Read the authorized workspace context and role capabilities" } },
       "/api/v1/integrations": { get: { operationId: "getIntegrationHealth", summary: "Read authorized integration and webhook health" } },
+      "/api/v1/integrations/{id}/artifacts": { get: { operationId: "listIntegrationArtifacts", summary: "List bounded GitLab and Slack artifacts linked to authorized workspace work", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }], responses: { "200": { description: "Integration artifact summaries", content: { "application/json": { schema: { type: "object", properties: { data: { type: "array", items: { $ref: "#/components/schemas/IntegrationArtifact" } } } } } } } } } },
       "/api/v1/integrations/{id}/webhooks": { get: { operationId: "listIntegrationWebhooks", summary: "List authorized webhook receipts and processing status" } },
       "/api/v1/integrations/{id}/webhooks/{eventId}/replay": { post: { operationId: "replayIntegrationWebhook", summary: "Queue an audited manager-authorized webhook replay" } },
+      "/api/v1/integrations/{id}/deliveries/{deliveryId}/replay": { post: { operationId: "replayIntegrationDelivery", summary: "Queue an audited manager-authorized Slack delivery replay", parameters: [idempotencyParameter, { name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }, { name: "deliveryId", in: "path", required: true, schema: { type: "string", format: "uuid" } }], responses: { "202": { description: "Delivery replay queued", content: { "application/json": { schema: { type: "object", properties: { data: { $ref: "#/components/schemas/IntegrationDeliveryReplayResponse" } } } } } }, "409": { description: "Delivery is not replayable or idempotency conflict" } } } },
       "/api/webhooks/slack/actions": { post: { operationId: "handleSlackAction", summary: "Handle a signed Slack action through the canonical Curve action service" } },
     },
     components: {
@@ -201,6 +243,19 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       ClickUpManifest: z.toJSONSchema(clickUpManifestSchema, { unrepresentable: "any" }),
       FlowMetricsResponse: z.toJSONSchema(flowMetricsResponseSchema, { unrepresentable: "any" }),
       NotificationPreferenceInput: z.toJSONSchema(notificationPreferenceSchema, { unrepresentable: "any" }),
+      CadenceInput: z.toJSONSchema(cadenceSchema, { unrepresentable: "any" }),
+      CadenceUpdateInput: z.toJSONSchema(cadenceUpdateSchema, { unrepresentable: "any" }),
+      ReviewInput: z.toJSONSchema(reviewSchema, { unrepresentable: "any" }),
+      ReviewStartInput: z.toJSONSchema(reviewStartSchema, { unrepresentable: "any" }),
+      ReviewDecisionInput: z.toJSONSchema(reviewDecisionSchema, { unrepresentable: "any" }),
+      ReviewDecisionUpdateInput: z.toJSONSchema(reviewDecisionUpdateSchema, { unrepresentable: "any" }),
+      ReviewDecisionRecord: z.toJSONSchema(reviewDecisionRecordSchema, { unrepresentable: "any" }),
+      ReplenishmentDecisionRecord: z.toJSONSchema(replenishmentDecisionRecordSchema, { unrepresentable: "any" }),
+      ExperimentInput: z.toJSONSchema(experimentSchema, { unrepresentable: "any" }),
+      ExperimentUpdateInput: z.toJSONSchema(experimentUpdateSchema, { unrepresentable: "any" }),
+      IntegrationArtifact: z.toJSONSchema(integrationArtifactReadSchema, { unrepresentable: "any" }),
+      IntegrationDeliveryReceipt: z.toJSONSchema(integrationDeliveryReceiptSchema, { unrepresentable: "any" }),
+      IntegrationDeliveryReplayResponse: z.toJSONSchema(integrationDeliveryReplayResponseSchema, { unrepresentable: "any" }),
       SavedViewFilter: z.toJSONSchema(filterAstSchema, { unrepresentable: "any" }),
       SavedViewScope: z.toJSONSchema(savedViewScopeSchema, { unrepresentable: "any" }),
       ReportSnapshotInput: z.toJSONSchema(reportSnapshotSchema, { unrepresentable: "any" }),

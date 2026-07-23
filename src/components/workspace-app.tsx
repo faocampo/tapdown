@@ -698,7 +698,15 @@ function SettingsView({ announce, currentUser }: { announce: (message: string) =
     const body = await response.json() as { data?: IntegrationHealth[] };
     setHealth(body.data ?? []);
   }, []);
-  useEffect(() => { let active = true; void loadHealth().catch(() => undefined); return () => { active = false; void active; }; }, [loadHealth]);
+  useEffect(() => {
+    let active = true;
+    void fetch("/api/v1/integrations", { cache: "no-store" }).then(async (response) => {
+      if (!response.ok) return;
+      const body = await response.json() as { data?: IntegrationHealth[] };
+      if (active) setHealth(body.data ?? []);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
   const replayWebhook = async (integrationId: string, webhookEventId: string) => {
     try {
       const response = await fetch(`/api/v1/integrations/${integrationId}/webhooks/${webhookEventId}/replay`, { method: "POST", headers: { "idempotency-key": crypto.randomUUID() } });

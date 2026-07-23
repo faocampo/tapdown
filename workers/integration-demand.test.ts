@@ -23,20 +23,25 @@ describe("integration demand worker", () => {
   });
 
   it("completes the webhook only after linking and demand ingestion succeed", async () => {
-    const completedEvent = vi.fn().mockResolvedValue({ id: "webhook-1" });
+    const order: string[] = [];
+    const completedEvent = vi.fn().mockImplementation(async () => {
+      order.push("completed");
+      return { id: "webhook-1" };
+    });
     const tx = {
       webhookEvent: {
         findFirst: vi.fn().mockResolvedValue({
           id: "webhook-1",
           providerEventId: "provider-event-1",
           payloadHash: "payload-hash",
-          integration: { provider: "slack", config: {}, ownerId: null },
+          integration: { id: "integration-1", provider: "slack", config: {}, ownerId: null },
         }),
         update: completedEvent,
       },
       membership: { findFirst: vi.fn().mockResolvedValue({ userId: "admin-1" }) },
-      issue: { findFirst: vi.fn() },
+      issue: { findMany: vi.fn() },
       externalLink: { upsert: vi.fn() },
+      slackThreadAssociation: { upsert: vi.fn().mockResolvedValue({ id: "thread-1" }) },
       activity: { create: vi.fn() },
     };
     const prisma = {
@@ -48,7 +53,10 @@ describe("integration demand worker", () => {
       $transaction: vi.fn().mockImplementation(async (callback) => callback(tx)),
     };
     getPrismaMock.mockReturnValue(prisma as never);
-    ingestDemandMock.mockResolvedValue({ status: "created", created: true, demandItemId: "demand-1", sourceId: "source-1", teamId: null });
+    ingestDemandMock.mockImplementation(async () => {
+      order.push("demand");
+      return { status: "created", created: true, demandItemId: "demand-1", sourceId: "source-1", teamId: null };
+    });
     const log = vi.fn();
     const markCompleted = vi.fn().mockResolvedValue(undefined);
     const markFailed = vi.fn().mockResolvedValue(undefined);
@@ -61,7 +69,7 @@ describe("integration demand worker", () => {
       payload: {
         webhookEventId: "webhook-1",
         provider: "slack",
-        normalized: { channelId: "C1", threadId: "T1", demandTitle: "Improve onboarding" },
+        normalized: { eventType: "message", channelId: "C1", threadId: "T1", textHash: "a".repeat(64), demandTitle: "Improve onboarding" },
         requestId: "request-1",
       },
     }, { log, markCompleted, markFailed });
@@ -74,7 +82,7 @@ describe("integration demand worker", () => {
       eventPayloadHash: "payload-hash",
       fallbackActorId: "admin-1",
     }));
-    expect(ingestDemandMock.mock.invocationCallOrder[0]).toBeLessThan(completedEvent.mock.invocationCallOrder[0]);
+    expect(order).toEqual(["demand", "completed"]);
     expect(completedEvent).toHaveBeenCalledWith({
       where: { id: "webhook-1" },
       data: { status: "completed", processedAt: expect.any(Date), failureClass: null, errorMessage: null },
@@ -90,21 +98,32 @@ describe("integration demand worker", () => {
   });
 
   it("preserves GitLab merge-request and commit issue linking", async () => {
-    const upsertLink = vi.fn().mockResolvedValue({ id: "link-1" });
+    const order: string[] = [];
+    const upsertLink = vi.fn().mockImplementation(async () => {
+      order.push("link");
+      return { id: "link-1" };
+    });
+    const completedEvent = vi.fn().mockImplementation(async () => {
+      order.push("completed");
+      return { id: "webhook-2" };
+    });
     const tx = {
       webhookEvent: {
         findFirst: vi.fn().mockResolvedValue({
           id: "webhook-2",
           providerEventId: "provider-event-2",
           payloadHash: "payload-hash-2",
-          integration: { provider: "gitlab", config: {}, ownerId: null },
+          integration: { id: "integration-2", provider: "gitlab", config: {}, ownerId: null },
         }),
-        update: vi.fn().mockResolvedValue({ id: "webhook-2" }),
+        update: completedEvent,
       },
       membership: { findFirst: vi.fn().mockResolvedValue({ userId: "admin-1" }) },
-      issue: { findFirst: vi.fn().mockResolvedValue({ id: "issue-1" }) },
+      issue: { findMany: vi.fn().mockResolvedValue([{ id: "issue-1", identifier: "CUR-42", teamId: "team-1" }]) },
       externalLink: { upsert: upsertLink },
-      activity: { create: vi.fn().mockResolvedValue({ id: "activity-1" }) },
+      activity: { create: vi.fn().mockImplementation(async () => {
+        order.push("activity");
+        return { id: "activity-1" };
+      }) },
     };
     const prisma = {
       webhookEvent: {
@@ -115,7 +134,10 @@ describe("integration demand worker", () => {
       $transaction: vi.fn().mockImplementation(async (callback) => callback(tx)),
     };
     getPrismaMock.mockReturnValue(prisma as never);
-    ingestDemandMock.mockResolvedValue({ status: "no_signal", created: false });
+    ingestDemandMock.mockImplementation(async () => {
+      order.push("demand");
+      return { status: "no_signal", created: false };
+    });
     const markCompleted = vi.fn().mockResolvedValue(undefined);
     const markFailed = vi.fn().mockResolvedValue(undefined);
 
@@ -128,6 +150,7 @@ describe("integration demand worker", () => {
         webhookEventId: "webhook-2",
         provider: "gitlab",
         normalized: {
+          event: "merge_request",
           issueIdentifiers: ["CUR-42"],
           projectUrl: "https://gitlab.example/project",
           mergeRequestId: "7",
@@ -138,9 +161,9 @@ describe("integration demand worker", () => {
       },
     }, { log: vi.fn(), markCompleted, markFailed });
 
-    expect(tx.issue.findFirst).toHaveBeenCalledWith({
-      where: { workspaceId: "workspace-1", identifier: "CUR-42", archivedAt: null },
-      select: { id: true },
+    expect(tx.issue.findMany).toHaveBeenCalledWith({
+      where: { workspaceId: "workspace-1", identifier: { in: ["CUR-42"] }, archivedAt: null },
+      select: { id: true, identifier: true, teamId: true },
     });
     expect(upsertLink).toHaveBeenCalledTimes(2);
     expect(upsertLink.mock.calls[0]?.[0]).toMatchObject({
@@ -161,11 +184,12 @@ describe("integration demand worker", () => {
         externalId: "commit:abcdef123456:CUR-42",
       },
     });
-    expect(upsertLink.mock.invocationCallOrder[1]).toBeLessThan(ingestDemandMock.mock.invocationCallOrder[0]);
+    expect(order.slice(0, 3)).toEqual(["link", "link", "demand"]);
     expect(tx.activity.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ eventType: "integration.issue_links.created" }),
     }));
-    expect(tx.activity.create.mock.invocationCallOrder[0]).toBeLessThan(tx.webhookEvent.update.mock.invocationCallOrder[0]);
+    expect(order.at(-2)).toBe("activity");
+    expect(order.at(-1)).toBe("completed");
     expect(markCompleted).toHaveBeenCalledWith("job-2");
     expect(markFailed).not.toHaveBeenCalled();
   });

@@ -230,6 +230,7 @@ async function main() {
       $$;
     `);
     await admin.query(`alter role ${workerRole} with login superuser password '${workerPassword}'`);
+    await admin.query("delete from public.outbox_events");
     await admin.query(
       "insert into public.workspaces (id, slug, name, timezone, updated_at) values ($1, $2, 'Worker integration', 'UTC', now()) on conflict (id) do nothing",
       [workspaceId, `worker-${runId}`],

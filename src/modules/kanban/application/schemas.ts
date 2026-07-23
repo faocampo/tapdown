@@ -110,6 +110,32 @@ export const reviewDecisionUpdateSchema = z.object({
   completed: z.boolean(),
 }).strict();
 
+export const reviewDecisionRecordSchema = z.object({
+  id: z.string().uuid(),
+  reviewId: z.string().uuid(),
+  text: z.string(),
+  ownerId: z.string().uuid(),
+  dueAt: z.string().datetime().nullable(),
+  completedAt: z.string().datetime().nullable(),
+  links: z.array(z.object({
+    targetType: z.enum(["issue", "project", "initiative", "experiment", "policy"]),
+    targetId: z.string().uuid(),
+  }).strict()),
+  createdAt: z.string().datetime(),
+}).strict();
+
+export const replenishmentDecisionRecordSchema = z.object({
+  id: z.string().uuid(),
+  teamId: z.string().uuid(),
+  workflowId: z.string().uuid(),
+  issueId: z.string().uuid(),
+  decision: z.enum(["selected", "deferred", "rejected"]),
+  rank: z.number().int().nullable(),
+  reason: z.string().nullable(),
+  actorId: z.string().uuid(),
+  decidedAt: z.string().datetime(),
+}).strict();
+
 const metricRecordSchema = z.record(z.string().min(1).max(80), z.number().finite()).superRefine((value, context) => {
   if (Object.keys(value).length > 50) context.addIssue({ code: "custom", message: "At most 50 metrics are allowed." });
 });

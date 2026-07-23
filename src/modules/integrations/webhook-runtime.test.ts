@@ -79,8 +79,9 @@ describe("webhook normalization", () => {
     };
     let createdHash = "";
     getPrismaMock.mockReturnValue({ $transaction: async (callback: (client: typeof tx) => unknown) => callback(tx) } as never);
-    const first = await persistWebhookEvent({ provider: "slack", workspaceId: "workspace-1", providerEventId: "evt-1", payload: { b: 2, a: { z: 3, y: 1 } }, normalized: { eventType: "message" }, requestId: "request-1" });
-    const duplicate = await persistWebhookEvent({ provider: "slack", workspaceId: "workspace-1", providerEventId: "evt-1", payload: { a: { y: 1, z: 3 }, b: 2 }, normalized: { eventType: "message" }, requestId: "request-2" });
+    const normalized = { eventType: "message", textHash: "a".repeat(64) };
+    const first = await persistWebhookEvent({ provider: "slack", workspaceId: "workspace-1", providerEventId: "evt-1", payload: { b: 2, a: { z: 3, y: 1 } }, normalized, requestId: "request-1" });
+    const duplicate = await persistWebhookEvent({ provider: "slack", workspaceId: "workspace-1", providerEventId: "evt-1", payload: { a: { y: 1, z: 3 }, b: 2 }, normalized, requestId: "request-2" });
     expect(first).toMatchObject({ status: "accepted", webhookEventId: "event-1" });
     expect(duplicate).toMatchObject({ status: "duplicate", webhookEventId: "event-1" });
     expect(tx.webhookEvent.create).toHaveBeenCalledTimes(1);
@@ -108,7 +109,24 @@ describe("webhook normalization", () => {
         webhookEvents: [],
       },
     ]);
-    getPrismaMock.mockReturnValue({ integration: { findMany } } as never);
+    const deliveryFindMany = vi.fn().mockResolvedValue([
+      {
+        id: "delivery-failed",
+        integrationId: "integration-processing",
+        provider: "slack",
+        outcome: "review_reminder",
+        status: "failed",
+        responseClass: "rate_limited",
+        providerMessageId: null,
+        attempts: 2,
+        retryAt: now,
+        deliveredAt: null,
+        deadLetterAt: null,
+        lastErrorClass: "rate_limited",
+        updatedAt: now,
+      },
+    ]);
+    getPrismaMock.mockReturnValue({ integration: { findMany }, integrationDeliveryReceipt: { findMany: deliveryFindMany } } as never);
     const health = await listIntegrationHealth({ userId: "user-1", workspaceId: "workspace-1", role: "admin", teamIds: [] });
     expect(health.map((item) => ({ id: item.id, health: item.health, rotationOverdue: item.rotationOverdue }))).toEqual([
       { id: "integration-processing", health: "processing", rotationOverdue: false },
@@ -116,6 +134,7 @@ describe("webhook normalization", () => {
       { id: "integration-rotation", health: "degraded", rotationOverdue: true },
     ]);
     expect(health[1]?.recentWebhooks[0]).toMatchObject({ replayAvailable: true, failureClass: "PROVIDER_FAILURE" });
+    expect(health[0]?.recentDeliveries[0]).toMatchObject({ id: "delivery-failed", replayAvailable: true, responseClass: "rate_limited" });
     expect(JSON.stringify(health)).not.toContain("must-not-leak");
   });
 });

@@ -7,7 +7,13 @@ describe("Kanban worker", () => {
   });
   it("creates one Slack delivery request for a review reminder", async () => {
     const enqueue = vi.fn(async () => undefined); const markCompleted = vi.fn(async () => undefined);
-    await processJob({ id: "review:1:window", type: "kanban.review.reminder", attempt: 1, workspaceId: "workspace", payload: { reviewId: "1" } }, { log: vi.fn(), markCompleted, markFailed: vi.fn(), enqueue });
+    await processJob({
+      id: "review:1:window",
+      type: "kanban.review.reminder",
+      attempt: 1,
+      workspaceId: "workspace",
+      payload: { cadenceId: "cadence-1", slackChannelId: "C123", cadenceName: "Service Delivery Review", scheduledAt: "2026-07-23T20:00:00.000Z" },
+    }, { log: vi.fn(), markCompleted, markFailed: vi.fn(), enqueue });
     expect(enqueue).toHaveBeenCalledTimes(1); expect(markCompleted).toHaveBeenCalledWith("review:1:window");
   });
   it("applies team preferences before user preferences and defaults to enabled", () => {

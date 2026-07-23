@@ -112,7 +112,7 @@ async function main() {
       workspaceId,
       providerEventId: `concurrent-${randomUUID()}`,
       payload: { event_id: "provider-event-1", event: { type: "message", channel: "C1" } },
-      normalized: { eventType: "message", channelId: "C1" },
+      normalized: { eventType: "message", channelId: "C1", textHash: "a".repeat(64) },
       requestId: "webhook-contention",
       verificationResult: "verified",
     };

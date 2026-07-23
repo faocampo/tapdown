@@ -92,6 +92,29 @@ export const integrationDeliveryReceiptSchema = z.object({
   replayAvailable: z.boolean(),
 }).strict();
 
+export const integrationArtifactReadSchema = z.object({
+  id: z.string().uuid(),
+  integrationId: z.string().uuid(),
+  provider: integrationProviderSchema,
+  kind: integrationArtifactKindSchema,
+  externalId: z.string(),
+  parentExternalId: z.string().nullable(),
+  repositoryExternalId: z.string().nullable(),
+  ref: z.string().nullable(),
+  status: z.string().nullable(),
+  url: z.string().nullable(),
+  occurredAt: z.string().datetime().nullable(),
+  metadata: z.record(z.string(), z.unknown()),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+}).strict();
+
+export const integrationDeliveryReplayResponseSchema = z.object({
+  status: z.enum(["queued", "persistence_disabled"]),
+  deliveryId: z.string(),
+  replayOutboxEventId: z.string().uuid().optional(),
+}).strict();
+
 export type NormalizedIntegrationArtifact = z.infer<typeof normalizedIntegrationArtifactSchema>;
 export type NormalizedGitLabWebhook = z.infer<typeof normalizedGitLabWebhookSchema>;
 export type NormalizedSlackWebhook = z.infer<typeof normalizedSlackWebhookSchema>;

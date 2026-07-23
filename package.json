@@ -81,6 +81,7 @@
     "next": {
       "postcss": "8.5.20"
     },
+    "find-my-way": "9.7.0",
     "sharp": "0.35.0",
     "@hono/node-server": "2.0.11"
   }
