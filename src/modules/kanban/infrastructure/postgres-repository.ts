@@ -1,7 +1,7 @@
 import { getPrisma } from "@/lib/db";
 import { Prisma } from "@/generated/prisma/client";
 import { bucketDate, calculateFlowMetrics, consolidateCumulativeFlow, consolidateDailyMetrics } from "../domain/metrics";
-import { capacitySnapshot, evaluateSle, evaluateTransitionFromProjection, KanbanError, recommendWipLimit, validatePolicy } from "../domain/policy";
+import { capacitySnapshotFromProjection, evaluateSle, evaluateTransitionFromProjection, KanbanError, recommendWipLimit, validatePolicy } from "../domain/policy";
 import type { CapacityProjection } from "../domain/policy";
 import type { ClassOfService, FlowIssue, KanbanPolicy, TransitionActor, TransitionCommand } from "../domain/types";
 import { withTransactionRetry } from "@/lib/observability";
@@ -55,6 +55,9 @@ const policyInclude = {
   workflow: { include: { states: { orderBy: { position: "asc" as const } } } }, statePolicies: true,
   limits: { include: { states: true } }, sles: true, classPolicies: true,
 } satisfies Prisma.KanbanPolicyInclude;
+
+const MAX_BOARD_ISSUES = 10_000;
+const MAX_METRIC_FLOW_RUNS = 50_000;
 
 type PolicyRow = Prisma.KanbanPolicyGetPayload<{ include: typeof policyInclude }>;
 
@@ -197,9 +200,12 @@ export class PostgresKanbanRepository {
     assertTeamAccess(actor, actor.workspaceId, teamId);
     const policy = await loadPolicy(prisma, team.workflowId);
     if (!policy) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "The workflow has no active Kanban policy.");
-    const rows = await prisma.issue.findMany({ where: { teamId, archivedAt: null }, include: { team: { select: { workflowId: true } } }, orderBy: [{ state: { position: "asc" } }, { currentStateEnteredAt: "asc" }] });
+    const boardWhere = { teamId, archivedAt: null } as const;
+    const issueCount = await prisma.issue.count({ where: boardWhere });
+    if (issueCount > MAX_BOARD_ISSUES) throw new KanbanError("RATE_LIMITED", "This board exceeds the query budget. Narrow the team or archive completed work before loading it.", { issueCount, maximum: MAX_BOARD_ISSUES });
+    const rows = await prisma.issue.findMany({ where: boardWhere, take: MAX_BOARD_ISSUES, include: { team: { select: { workflowId: true } } }, orderBy: [{ state: { position: "asc" } }, { currentStateEnteredAt: "asc" }] });
     const issues = rows.map(mapIssue);
-    const capacity = capacitySnapshot(policy, issues);
+    const capacity = capacitySnapshotFromProjection(policy, await loadCapacityProjection(prisma, actor.workspaceId, teamId));
     const [transitions, dailyWip] = await Promise.all([prisma.workflowTransition.findMany({ where: { workflowId: team.workflowId } }), prisma.kanbanMetricDaily.findMany({ where: { teamId, workflowId: team.workflowId, reportingDate: { gte: new Date(Date.now() - 90 * 86_400_000) } }, select: { endOfDayWip: true } })]);
     const columns = policy.states.map((state) => ({ state, items: issues.filter((issue) => issue.stateId === state.id).map((issue) => { const sle = evaluateSle(policy, issue); const latestResponsibleStart = issue.classOfService === "fixed_date" && issue.dueDate && sle.targetSeconds ? new Date(new Date(issue.dueDate).getTime() - sle.targetSeconds * 1000).toISOString() : undefined; return { ...issue, allowedStateIds: transitions.filter((transition) => transition.fromStateId === issue.stateId).map((transition) => transition.toStateId), sle, latestResponsibleStart, fixedDateRisk: Boolean(latestResponsibleStart && new Date() >= new Date(latestResponsibleStart)) }; }) }));
     const defaultSle = policy.serviceLevels.find((sle) => !sle.classOfService)!;
@@ -214,8 +220,11 @@ export class PostgresKanbanRepository {
     if (workflowId && workflowId !== team.workflowId) throw new KanbanError("FORBIDDEN", "The requested workflow is not assigned to this team.");
     assertTeamAccess(actor, actor.workspaceId, teamId);
     const dailyFrom = range?.from ?? new Date(Date.now() - 90 * 86_400_000);
+    const runWhere = { teamId, classOfService, dataQuality: "exact" as const, issue: projectId ? { projectId } : undefined, deliveredAt: { gte: dailyFrom, lte: range?.to ?? new Date() } };
+    const runCount = await prisma.issueFlowRun.count({ where: runWhere });
+    if (runCount > MAX_METRIC_FLOW_RUNS) throw new KanbanError("RATE_LIMITED", "The selected metric interval exceeds the query budget. Narrow the date range or team filter.", { runCount, maximum: MAX_METRIC_FLOW_RUNS });
     const [runs, activeRows] = await Promise.all([
-      prisma.issueFlowRun.findMany({ where: { teamId, classOfService, dataQuality: "exact", issue: projectId ? { projectId } : undefined, deliveredAt: range ? { gte: range.from, lte: range.to } : undefined }, orderBy: { committedAt: "asc" } }),
+      prisma.issueFlowRun.findMany({ where: runWhere, take: MAX_METRIC_FLOW_RUNS, orderBy: { committedAt: "asc" } }),
       prisma.issue.findMany({ where: { teamId, projectId: projectId ?? undefined, archivedAt: null, committedAt: { not: null }, deliveredAt: null, classOfService }, include: { team: { select: { workflowId: true } } } }),
     ]);
     const dailyRows = projectId ? [] : await prisma.kanbanMetricDaily.findMany({
