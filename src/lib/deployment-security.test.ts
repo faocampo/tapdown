@@ -12,10 +12,16 @@ describe("deployment security contracts", () => {
     const worker = read("deploy/k8s/worker.yaml");
     expect(web).toContain("curve-web-runtime");
     expect(web).toContain("CURVE_RUNTIME_ROLE, value: web");
+    expect(web).toContain('CURVE_DEMO_MODE, value: "false"');
+    expect(web).toContain("KANBAN_PERSISTENCE_MODE, value: postgres");
     expect(web).not.toContain("curve-worker-runtime");
     expect(worker).toContain("curve-worker-runtime");
     expect(worker).toContain("CURVE_RUNTIME_ROLE, value: worker");
+    expect(worker).toContain('CURVE_DEMO_MODE, value: "false"');
+    expect(worker).toContain("KANBAN_PERSISTENCE_MODE, value: postgres");
     expect(worker).not.toContain("curve-web-runtime");
+    expect(read("Dockerfile")).toContain("CURVE_RUNTIME_ROLE=web");
+    expect(read("Dockerfile.worker")).toContain("CURVE_RUNTIME_ROLE=worker");
   });
 
   it("keeps web and worker images off mutable latest tags", () => {

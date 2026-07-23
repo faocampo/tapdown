@@ -30,6 +30,7 @@ jobs:
       - run: npm run prisma:generate
         env: { DATABASE_URL: "postgresql://curve:curve@localhost:5432/curve" }
       - run: npm run prisma:validate
+      - run: npm run env:validate
       - run: npm run db:migrations:verify
       - run: npm run auth:matrix:verify
       - run: npm run db:migrations:test

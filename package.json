@@ -12,6 +12,7 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "bootstrap:supabase": "tsx scripts/bootstrap-supabase.ts",
+    "env:validate": "tsx scripts/validate-environment-contract.ts",
     "auth:matrix:write": "tsx scripts/verify-authorization-matrix.ts --write",
     "auth:matrix:verify": "tsx scripts/verify-authorization-matrix.ts",
     "db:migrations:verify": "tsx scripts/database-migrations.ts verify",

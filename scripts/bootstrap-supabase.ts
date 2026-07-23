@@ -1,15 +1,15 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { config } from "dotenv";
 import { Pool, type PoolClient } from "pg";
+import { databaseUrlForRole, getMigrationRuntimeEnvironment } from "../src/lib/env";
 
 config({ path: ".env.local" });
 
-const databaseUrl = process.env.DATABASE_URL;
+const databaseUrl = databaseUrlForRole(getMigrationRuntimeEnvironment({ ...process.env, CURVE_RUNTIME_ROLE: "migration" }))!;
 const adminEmail = process.env.BOOTSTRAP_ADMIN_EMAIL ?? "admin@curve.local";
 const generatedPassword = process.env.BOOTSTRAP_ADMIN_PASSWORD ? undefined : randomBytes(32).toString("base64url");
 const adminPassword = process.env.BOOTSTRAP_ADMIN_PASSWORD ?? generatedPassword;
 
-if (!databaseUrl) throw new Error("DATABASE_URL is required.");
 if (!adminPassword || adminPassword.length < 20) throw new Error("BOOTSTRAP_ADMIN_PASSWORD must be at least 20 characters.");
 
 const ids = {

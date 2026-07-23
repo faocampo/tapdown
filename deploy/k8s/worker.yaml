@@ -17,7 +17,10 @@ spec:
           imagePullPolicy: Always
           command: ["npm", "run", "worker"]
           envFrom: [{ secretRef: { name: curve-worker-runtime } }]
-          env: [{ name: CURVE_RUNTIME_ROLE, value: worker }]
+          env:
+            - { name: CURVE_RUNTIME_ROLE, value: worker }
+            - { name: CURVE_DEMO_MODE, value: "false" }
+            - { name: KANBAN_PERSISTENCE_MODE, value: postgres }
           securityContext: { runAsNonRoot: true, runAsUser: 1001, runAsGroup: 1001, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
           readinessProbe: { exec: { command: ["sh", "-c", "test -f /tmp/curve-worker-heartbeat && find /tmp/curve-worker-heartbeat -mmin -1 | grep -q ."] }, initialDelaySeconds: 10, periodSeconds: 10 }
           livenessProbe: { exec: { command: ["sh", "-c", "test -f /tmp/curve-worker-heartbeat && find /tmp/curve-worker-heartbeat -mmin -1 | grep -q ."] }, initialDelaySeconds: 15, periodSeconds: 15 }

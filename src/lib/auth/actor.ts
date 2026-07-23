@@ -1,14 +1,21 @@
 import { createSupabaseServerClient } from "./server";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 import { getPrisma } from "@/lib/db";
-import { getRuntimeEnvironment } from "@/lib/env";
+import { getWebRuntimeEnvironment } from "@/lib/env";
 import { setDbRequestContext } from "@/lib/db-context";
 
 export async function resolveActor(): Promise<TransitionActor> {
-  const environment = getRuntimeEnvironment();
+  const environment = getWebRuntimeEnvironment();
   if (environment.CURVE_DEMO_MODE) {
     const { teams } = await import("@/modules/work/infrastructure/seed");
-    return { userId: "u1", workspaceId: "workspace-curve", role: "admin", teamIds: teams.map((team) => team.id), teamRoles: Object.fromEntries(teams.map((team) => [team.id, "admin"])) };
+    const role = environment.CURVE_DEMO_ROLE!;
+    return {
+      userId: environment.CURVE_DEMO_USER_ID!,
+      workspaceId: environment.CURVE_DEMO_WORKSPACE_ID!,
+      role,
+      teamIds: teams.map((team) => team.id),
+      teamRoles: Object.fromEntries(teams.map((team) => [team.id, role])),
+    };
   }
   const supabase = await createSupabaseServerClient();
   const { data, error } = await supabase.auth.getUser();
@@ -17,10 +24,13 @@ export async function resolveActor(): Promise<TransitionActor> {
     authenticationError.code = "UNAUTHENTICATED";
     throw authenticationError;
   }
-  return resolveActorFromAuthenticatedUser(data.user);
+  return resolveActorFromAuthenticatedUser(data.user, environment);
 }
 
-export async function resolveActorFromAuthenticatedUser(user: { id: string; app_metadata: Record<string, unknown> }): Promise<TransitionActor> {
+export async function resolveActorFromAuthenticatedUser(
+  user: { id: string; app_metadata: Record<string, unknown> },
+  environment = getWebRuntimeEnvironment(),
+): Promise<TransitionActor> {
   const metadata = user.app_metadata as { workspace_id?: string; workspace_role?: TransitionActor["role"]; team_ids?: string[]; team_roles?: Record<string, TransitionActor["role"]> };
   if (!metadata.workspace_id || !metadata.workspace_role) {
     const authorizationError = new Error("The authenticated user has no active workspace membership.") as Error & { code: string };
@@ -31,7 +41,7 @@ export async function resolveActorFromAuthenticatedUser(user: { id: string; app_
   // request claims before membership lookup so PostgreSQL RLS evaluates this
   // request as the authenticated Supabase actor on the same connection.
   setDbRequestContext({ userId: user.id, workspaceId: metadata.workspace_id });
-  if (process.env.KANBAN_PERSISTENCE_MODE === "postgres") {
+  if (environment.KANBAN_PERSISTENCE_MODE === "postgres") {
     const prisma = getPrisma();
     const membership = await prisma.membership.findUnique({ where: { workspaceId_userId: { workspaceId: metadata.workspace_id, userId: user.id } } });
     if (!membership || membership.status !== "active") {

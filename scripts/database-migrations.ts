@@ -3,14 +3,13 @@ import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { Pool, type PoolClient } from "pg";
 import { criticalDrift, loadCanonicalMigrations, relativeMigrationPath, verifyCanonicalManifest } from "./migrations/manifest";
+import { databaseUrlForRole, getMigrationRuntimeEnvironment } from "../src/lib/env";
 
 const LEDGER = "public.curve_schema_migrations";
 const LOCK_KEY = 4_287_836_641;
 
 function migrationUrl() {
-  const value = process.env.DATABASE_URL_MIGRATION ?? process.env.DIRECT_URL;
-  if (!value) throw new Error("DATABASE_URL_MIGRATION or DIRECT_URL is required for database migration commands.");
-  return value;
+  return databaseUrlForRole(getMigrationRuntimeEnvironment({ ...process.env, CURVE_RUNTIME_ROLE: "migration" }))!;
 }
 
 function safeHost(value: string) {

@@ -17,7 +17,10 @@ spec:
           imagePullPolicy: Always
           ports: [{ containerPort: 3000 }]
           envFrom: [{ secretRef: { name: curve-web-runtime } }]
-          env: [{ name: CURVE_RUNTIME_ROLE, value: web }]
+          env:
+            - { name: CURVE_RUNTIME_ROLE, value: web }
+            - { name: CURVE_DEMO_MODE, value: "false" }
+            - { name: KANBAN_PERSISTENCE_MODE, value: postgres }
           securityContext: { runAsNonRoot: true, runAsUser: 1001, runAsGroup: 1001, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
           readinessProbe: { httpGet: { path: /api/health/ready, port: 3000 }, initialDelaySeconds: 5, periodSeconds: 5 }
           livenessProbe: { httpGet: { path: /api/health, port: 3000 }, initialDelaySeconds: 15, periodSeconds: 10 }

@@ -8,6 +8,7 @@ Curve promotes the same immutable container from staging to production. Each env
 | --- | --- | --- | --- |
 | `NEXT_PUBLIC_SUPABASE_URL` | Browser-safe | Platform | When the Supabase project changes |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Browser-safe, RLS-protected | Platform | Supabase key rotation |
+| `NEXT_PUBLIC_APP_URL` | Browser-safe canonical origin | Platform | When the public application origin changes |
 | `DATABASE_URL_WEB`, `DATABASE_URL_WORKER`, `DATABASE_URL_MIGRATION`, `DIRECT_URL` | Server only | Database; web/worker URLs use non-owner roles | Quarterly and after exposure |
 | `CURVE_RUNTIME_ROLE` | Server and worker | Connection application identity (`web`, `worker`, or `migration`) | When process topology changes |
 | `DB_POOL_MAX`, `DB_POOL_IDLE_TIMEOUT_MS`, `DB_POOL_CONNECTION_TIMEOUT_MS` | Server and worker | PostgreSQL pool bounds and connection timeouts | On capacity changes |
@@ -21,11 +22,29 @@ Curve promotes the same immutable container from staging to production. Each env
 | `SLACK_WEBHOOK_WORKSPACE_ID` | Server only | Integrations | When the receiving workspace changes |
 | `OPENAI_API_KEY` | Worker only | AI platform | Quarterly and after exposure |
 | `CURVE_DEMO_MODE` | Server only, development/test only | Platform | Disabled in production; use only for isolated fixture review |
+| `CURVE_DEMO_USER_ID`, `CURVE_DEMO_WORKSPACE_ID`, `CURVE_DEMO_ROLE` | Development/test only | Local developer | Explicit fixture identity for each demo process |
 | `KANBAN_PERSISTENCE_MODE` | Server only | Platform | Deployment configuration |
 | `KANBAN_FLOW_ENABLED`, `KANBAN_WIP_ENFORCEMENT_ENABLED` | Server only | Product operations | Controlled rollout |
 | `CURVE_WEB_IMAGE_DIGEST`, `CURVE_WORKER_IMAGE_DIGEST` | Release pipeline only | Platform | Every image release |
 
 Production secrets are injected from AWS Secrets Manager. They never enter images, browser bundles, source control, logs, or build arguments.
+
+## Workload validation contracts
+
+Every workload validates its own environment before serving requests, polling work, or connecting with migration privileges:
+
+| Workload | Required production configuration | Explicitly excluded |
+| --- | --- | --- |
+| Web | `NEXT_PUBLIC_APP_URL`, Supabase URL/publishable key, `APP_ENCRYPTION_KEY`, `DATABASE_URL_WEB`, Postgres persistence | Worker agent paths and migration credentials |
+| Worker | `DATABASE_URL_WORKER`, Postgres persistence; all three agent path variables when the command adapter is enabled | Browser authentication and migration credentials |
+| Migration/bootstrap | `DATABASE_URL_MIGRATION` or `DIRECT_URL` | Web and worker runtime credentials |
+| Local demo | `CURVE_DEMO_MODE=true`, demo persistence, and all three explicit demo identity variables | Production mode |
+
+Production web and worker database URLs must identify a non-owner role. Each production workload also rejects credentials owned by another role, including migration credentials in the web/worker workloads and browser or provider credentials in migration jobs. Configuration failures expose only stable field names to operators; HTTP responses and logs never include credential values. Run the checked-in contract verifier after changing an environment key or workload manifest:
+
+```bash
+npm run env:validate
+```
 
 Kubernetes uses separate secret objects for each workload. `curve-web-runtime` may contain only browser configuration, `DATABASE_URL_WEB`, application encryption, and web-facing integration verification values. `curve-worker-runtime` may contain only `DATABASE_URL_WORKER`, worker-side integration/provider credentials, and worker paths. Migration/bootstrap jobs use separate short-lived `curve-migration-runtime` and `curve-bootstrap-runtime` secrets; they are not mounted by either deployment. Release manifests must be rendered with immutable image references before apply; the checked-in `release` tag is a local base that `npm run k8s:render` replaces with a validated digest.
 
@@ -68,4 +87,6 @@ npm run dev
 
 Set `KANBAN_PERSISTENCE_MODE=demo` for isolated interface review. Use `KANBAN_PERSISTENCE_MODE=postgres` for application-service writes, immutable transition history, metrics, reviews, notifications, and forecasts.
 
-Set `CURVE_DEMO_MODE=true` only for an isolated development or test process that intentionally uses fixture identity. Production rejects demo mode and never creates a fallback administrator when Supabase configuration is missing.
+Set `CURVE_DEMO_MODE=true` only for an isolated development or test process that intentionally uses fixture identity. Also set `CURVE_DEMO_USER_ID`, `CURVE_DEMO_WORKSPACE_ID`, and `CURVE_DEMO_ROLE`; Curve does not synthesize a fallback administrator. Production rejects demo mode before the web or worker workload starts.
+
+`GET /api/health` is a configuration-independent liveness probe and returns only the liveness state. `GET /api/health/ready` validates the web contract and database reachability, returning a stable failure code without configuration names, connection information, pool state, or query telemetry.

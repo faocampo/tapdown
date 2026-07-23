@@ -7,7 +7,7 @@ test("captures a reproducible workspace UI evidence packet", async ({ page }, te
   page.on("console", (message) => { if (message.type() === "error") consoleErrors.push(message.text()); });
   page.on("requestfailed", (request) => { networkFailures.push({ url: request.url(), method: request.method(), error: request.failure()?.errorText }); });
 
-  await page.goto("/w/curve/issues", { waitUntil: "networkidle" });
+  await page.goto("/w/curve/issues", { waitUntil: "domcontentloaded" });
   await expect(page.getByRole("heading", { name: "Issues" })).toBeVisible();
 
   const screenshotPath = testInfo.outputPath("workspace.png");

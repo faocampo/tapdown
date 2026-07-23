@@ -1,15 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getPrisma } from "@/lib/db";
 import { setDbRequestContext } from "@/lib/db-context";
-import { resolveActorFromAuthenticatedUser } from "./actor";
+import { createSupabaseServerClient } from "./server";
+import { resolveActor, resolveActorFromAuthenticatedUser } from "./actor";
 
 vi.mock("@/lib/db", () => ({ getPrisma: vi.fn() }));
 vi.mock("@/lib/db-context", () => ({ setDbRequestContext: vi.fn() }));
 vi.mock("./server", () => ({ createSupabaseServerClient: vi.fn() }));
-vi.mock("@/lib/env", () => ({ getRuntimeEnvironment: vi.fn(() => ({ CURVE_DEMO_MODE: false })) }));
+vi.mock("@/lib/env", () => ({ getWebRuntimeEnvironment: vi.fn(() => ({ CURVE_DEMO_MODE: false, KANBAN_PERSISTENCE_MODE: "postgres" })) }));
 
 const getPrismaMock = vi.mocked(getPrisma);
 const setContextMock = vi.mocked(setDbRequestContext);
+const createClientMock = vi.mocked(createSupabaseServerClient);
 const originalPersistenceMode = process.env.KANBAN_PERSISTENCE_MODE;
 
 describe("authenticated actor resolution", () => {
@@ -17,6 +19,7 @@ describe("authenticated actor resolution", () => {
     process.env.KANBAN_PERSISTENCE_MODE = "postgres";
     getPrismaMock.mockReset();
     setContextMock.mockReset();
+    createClientMock.mockReset();
   });
 
   afterEach(() => {
@@ -27,6 +30,14 @@ describe("authenticated actor resolution", () => {
   it("fails closed when workspace membership claims are absent", async () => {
     await expect(resolveActorFromAuthenticatedUser({ id: "user-1", app_metadata: {} }))
       .rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(getPrismaMock).not.toHaveBeenCalled();
+  });
+
+  it("returns a stable unauthenticated denial for an invalid session cookie", async () => {
+    createClientMock.mockResolvedValue({
+      auth: { getUser: vi.fn().mockResolvedValue({ data: { user: null }, error: new Error("Invalid session") }) },
+    } as never);
+    await expect(resolveActor()).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
     expect(getPrismaMock).not.toHaveBeenCalled();
   });
 

@@ -1,6 +1,6 @@
 import os from "node:os";
 import fs from "node:fs";
-import { getRuntimeEnvironment } from "@/lib/env";
+import { getWorkerRuntimeEnvironment } from "@/lib/env";
 import { pollOutboxOnce } from "./outbox";
 import { enqueueReviewReminders, enqueueScheduledSignals } from "./scheduled";
 
@@ -35,16 +35,22 @@ export function installWorkerSignalHandlers() {
   process.once("SIGINT", sigintHandler);
 }
 
-export async function runWorkerLoop(options: { poll?: () => Promise<number>; wait?: (milliseconds: number) => Promise<unknown>; heartbeat?: () => void } = {}) {
+export async function runWorkerLoop(options: {
+  poll?: () => Promise<number>;
+  wait?: (milliseconds: number) => Promise<unknown>;
+  heartbeat?: () => void;
+  schedule?: () => Promise<void>;
+} = {}) {
   const poll = options.poll ?? (() => pollOutboxOnce(workerId));
   const wait = options.wait ?? sleep;
   const heartbeat = options.heartbeat ?? (() => fs.writeFileSync(heartbeatFile, new Date().toISOString()));
-  getRuntimeEnvironment();
+  const schedule = options.schedule ?? (async () => { await enqueueScheduledSignals(); await enqueueReviewReminders(); });
+  getWorkerRuntimeEnvironment();
   installWorkerSignalHandlers();
   try {
     while (!stopping) {
       heartbeat();
-      if (Date.now() - lastScheduleAt >= scheduleIntervalMs) { lastScheduleAt = Date.now(); await enqueueScheduledSignals(); await enqueueReviewReminders(); }
+      if (Date.now() - lastScheduleAt >= scheduleIntervalMs) { lastScheduleAt = Date.now(); await schedule(); }
       const processed = await poll();
       if (processed === 0) await wait(pollIntervalMs);
     }

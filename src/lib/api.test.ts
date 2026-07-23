@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ApiPayloadTooLargeError, idempotencyKey, idempotencyKeyHash, isCrossOriginMutation, readRequestBody, scopedIdempotencyKey } from "./api";
+import { NextResponse } from "next/server";
+import { ApiPayloadTooLargeError, idempotencyKey, idempotencyKeyHash, isCrossOriginMutation, readRequestBody, scopedIdempotencyKey, withApiErrorBoundary } from "./api";
 
 describe("API request identity", () => {
   it("accepts bounded idempotency keys and rejects malformed values", () => {
@@ -34,5 +35,36 @@ describe("API request identity", () => {
     expect(isCrossOriginMutation(new Request("https://curve.test/api/mcp", { method: "POST", headers: { origin: "https://evil.test", authorization: "Bearer token" } }), "https://curve.test")).toBe(false);
     expect(isCrossOriginMutation(new Request("https://curve.test/api/v1/issues", { method: "GET", headers: { origin: "https://evil.test" } }), "https://curve.test")).toBe(false);
     expect(isCrossOriginMutation(new Request("https://curve.test/api/v1/issues", { method: "POST", headers: { "sec-fetch-site": "cross-site" } }), "https://curve.test")).toBe(true);
+  });
+
+  it("normalizes configuration and authentication failures with stable request IDs", async () => {
+    const configurationError = Object.assign(new Error("The application runtime configuration is invalid."), {
+      code: "CONFIGURATION_INVALID",
+      issues: ["DATABASE_URL_WEB", "APP_ENCRYPTION_KEY"],
+    });
+    const unavailable = await withApiErrorBoundary(async () => { throw configurationError; }, "request-config");
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.headers.get("x-request-id")).toBe("request-config");
+    const unavailableBody = await unavailable.json();
+    expect(unavailableBody).toEqual({
+      error: {
+        code: "CONFIGURATION_INVALID",
+        message: "The application runtime configuration is invalid.",
+        requestId: "request-config",
+      },
+    });
+    expect(JSON.stringify(unavailableBody)).not.toContain("DATABASE_URL_WEB");
+
+    const unauthenticated = await withApiErrorBoundary(async () => {
+      throw Object.assign(new Error("Authentication is required."), { code: "UNAUTHENTICATED" });
+    }, "request-auth");
+    expect(unauthenticated.status).toBe(401);
+    await expect(unauthenticated.json()).resolves.toMatchObject({ error: { code: "UNAUTHENTICATED", requestId: "request-auth" } });
+  });
+
+  it("preserves successful typed responses through the API boundary", async () => {
+    const response = await withApiErrorBoundary(async () => NextResponse.json({ data: true }), "request-ok");
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ data: true });
   });
 });
