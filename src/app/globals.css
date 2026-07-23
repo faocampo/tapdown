@@ -196,7 +196,11 @@ kbd { border: 1px solid var(--border-strong); background: white; border-radius: 
 .comment-edit { display: grid; gap: 8px; margin-top: 6px; }
 .comment-edit-actions { display: flex; gap: 8px; }
 .comment-edit-button { margin-left: 8px; font-size: 10px; color: var(--accent); background: transparent; border: 0; padding: 0; cursor: pointer; }
-.comment-edit-button:hover { text-decoration: underline; }.comment-compose { display:flex; gap:8px; margin-top:13px; }.comment-compose .field { flex:1; }
+.comment-edit-button:hover { text-decoration: underline; }
+.overflow-menu { position: absolute; top: 100%; right: 0; margin-top: 6px; min-width: 160px; background: white; border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); z-index: 50; padding: 5px; display: grid; }
+.overflow-menu button { border: 0; background: transparent; padding: 7px 9px; text-align: left; font-size: 12px; border-radius: 5px; color: var(--text); cursor: pointer; }
+.overflow-menu button:hover { background: var(--surface-hover); }
+.overflow-menu button:disabled { color: var(--faint); cursor: not-allowed; background: transparent; }.comment-compose { display:flex; gap:8px; margin-top:13px; }.comment-compose .field { flex:1; }
 .activity-row { display:flex; gap:9px; color:var(--muted); font-size:10px; padding:7px 0; }.activity-dot { width:7px;height:7px;border-radius:50%;background:var(--accent);margin-top:4px; }
 .link-button { display:inline-flex; align-items:center; gap:3px; border:0; padding:0; background:transparent; color:var(--accent); font:inherit; cursor:pointer; }
 .toast { position:fixed; z-index:80; left:50%; bottom:24px; transform:translateX(-50%); background:#202026; color:white; border-radius:9px; padding:10px 14px; box-shadow:var(--shadow); font-size:11px; animation:lift-in .18s ease-out; }
