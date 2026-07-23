@@ -531,19 +531,33 @@ model Integration {
   provider               String
   status                 String
   encryptedCredentialRef String         @map("encrypted_credential_ref")
+  ownerId                String?        @map("owner_id") @db.Uuid
+  scopes                 Json           @default("[]")
   config                 Json           @default("{}")
+  lastSuccessAt          DateTime?      @map("last_success_at")
+  lastFailureAt          DateTime?      @map("last_failure_at")
+  lastErrorClass         String?        @map("last_error_class")
+  cursor                 String?
+  secretRotationDueAt    DateTime?      @map("secret_rotation_due_at")
   workspace              Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   webhookEvents          WebhookEvent[]
 
   @@unique([workspaceId, provider])
+  @@index([workspaceId, status, provider])
   @@map("integrations")
 }
 
 model WebhookEvent {
   id              String      @id @default(uuid()) @db.Uuid
+  workspaceId     String      @map("workspace_id") @db.Uuid
   integrationId   String      @map("integration_id") @db.Uuid
   providerEventId String      @map("provider_event_id")
   payloadHash     String      @map("payload_hash")
+  normalizedPayload Json?      @map("normalized_payload")
+  verificationResult String    @default("verified") @map("verification_result")
+  verifiedAt      DateTime?   @map("verified_at")
+  failureClass    String?     @map("failure_class")
+  errorMessage    String?     @map("error_message")
   status          JobStatus   @default(pending)
   attempts        Int         @default(0)
   receivedAt      DateTime    @default(now()) @map("received_at")
@@ -551,6 +565,7 @@ model WebhookEvent {
   integration     Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
 
   @@unique([integrationId, providerEventId])
+  @@index([workspaceId, status, receivedAt])
   @@index([status, receivedAt])
   @@map("webhook_events")
 }

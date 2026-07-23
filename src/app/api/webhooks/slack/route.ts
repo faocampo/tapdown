@@ -12,6 +12,12 @@ export async function POST(request: NextRequest) {
   try { payload = JSON.parse(body) as { type?: string; challenge?: string; event_id?: string } & Record<string, unknown>; } catch { return apiError("VALIDATION_FAILED", "Webhook body is not valid JSON.", 422, id); }
   if (payload.type === "url_verification") return NextResponse.json({ challenge: payload.challenge });
   const providerEventId = payload.event_id ?? request.headers.get("x-slack-request-id") ?? crypto.randomUUID();
-  const receipt = await persistWebhookEvent({ provider: "slack", workspaceId: process.env.SLACK_WEBHOOK_WORKSPACE_ID ?? "", providerEventId, payload, normalized: normalizeSlackWebhook(payload), requestId: id });
+  let receipt;
+  try {
+    receipt = await persistWebhookEvent({ provider: "slack", workspaceId: process.env.SLACK_WEBHOOK_WORKSPACE_ID ?? "", providerEventId, payload, normalized: normalizeSlackWebhook(payload), requestId: id, verificationResult: "verified" });
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error && error.code === "CONFLICT" ? "CONFLICT" : "CONFIGURATION_INVALID";
+    return apiError(code, error instanceof Error ? error.message : "Webhook persistence failed.", code === "CONFLICT" ? 409 : 503, id);
+  }
   return NextResponse.json({ accepted: receipt.status === "accepted" || receipt.status === "duplicate", status: receipt.status, providerEventId }, { status: 202, headers: { "x-request-id": id } });
 }

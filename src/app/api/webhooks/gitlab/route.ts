@@ -11,10 +11,16 @@ export async function POST(request: NextRequest) {
   if (body.length > 1_048_576) return apiError("VALIDATION_FAILED", "Webhook body exceeds the 1 MiB limit.", 413, id);
   let payload: Record<string, unknown>;
   try { payload = JSON.parse(body) as Record<string, unknown>; } catch { return apiError("VALIDATION_FAILED", "Webhook body is not valid JSON.", 422, id); }
-  const providerEventId = request.headers.get("x-gitlab-event-uuid") ?? request.headers.get("x-request-id") ?? crypto.randomUUID();
+  const providerEventId = request.headers.get("x-gitlab-event-uuid") ?? crypto.randomUUID();
   const normalized = normalizeGitLabWebhook(payload);
   const identifiers = extractIssueIdentifiers(JSON.stringify(normalized));
   const workspaceId = process.env.GITLAB_WEBHOOK_WORKSPACE_ID;
-  const receipt = await persistWebhookEvent({ provider: "gitlab", workspaceId: workspaceId ?? "", providerEventId, payload, normalized: { ...normalized, identifiers }, requestId: id });
+  let receipt;
+  try {
+    receipt = await persistWebhookEvent({ provider: "gitlab", workspaceId: workspaceId ?? "", providerEventId, payload, normalized: { ...normalized, identifiers }, requestId: id, verificationResult: "verified" });
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error && error.code === "CONFLICT" ? "CONFLICT" : "CONFIGURATION_INVALID";
+    return apiError(code, error instanceof Error ? error.message : "Webhook persistence failed.", code === "CONFLICT" ? 409 : 503, id);
+  }
   return NextResponse.json({ accepted: receipt.status === "accepted" || receipt.status === "duplicate", status: receipt.status, providerEventId, identifiers }, { status: 202, headers: { "x-request-id": id } });
 }

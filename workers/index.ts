@@ -61,7 +61,7 @@ async function evaluateKanbanAlerts(workspaceId: string) {
 
 async function linkNormalizedIntegrationEvent(job: Job, context: JobContext) {
   if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") { context.log({ event: "integration_issue_linking_skipped", workspace_id: job.workspaceId, job_id: job.id, persistence: "disabled" }); return; }
-  const payload = job.payload as { webhookEventId?: string; provider?: string; normalized?: Record<string, unknown> };
+  const payload = job.payload as { webhookEventId?: string; provider?: string; normalized?: Record<string, unknown>; requestId?: string };
   const webhookEventId = payload.webhookEventId;
   const normalized = payload.normalized ?? {};
   if (!webhookEventId || (payload.provider !== "gitlab" && payload.provider !== "slack")) throw new Error("A provider and webhook event are required for integration processing.");
@@ -103,7 +103,13 @@ async function linkNormalizedIntegrationEvent(job: Job, context: JobContext) {
     await tx.webhookEvent.update({ where: { id: event.id }, data: { status: "completed", processedAt: new Date() } });
     if (linked.length && auditActor) await tx.activity.create({ data: { workspaceId: job.workspaceId, actorId: auditActor.userId, eventType: "integration.issue_links.created", newValue: { webhookEventId, provider, links: linked } as Prisma.InputJsonValue, requestId: job.id } });
   });
-  context.log({ event: "integration_issue_linking_completed", workspace_id: job.workspaceId, job_id: job.id, provider: payload.provider, linked_count: linkedCount });
+  context.log({ event: "integration_issue_linking_completed", workspace_id: job.workspaceId, job_id: job.id, request_id: payload.requestId, provider: payload.provider, linked_count: linkedCount });
+}
+
+function webhookFailure(error: unknown) {
+  const raw = error instanceof Error ? error.message : "Unknown webhook processing error";
+  const code = error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : "processing_error";
+  return { failureClass: code, errorMessage: raw.replace(/postgres(?:ql)?:\/\/[^\s]+/gi, "postgres://[redacted]").replace(/(password|token|secret)=([^&\s]+)/gi, "$1=[redacted]").slice(0, 1_000) };
 }
 
 const handlers: Record<string, (job: Job, context: JobContext) => Promise<void>> = {
@@ -115,15 +121,24 @@ const handlers: Record<string, (job: Job, context: JobContext) => Promise<void>>
   "gitlab.event": async (job, context) => context.log({ event: "gitlab_event_processing", workspace_id: job.workspaceId, job_id: job.id }),
   "slack.delivery": async (job, context) => context.log({ event: "slack_delivery_processing", workspace_id: job.workspaceId, job_id: job.id }),
   "integration.webhook.received": async (job, context) => {
-    const payload = job.payload as { webhookEventId?: string; provider?: string; normalized?: unknown };
-    if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres" || !payload.webhookEventId) { context.log({ event: "integration_webhook_normalized", workspace_id: job.workspaceId, job_id: job.id, provider: payload.provider }); return; }
+    const payload = job.payload as { webhookEventId?: string; provider?: string; normalized?: unknown; requestId?: string };
+    if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres" || !payload.webhookEventId) { context.log({ event: "integration_webhook_normalized", workspace_id: job.workspaceId, job_id: job.id, provider: payload.provider, request_id: payload.requestId }); return; }
     const { getPrisma } = await import("@/lib/db");
     const prisma = getPrisma();
-    const event = await prisma.webhookEvent.findFirst({ where: { id: payload.webhookEventId, integration: { workspaceId: job.workspaceId } }, select: { id: true } });
+    const event = await prisma.webhookEvent.findFirst({ where: { id: payload.webhookEventId, workspaceId: job.workspaceId, integration: { workspaceId: job.workspaceId } }, select: { id: true, integrationId: true, providerEventId: true } });
     if (!event) throw new Error("Webhook event was not found for processing.");
     await prisma.webhookEvent.update({ where: { id: event.id }, data: { status: "processing", attempts: { increment: 1 } } });
-    try { await linkNormalizedIntegrationEvent(job, context); }
-    catch (error) { await prisma.webhookEvent.update({ where: { id: event.id }, data: { status: "failed" } }); throw error; }
+    try {
+      await linkNormalizedIntegrationEvent(job, context);
+      await prisma.integration.update({ where: { id: event.integrationId }, data: { lastSuccessAt: new Date(), lastFailureAt: null, lastErrorClass: null, cursor: event.providerEventId } });
+    } catch (error) {
+      const failure = webhookFailure(error);
+      await prisma.$transaction([
+        prisma.webhookEvent.update({ where: { id: event.id }, data: { status: "failed", failureClass: failure.failureClass, errorMessage: failure.errorMessage } }),
+        prisma.integration.update({ where: { id: event.integrationId }, data: { lastFailureAt: new Date(), lastErrorClass: failure.failureClass } }),
+      ]);
+      throw error;
+    }
   },
   "ai.proposal": async (job, context) => context.log({ event: "ai_proposal_processing", workspace_id: job.workspaceId, job_id: job.id }),
   "kanban.issue.transitioned": async (job, context) => {

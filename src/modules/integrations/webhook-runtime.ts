@@ -4,7 +4,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/lib/db";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 
-type WebhookInput = { provider: "gitlab" | "slack"; workspaceId: string; providerEventId: string; payload: unknown; normalized: Record<string, unknown>; requestId: string };
+type WebhookInput = { provider: "gitlab" | "slack"; workspaceId: string; providerEventId: string; payload: unknown; normalized: Record<string, unknown>; requestId: string; verificationResult?: string };
 
 export const slackActionValueSchema = z.object({
   action: z.literal("issue.transition"),
@@ -27,9 +27,14 @@ export async function persistWebhookEvent(input: WebhookInput) {
     const integration = await tx.integration.findFirst({ where: { workspaceId: input.workspaceId, provider: input.provider, status: "active" }, select: { id: true } });
     if (!integration) unavailable(`No active ${input.provider} integration is configured for this workspace.`);
     const existing = await tx.webhookEvent.findUnique({ where: { integrationId_providerEventId: { integrationId: integration.id, providerEventId: input.providerEventId } } });
-    if (existing) return { status: "duplicate", providerEventId: input.providerEventId, webhookEventId: existing.id } as const;
-    const event = await tx.webhookEvent.create({ data: { integrationId: integration.id, providerEventId: input.providerEventId, payloadHash } });
-    await tx.outboxEvent.create({ data: { workspaceId: input.workspaceId, eventType: "integration.webhook.received", aggregateType: "webhook_event", aggregateId: event.id, payload: { provider: input.provider, providerEventId: input.providerEventId, webhookEventId: event.id, normalized: input.normalized } as Prisma.InputJsonValue, deduplicationKey: `webhook:${integration.id}:${input.providerEventId}` } });
+    if (existing) {
+      if (existing.payloadHash !== payloadHash) throw Object.assign(new Error("A provider event ID was received with a different payload."), { code: "CONFLICT", details: { providerEventId: input.providerEventId } });
+      return { status: "duplicate", providerEventId: input.providerEventId, webhookEventId: existing.id } as const;
+    }
+    const receivedAt = new Date();
+    const event = await tx.webhookEvent.create({ data: { workspaceId: input.workspaceId, integrationId: integration.id, providerEventId: input.providerEventId, payloadHash, normalizedPayload: JSON.parse(JSON.stringify(input.normalized)) as Prisma.InputJsonValue, verificationResult: input.verificationResult ?? "verified", verifiedAt: receivedAt, receivedAt } });
+    await tx.integration.update({ where: { id: integration.id }, data: { lastSuccessAt: receivedAt, lastFailureAt: null, lastErrorClass: null, cursor: input.providerEventId } });
+    await tx.outboxEvent.create({ data: { workspaceId: input.workspaceId, eventType: "integration.webhook.received", aggregateType: "webhook_event", aggregateId: event.id, payload: { provider: input.provider, providerEventId: input.providerEventId, webhookEventId: event.id, normalized: input.normalized, requestId: input.requestId } as Prisma.InputJsonValue, deduplicationKey: `webhook:${integration.id}:${input.providerEventId}` } });
     return { status: "accepted", providerEventId: input.providerEventId, webhookEventId: event.id } as const;
   });
 }
@@ -37,8 +42,13 @@ export async function persistWebhookEvent(input: WebhookInput) {
 export async function listIntegrationHealth(actor: TransitionActor) {
   if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") return [];
   const prisma = getPrisma();
-  const integrations = await prisma.integration.findMany({ where: { workspaceId: actor.workspaceId }, select: { id: true, provider: true, status: true, encryptedCredentialRef: true, webhookEvents: { orderBy: { receivedAt: "desc" }, take: 5, select: { id: true, providerEventId: true, status: true, attempts: true, receivedAt: true, processedAt: true } } }, orderBy: { provider: "asc" } });
-  return integrations.map((integration) => ({ id: integration.id, provider: integration.provider, status: integration.status, credentialConfigured: Boolean(integration.encryptedCredentialRef), lastWebhook: integration.webhookEvents[0] ? { id: integration.webhookEvents[0].id, providerEventId: integration.webhookEvents[0].providerEventId, status: integration.webhookEvents[0].status, attempts: integration.webhookEvents[0].attempts, receivedAt: integration.webhookEvents[0].receivedAt.toISOString(), processedAt: integration.webhookEvents[0].processedAt?.toISOString() } : null, recentWebhooks: integration.webhookEvents.map((event) => ({ id: event.id, providerEventId: event.providerEventId, status: event.status, attempts: event.attempts, receivedAt: event.receivedAt.toISOString(), processedAt: event.processedAt?.toISOString() })) }));
+  const integrations = await prisma.integration.findMany({ where: { workspaceId: actor.workspaceId }, select: { id: true, provider: true, status: true, encryptedCredentialRef: true, ownerId: true, scopes: true, lastSuccessAt: true, lastFailureAt: true, lastErrorClass: true, cursor: true, secretRotationDueAt: true, webhookEvents: { orderBy: { receivedAt: "desc" }, take: 5, select: { id: true, providerEventId: true, status: true, attempts: true, receivedAt: true, processedAt: true, verificationResult: true, verifiedAt: true, failureClass: true, errorMessage: true } } }, orderBy: { provider: "asc" } });
+  return integrations.map((integration) => {
+    const latest = integration.webhookEvents[0];
+    const scopeValues = Array.isArray(integration.scopes) ? integration.scopes.filter((scope): scope is string => typeof scope === "string") : [];
+    const degraded = Boolean(integration.lastFailureAt && (!integration.lastSuccessAt || integration.lastFailureAt > integration.lastSuccessAt));
+    return { id: integration.id, provider: integration.provider, status: integration.status, health: !integration.encryptedCredentialRef ? "needs_configuration" : degraded ? "degraded" : latest && (latest.status === "pending" || latest.status === "processing") ? "processing" : "healthy", ownerId: integration.ownerId, scopes: scopeValues, credentialConfigured: Boolean(integration.encryptedCredentialRef), lastSuccessAt: integration.lastSuccessAt?.toISOString(), lastFailureAt: integration.lastFailureAt?.toISOString(), lastErrorClass: integration.lastErrorClass, cursor: integration.cursor, secretRotationDueAt: integration.secretRotationDueAt?.toISOString(), lastWebhook: latest ? { id: latest.id, providerEventId: latest.providerEventId, status: latest.status, attempts: latest.attempts, receivedAt: latest.receivedAt.toISOString(), processedAt: latest.processedAt?.toISOString(), verificationResult: latest.verificationResult, verifiedAt: latest.verifiedAt?.toISOString(), failureClass: latest.failureClass } : null, recentWebhooks: integration.webhookEvents.map((event) => ({ id: event.id, providerEventId: event.providerEventId, status: event.status, attempts: event.attempts, receivedAt: event.receivedAt.toISOString(), processedAt: event.processedAt?.toISOString(), verificationResult: event.verificationResult, verifiedAt: event.verifiedAt?.toISOString(), failureClass: event.failureClass, replayAvailable: event.status === "failed" || event.status === "dead_letter" })) };
+  });
 }
 
 export async function resolveSlackActor(workspaceId: string, slackUserId: string, slackTeamId?: string): Promise<TransitionActor> {
@@ -61,7 +71,7 @@ export async function listWebhookEvents(actor: TransitionActor, integrationId: s
   const prisma = getPrisma();
   const integration = await prisma.integration.findFirst({ where: { id: integrationId, workspaceId: actor.workspaceId }, select: { id: true } });
   if (!integration) throw Object.assign(new Error("Integration was not found."), { code: "NOT_FOUND" });
-  return prisma.webhookEvent.findMany({ where: { integrationId }, orderBy: { receivedAt: "desc" }, take: 100, select: { id: true, providerEventId: true, status: true, attempts: true, receivedAt: true, processedAt: true } });
+  return prisma.webhookEvent.findMany({ where: { integrationId, workspaceId: actor.workspaceId }, orderBy: { receivedAt: "desc" }, take: 100, select: { id: true, providerEventId: true, status: true, attempts: true, receivedAt: true, processedAt: true, verificationResult: true, verifiedAt: true, failureClass: true } });
 }
 
 export async function replayWebhookEvent(actor: TransitionActor, integrationId: string, webhookEventId: string, requestId: string, idempotencyKey?: string) {
@@ -76,7 +86,7 @@ export async function replayWebhookEvent(actor: TransitionActor, integrationId: 
     }
     const integration = await tx.integration.findFirst({ where: { id: integrationId, workspaceId: actor.workspaceId }, select: { id: true, provider: true } });
     if (!integration) throw Object.assign(new Error("Integration was not found."), { code: "NOT_FOUND" });
-    const event = await tx.webhookEvent.findFirst({ where: { id: webhookEventId, integrationId }, select: { id: true, providerEventId: true, attempts: true } });
+    const event = await tx.webhookEvent.findFirst({ where: { id: webhookEventId, integrationId, workspaceId: actor.workspaceId }, select: { id: true, providerEventId: true, attempts: true } });
     if (!event) throw Object.assign(new Error("Webhook event was not found."), { code: "NOT_FOUND" });
     const original = await tx.outboxEvent.findUnique({ where: { deduplicationKey: `webhook:${integration.id}:${event.providerEventId}` }, select: { payload: true } });
     if (!original) throw Object.assign(new Error("The original webhook payload is unavailable for replay."), { code: "CONFLICT" });
