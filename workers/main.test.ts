@@ -60,4 +60,33 @@ describe("worker loop", () => {
     expect(resolveWorkerInstanceId()).toBe(resolveWorkerInstanceId());
     expect(resolveWorkerInstanceId()).toMatch(/^[A-Za-z0-9_.:-]{1,128}$/);
   });
+
+  it("closes explicitly owned database resources after graceful shutdown", async () => {
+    const closeDatabase = vi.fn().mockResolvedValue(undefined);
+    const stopTelemetry = vi.fn();
+    const startTelemetry = vi.fn(() => stopTelemetry);
+    await runWorkerLoop({
+      poll: async () => { requestWorkerShutdown(); return 0; },
+      heartbeat: () => undefined,
+      schedule: async () => undefined,
+      closeDatabase,
+      startTelemetry,
+    });
+    expect(startTelemetry).toHaveBeenCalledOnce();
+    expect(stopTelemetry).toHaveBeenCalledOnce();
+    expect(closeDatabase).toHaveBeenCalledOnce();
+  });
+
+  it("closes explicitly owned database resources after a loop failure", async () => {
+    const closeDatabase = vi.fn().mockResolvedValue(undefined);
+    const failure = new Error("poll failed");
+    await expect(runWorkerLoop({
+      poll: async () => { throw failure; },
+      heartbeat: () => undefined,
+      schedule: async () => undefined,
+      closeDatabase,
+      startTelemetry: () => vi.fn(),
+    })).rejects.toBe(failure);
+    expect(closeDatabase).toHaveBeenCalledOnce();
+  });
 });

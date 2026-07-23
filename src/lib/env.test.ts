@@ -113,6 +113,8 @@ describe("workload runtime environment", () => {
 
   it("bounds connection and transaction configuration", () => {
     expect(() => getRuntimeEnvironment({ ...validProductionWeb, DB_POOL_MAX: "101" })).toThrowError(RuntimeConfigurationError);
+    expect(() => getRuntimeEnvironment({ ...validProductionWeb, DB_POOL_SATURATION_PERCENT: "49" })).toThrowError(RuntimeConfigurationError);
+    expect(() => getRuntimeEnvironment({ ...validProductionWeb, DB_TELEMETRY_INTERVAL_MS: "999" })).toThrowError(RuntimeConfigurationError);
     expect(() => getRuntimeEnvironment({ ...validProductionWeb, DB_TRANSACTION_TIMEOUT_MS: "99" })).toThrowError(RuntimeConfigurationError);
   });
 

@@ -20,6 +20,9 @@ const exampleKeys = new Set(
 for (const key of [...requiredRuntimeKeys.web, ...requiredRuntimeKeys.worker, ...requiredRuntimeKeys.migration, ...requiredRuntimeKeys.demo]) {
   assert(exampleKeys.has(key), `.env.example is missing ${key}.`);
 }
+for (const key of ["DB_POOL_SATURATION_PERCENT", "DB_TELEMETRY_INTERVAL_MS"]) {
+  assert(exampleKeys.has(key), `.env.example is missing ${key}.`);
+}
 
 getWebRuntimeEnvironment({
   NODE_ENV: "production",
@@ -60,9 +63,13 @@ const webDockerfile = readFileSync("Dockerfile", "utf8");
 const workerDockerfile = readFileSync("Dockerfile.worker", "utf8");
 assert(webManifest.includes("name: curve-web-runtime"), "The web deployment must use the curve-web-runtime secret.");
 assert(webManifest.includes("name: CURVE_RUNTIME_ROLE, value: web"), "The web deployment must declare the web runtime role.");
+assert(webManifest.includes("name: DB_POOL_SATURATION_PERCENT"), "The web deployment must declare its pool saturation threshold.");
+assert(webManifest.includes("name: DB_TELEMETRY_INTERVAL_MS"), "The web deployment must declare its database telemetry interval.");
 assert(!webManifest.includes("curve-worker-runtime"), "The web deployment must not mount the worker runtime secret.");
 assert(workerManifest.includes("name: curve-worker-runtime"), "The worker deployment must use the curve-worker-runtime secret.");
 assert(workerManifest.includes("name: CURVE_RUNTIME_ROLE, value: worker"), "The worker deployment must declare the worker runtime role.");
+assert(workerManifest.includes("name: DB_POOL_SATURATION_PERCENT"), "The worker deployment must declare its pool saturation threshold.");
+assert(workerManifest.includes("name: DB_TELEMETRY_INTERVAL_MS"), "The worker deployment must declare its database telemetry interval.");
 assert(!workerManifest.includes("curve-web-runtime"), "The worker deployment must not mount the web runtime secret.");
 assert(webDockerfile.includes("CURVE_RUNTIME_ROLE=web"), "The web image must declare the web runtime role.");
 assert(workerDockerfile.includes("CURVE_RUNTIME_ROLE=worker"), "The worker image must declare the worker runtime role.");

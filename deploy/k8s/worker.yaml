@@ -21,6 +21,8 @@ spec:
             - { name: CURVE_RUNTIME_ROLE, value: worker }
             - { name: CURVE_DEMO_MODE, value: "false" }
             - { name: KANBAN_PERSISTENCE_MODE, value: postgres }
+            - { name: DB_POOL_SATURATION_PERCENT, value: "90" }
+            - { name: DB_TELEMETRY_INTERVAL_MS, value: "60000" }
             - name: WORKER_ID
               valueFrom: { fieldRef: { fieldPath: metadata.name } }
             - { name: WORKER_HEARTBEAT_FILE, value: /tmp/curve-worker-heartbeat }

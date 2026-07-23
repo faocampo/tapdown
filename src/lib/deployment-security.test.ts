@@ -14,11 +14,15 @@ describe("deployment security contracts", () => {
     expect(web).toContain("CURVE_RUNTIME_ROLE, value: web");
     expect(web).toContain('CURVE_DEMO_MODE, value: "false"');
     expect(web).toContain("KANBAN_PERSISTENCE_MODE, value: postgres");
+    expect(web).toContain('DB_POOL_SATURATION_PERCENT, value: "90"');
+    expect(web).toContain('DB_TELEMETRY_INTERVAL_MS, value: "60000"');
     expect(web).not.toContain("curve-worker-runtime");
     expect(worker).toContain("curve-worker-runtime");
     expect(worker).toContain("CURVE_RUNTIME_ROLE, value: worker");
     expect(worker).toContain('CURVE_DEMO_MODE, value: "false"');
     expect(worker).toContain("KANBAN_PERSISTENCE_MODE, value: postgres");
+    expect(worker).toContain('DB_POOL_SATURATION_PERCENT, value: "90"');
+    expect(worker).toContain('DB_TELEMETRY_INTERVAL_MS, value: "60000"');
     expect(worker).not.toContain("curve-web-runtime");
     expect(read("Dockerfile")).toContain("CURVE_RUNTIME_ROLE=web");
     expect(read("Dockerfile.worker")).toContain("CURVE_RUNTIME_ROLE=worker");

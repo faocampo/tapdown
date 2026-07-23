@@ -12,6 +12,7 @@ Curve promotes the same immutable container from staging to production. Each env
 | `DATABASE_URL_WEB`, `DATABASE_URL_WORKER`, `DATABASE_URL_MIGRATION`, `DIRECT_URL` | Server only | Database; web/worker URLs use non-owner roles | Quarterly and after exposure |
 | `CURVE_RUNTIME_ROLE` | Server and worker | Connection application identity (`web`, `worker`, or `migration`) | When process topology changes |
 | `DB_POOL_MAX`, `DB_POOL_IDLE_TIMEOUT_MS`, `DB_POOL_CONNECTION_TIMEOUT_MS` | Server and worker | PostgreSQL pool bounds and connection timeouts | On capacity changes |
+| `DB_POOL_SATURATION_PERCENT`, `DB_TELEMETRY_INTERVAL_MS` | Server and worker | Active-connection saturation threshold and aggregate telemetry reporting interval | On observability or capacity changes |
 | `DB_TRANSACTION_MAX_WAIT_MS`, `DB_TRANSACTION_TIMEOUT_MS`, `DB_TRANSACTION_RETRY_LIMIT` | Server and worker | Transaction budgets and serialization retry policy | On contention changes |
 | `DB_SLOW_QUERY_MS`, `OBSERVABILITY_SLOW_REQUEST_MS` | Server and worker | Structured slow-operation telemetry thresholds | When performance targets change |
 | `WORKER_ID`, `WORKER_HEARTBEAT_FILE` | Worker only | Unique lease owner identity and workload probe state | Per worker instance/deployment |
@@ -49,6 +50,8 @@ Production web and worker database URLs must identify a non-owner role. Each pro
 ```bash
 npm run env:validate
 ```
+
+In production, `DATABASE_URL_WEB` and `DATABASE_URL_WORKER` must target either a direct connection or a managed session-mode pooler because Curve applies and clears RLS claims on one checked-out session. Transaction-mode poolers require every claim and protected query to share an explicit database transaction and are not compatible with the current request-context adapter. `DATABASE_URL_MIGRATION` remains a direct session connection. Size `DB_POOL_MAX` against the database connection budget multiplied by the maximum web and worker replica counts. Curve owns one bounded driver pool per process and never creates request-scoped Prisma clients.
 
 Kubernetes uses separate secret objects for each workload. `curve-web-runtime` may contain only browser configuration, `DATABASE_URL_WEB`, application encryption, and web-facing integration verification values. `curve-worker-runtime` may contain only `DATABASE_URL_WORKER`, worker-side integration/provider credentials, and worker paths. Migration/bootstrap jobs use separate short-lived `curve-migration-runtime` and `curve-bootstrap-runtime` secrets; they are not mounted by either deployment. Release manifests must be rendered with immutable image references before apply; the checked-in `release` tag is a local base that `npm run k8s:render` replaces with a validated digest.
 
@@ -94,3 +97,5 @@ Set `KANBAN_PERSISTENCE_MODE=demo` for isolated interface review. Use `KANBAN_PE
 Set `CURVE_DEMO_MODE=true` only for an isolated development or test process that intentionally uses fixture identity. Also set `CURVE_DEMO_USER_ID`, `CURVE_DEMO_WORKSPACE_ID`, and `CURVE_DEMO_ROLE`; Curve does not synthesize a fallback administrator. Production rejects demo mode before the web or worker workload starts.
 
 `GET /api/health` is a configuration-independent liveness probe and returns only the liveness state. `GET /api/health/ready` validates the web contract and database reachability, returning a stable failure code without configuration names, connection information, pool state, or query telemetry.
+
+Web and worker processes emit a `db_telemetry` aggregate at the configured interval. The payload contains query latency buckets, retry/error counts, and pool utilization/peak/saturation measurements without SQL text, credentials, hostnames, or connection strings. `db_pool_saturated` and `db_pool_recovered` are emitted once per pressure transition. The worker drains work, stops its reporter, disconnects Prisma, and closes its externally owned `pg` pool during graceful shutdown.

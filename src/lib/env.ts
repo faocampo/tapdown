@@ -54,6 +54,8 @@ const runtimeEnvironmentSchema = z.object({
   DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
   DB_POOL_IDLE_TIMEOUT_MS: z.coerce.number().int().min(0).max(300_000).default(10_000),
   DB_POOL_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(60_000).default(5_000),
+  DB_POOL_SATURATION_PERCENT: z.coerce.number().int().min(50).max(100).default(90),
+  DB_TELEMETRY_INTERVAL_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(60_000),
   DB_TRANSACTION_MAX_WAIT_MS: z.coerce.number().int().min(100).max(60_000).default(2_000),
   DB_TRANSACTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(120_000).default(5_000),
   DB_TRANSACTION_RETRY_LIMIT: z.coerce.number().int().min(0).max(5).default(2),

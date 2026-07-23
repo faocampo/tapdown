@@ -2,8 +2,9 @@ import os from "node:os";
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@/generated/prisma/client";
-import { getPrisma } from "@/lib/db";
+import { closeDatabase, getDbPoolSnapshot, getPrisma } from "@/lib/db";
 import { getWorkerRuntimeEnvironment } from "@/lib/env";
+import { startDbTelemetryReporter } from "@/lib/observability";
 import { pollOutboxOnce } from "./outbox";
 import { enqueueReviewReminders, enqueueScheduledSignals } from "./scheduled";
 import { sanitizeWorkerDiagnostic } from "./diagnostics";
@@ -61,10 +62,13 @@ export async function runWorkerLoop(options: {
   heartbeat?: () => void;
   schedule?: () => Promise<void>;
   createPrisma?: () => PrismaClient;
+  closeDatabase?: () => Promise<void>;
+  startTelemetry?: () => () => void;
   onGraceExceeded?: () => void;
 } = {}) {
   const environment = getWorkerRuntimeEnvironment();
   const workerId = resolveWorkerInstanceId(environment.WORKER_ID);
+  const ownsDatabase = Boolean(options.closeDatabase) || (!options.poll && !options.createPrisma);
   const prisma = options.poll ? undefined : (options.createPrisma ?? getPrisma)();
   const poll = options.poll ?? ((input) => pollOutboxOnce(input.workerId, {
     batchSize: input.batchSize,
@@ -77,6 +81,13 @@ export async function runWorkerLoop(options: {
   const heartbeatFile = environment.WORKER_HEARTBEAT_FILE ?? "/tmp/curve-worker-heartbeat";
   const heartbeat = options.heartbeat ?? (() => fs.writeFileSync(heartbeatFile, new Date().toISOString()));
   const schedule = options.schedule ?? (async () => { await enqueueScheduledSignals(); await enqueueReviewReminders(); });
+  const stopTelemetry = ownsDatabase
+    ? (options.startTelemetry ?? (() => startDbTelemetryReporter({
+      role: "worker",
+      intervalMs: environment.DB_TELEMETRY_INTERVAL_MS,
+      samplePool: getDbPoolSnapshot,
+    })))()
+    : undefined;
   let lastScheduleAt = 0;
   installWorkerSignalHandlers({ workerId, shutdownGraceMs: environment.WORKER_SHUTDOWN_GRACE_MS, onGraceExceeded: options.onGraceExceeded });
   try {
@@ -103,6 +114,8 @@ export async function runWorkerLoop(options: {
     sigintHandler = undefined;
     stopping = false;
     signalHandlersInstalled = false;
+    stopTelemetry?.();
+    if (ownsDatabase) await (options.closeDatabase ?? closeDatabase)();
   }
 }
 
