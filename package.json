@@ -12,6 +12,8 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "bootstrap:supabase": "tsx scripts/bootstrap-supabase.ts",
+    "auth:matrix:write": "tsx scripts/verify-authorization-matrix.ts --write",
+    "auth:matrix:verify": "tsx scripts/verify-authorization-matrix.ts",
     "db:migrations:verify": "tsx scripts/database-migrations.ts verify",
     "db:migrations:plan": "tsx scripts/database-migrations.ts plan",
     "db:migrations:audit": "tsx scripts/database-migrations.ts audit",

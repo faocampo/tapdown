@@ -546,9 +546,9 @@ export class PostgresKanbanRepository {
     return withTransactionRetry(() => prisma.$transaction(async (tx) => {
       const previous = await tx.issueStateTransition.findUnique({ where: { workspaceId_requestId: { workspaceId: actor.workspaceId, requestId } }, include: { issue: { include: { team: { select: { workflowId: true } } } } } });
       if (previous) return { issue: mapIssue(previous.issue), idempotentReplay: true };
-      await tx.$queryRaw`select id from issues where id = ${command.issueId}::uuid for update`;
-      const row = await tx.issue.findUnique({ where: { id: command.issueId }, include: { team: { select: { workflowId: true } } } });
-      if (!row?.team.workflowId) throw new KanbanError("KANBAN_POLICY_INVALID", "Issue or team workflow was not found.");
+      await tx.$queryRaw`select id from issues where id = ${command.issueId}::uuid and workspace_id = ${actor.workspaceId}::uuid for update`;
+      const row = await tx.issue.findFirst({ where: { id: command.issueId, workspaceId: actor.workspaceId }, include: { team: { select: { workflowId: true } } } });
+      if (!row?.team.workflowId) throw new KanbanError("FORBIDDEN", "You do not have access to this issue.");
       const issue = mapIssue(row);
       assertTeamAccess(actor, issue.workspaceId, issue.teamId, "issue.transition");
       if (issue.version !== command.expectedVersion) throw new KanbanError("FLOW_VERSION_CONFLICT", "The issue changed after this board was loaded.", { expectedVersion: command.expectedVersion, currentVersion: issue.version });
@@ -615,8 +615,8 @@ export class PostgresKanbanRepository {
     return getPrisma().$transaction(async (tx) => {
       const previous = await tx.issueStateTransition.findUnique({ where: { workspaceId_requestId: { workspaceId: actor.workspaceId, requestId } }, include: { issue: { include: { team: { select: { workflowId: true } } } } } });
       if (previous) return { issue: mapIssue(previous.issue), idempotentReplay: true };
-      await tx.$queryRaw`select id from issues where id = ${command.issueId}::uuid for update`;
-      const row = await tx.issue.findUnique({ where: { id: command.issueId }, include: { team: { select: { workflowId: true } } } });
+      await tx.$queryRaw`select id from issues where id = ${command.issueId}::uuid and workspace_id = ${actor.workspaceId}::uuid for update`;
+      const row = await tx.issue.findFirst({ where: { id: command.issueId, workspaceId: actor.workspaceId }, include: { team: { select: { workflowId: true } } } });
       if (!row?.team.workflowId) throw new KanbanError("FORBIDDEN", "You do not have access to this issue.");
       assertTeamAccess(actor, row.workspaceId, row.teamId, "issue.transition");
       if (row.version !== command.expectedVersion) throw new KanbanError("FLOW_VERSION_CONFLICT", "The issue changed after this request was prepared.");

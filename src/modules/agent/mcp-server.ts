@@ -6,6 +6,7 @@ import { workRuntime } from "@/modules/work/application/runtime";
 import { getDemand, listDemand } from "@/modules/demand/application/runtime";
 import { type ActionContext } from "@/modules/actions/registry";
 import { executeCanonicalAction } from "@/modules/actions/adapters";
+import { assertAuthorized } from "@/lib/auth/authorization";
 
 const content = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
 export const MCP_SCOPES = ["work:read", "work:write"] as const;
@@ -20,11 +21,14 @@ export function assertMcpScope(scopes: readonly string[], required: McpScope) {
   if (!scopes.includes(required)) throw new McpScopeError(required);
 }
 
+export function assertMcpWorkspace(actor: TransitionActor, workspace: string) {
+  const workspaceId = workspace === "curve" && actor.workspaceId === "workspace-curve" ? actor.workspaceId : workspace;
+  assertAuthorized(actor, "workspace.read", { workspaceId });
+}
+
 export function createCurveMcpServer(actor: TransitionActor, scopes: readonly string[] = ["work:read"]) {
   const server = new McpServer({ name: "curve", version: "1.0.0" });
-  const assertWorkspace = (workspace: string) => {
-    if (workspace !== actor.workspaceId && !(workspace === "curve" && actor.workspaceId === "workspace-curve")) throw new Error("FORBIDDEN: Workspace access denied.");
-  };
+  const assertWorkspace = (workspace: string) => assertMcpWorkspace(actor, workspace);
 
   server.registerTool("search_work", {
     title: "Search Curve work", description: "Search permitted workspace issues, projects, and initiatives. This tool is read-only.",
@@ -90,7 +94,7 @@ export function createCurveMcpServer(actor: TransitionActor, scopes: readonly st
     title: "Draft a Curve issue", description: "Validate and return an issue proposal. This tool does not persist any record.",
     inputSchema: z.object({ workspace: z.string().min(1), teamKey: z.string().min(2), title: z.string().min(1).max(240), description: z.string().default(""), priority: z.enum(["urgent", "high", "medium", "low", "none"]).default("none") }),
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, (draft) => content({ proposal: { type: "issue.create", ...draft }, requiresConfirmation: true }));
+  }, (draft) => { assertWorkspace(draft.workspace); return content({ proposal: { type: "issue.create", ...draft }, requiresConfirmation: true }); });
 
   server.registerTool("apply_issue_change", {
     title: "Apply a Curve issue change", description: "Persist the supplied issue patch. This mutates workspace data and requires confirmed=true.",
