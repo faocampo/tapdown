@@ -412,6 +412,7 @@ model Issue {
   @@unique([teamId, number])
   @@index([workspaceId, stateId])
   @@index([teamId, stateId, updatedAt(sort: Desc)])
+  @@index([teamId, archivedAt, committedAt, deliveredAt, stateId, classOfService])
   @@index([projectId, stateId])
   @@index([workspaceId, dueDate])
   @@map("issues")

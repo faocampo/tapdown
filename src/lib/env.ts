@@ -6,6 +6,7 @@ const optionalUuid = z.preprocess((value) => value === "" ? undefined : value, z
 
 const runtimeEnvironmentSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  CURVE_RUNTIME_ROLE: z.enum(["web", "worker", "migration"]).default("web"),
   CURVE_DEMO_MODE: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
   KANBAN_PERSISTENCE_MODE: z.enum(["demo", "postgres"]).default("demo"),
   NEXT_PUBLIC_SUPABASE_URL: optionalUrl,
@@ -20,6 +21,14 @@ const runtimeEnvironmentSchema = z.object({
   CURVE_AGENT_EXECUTABLE: optionalString,
   CURVE_AGENT_ALLOWED_ROOT: optionalString,
   CURVE_AGENT_ARTIFACT_ROOT: optionalString,
+  DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
+  DB_POOL_IDLE_TIMEOUT_MS: z.coerce.number().int().min(0).max(300_000).default(10_000),
+  DB_POOL_CONNECTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(60_000).default(5_000),
+  DB_TRANSACTION_MAX_WAIT_MS: z.coerce.number().int().min(100).max(60_000).default(2_000),
+  DB_TRANSACTION_TIMEOUT_MS: z.coerce.number().int().min(100).max(120_000).default(5_000),
+  DB_TRANSACTION_RETRY_LIMIT: z.coerce.number().int().min(0).max(5).default(2),
+  DB_SLOW_QUERY_MS: z.coerce.number().int().min(1).max(60_000).default(250),
+  OBSERVABILITY_SLOW_REQUEST_MS: z.coerce.number().int().min(1).max(120_000).default(500),
 });
 
 export type RuntimeEnvironment = z.infer<typeof runtimeEnvironmentSchema>;

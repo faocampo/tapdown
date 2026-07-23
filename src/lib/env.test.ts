@@ -32,6 +32,13 @@ describe("runtime environment", () => {
   it("allows explicit demo mode in test", () => {
     const environment = getRuntimeEnvironment({ NODE_ENV: "test", CURVE_DEMO_MODE: "true", KANBAN_PERSISTENCE_MODE: "demo" });
     expect(environment.CURVE_DEMO_MODE).toBe(true);
+    expect(environment.DB_POOL_MAX).toBe(10);
+    expect(environment.DB_TRANSACTION_RETRY_LIMIT).toBe(2);
+  });
+
+  it("bounds connection-pool configuration", () => {
+    expect(() => getRuntimeEnvironment({ NODE_ENV: "test", DB_POOL_MAX: "101" })).toThrowError(RuntimeConfigurationError);
+    expect(() => getRuntimeEnvironment({ NODE_ENV: "test", DB_TRANSACTION_TIMEOUT_MS: "99" })).toThrowError(RuntimeConfigurationError);
   });
 
   it("requires the complete worker agent boundary when configured", () => {

@@ -1,5 +1,5 @@
 import type {
-  CapacityLimitSnapshot, CapacitySnapshot, FlowIssue, KanbanPolicy, KanbanSle, KanbanWipLimit,
+  CapacityLimitSnapshot, CapacitySnapshot, ClassOfService, FlowIssue, KanbanPolicy, KanbanSle, KanbanWipLimit,
   SleEvaluation, TransitionActor, TransitionDecision, WipOverrideRequest,
 } from "./types";
 
@@ -77,6 +77,69 @@ export function capacitySnapshot(policy: KanbanPolicy, issues: FlowIssue[]): Cap
     return { ...limit, currentItems, remaining: Math.max(0, limit.maxItems - currentItems), violated: currentItems > limit.maxItems, observing: policy.status === "observing" };
   });
   return { policyId: policy.id, policyVersion: policy.version, policyStatus: policy.status, wip: activeIssues.filter((issue) => isCommitted(policy, issue)).length, limits };
+}
+
+export type CapacityProjection = { effectiveStateId: string; classOfService: ClassOfService; count: number };
+
+function stateIsCommitted(policy: KanbanPolicy, stateId: string) {
+  const commitment = policy.states.find((state) => state.id === policy.commitmentStateId);
+  const delivery = policy.states.find((state) => state.id === policy.deliveryStateId);
+  const state = policy.states.find((candidate) => candidate.id === stateId);
+  return Boolean(commitment && delivery && state && state.position >= commitment.position && state.position < delivery.position);
+}
+
+export function capacitySnapshotFromProjection(policy: KanbanPolicy, projection: CapacityProjection[]): CapacitySnapshot {
+  if (!isActivePolicy(policy)) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "The workflow has no active Kanban policy.");
+  const limits = policy.limits.map<CapacityLimitSnapshot>((limit) => {
+    const currentItems = projection.reduce((total, item) => {
+      if (!stateIsCommitted(policy, item.effectiveStateId)) return total;
+      if (limit.classOfService && limit.classOfService !== item.classOfService) return total;
+      if (limit.scope !== "workflow" && limit.scope !== "class_of_service" && !limit.stateIds.includes(item.effectiveStateId)) return total;
+      if (limit.scope === "class_of_service" && limit.stateIds.length && !limit.stateIds.includes(item.effectiveStateId)) return total;
+      return total + item.count;
+    }, 0);
+    return { ...limit, currentItems, remaining: Math.max(0, limit.maxItems - currentItems), violated: currentItems > limit.maxItems, observing: policy.status === "observing" };
+  });
+  return { policyId: policy.id, policyVersion: policy.version, policyStatus: policy.status, wip: projection.reduce((total, item) => total + (stateIsCommitted(policy, item.effectiveStateId) ? item.count : 0), 0), limits };
+}
+
+export function evaluateTransitionFromProjection(input: {
+  policy: KanbanPolicy;
+  issue: FlowIssue;
+  projection: CapacityProjection[];
+  toStateId: string;
+  actor: TransitionActor;
+  override?: WipOverrideRequest;
+}): TransitionDecision & { capacity: CapacitySnapshot } {
+  const { policy, issue, projection, toStateId, actor, override } = input;
+  if (issue.workspaceId !== actor.workspaceId || (actor.role !== "admin" && !actor.teamIds.includes(issue.teamId))) throw new KanbanError("FORBIDDEN", "You do not have access to this team.");
+  if (!isActivePolicy(policy)) return { allowed: true, observedViolation: false, applicableLimits: [], violatedLimits: [], overrideApplied: false, capacity: capacitySnapshotFromProjection(policy, projection) };
+  const before = capacitySnapshotFromProjection(policy, projection);
+  const projected = projection.map((entry) => ({ ...entry }));
+  const currentStateId = effectiveStateId(issue);
+  const subtract = projected.find((entry) => entry.effectiveStateId === currentStateId && entry.classOfService === issue.classOfService);
+  if (subtract) subtract.count = Math.max(0, subtract.count - 1);
+  const destinationIssue = projectedIssue(issue, toStateId);
+  const destinationStateId = effectiveStateId(destinationIssue);
+  const add = projected.find((entry) => entry.effectiveStateId === destinationStateId && entry.classOfService === issue.classOfService);
+  if (add) add.count += 1; else projected.push({ effectiveStateId: destinationStateId, classOfService: issue.classOfService, count: 1 });
+  const after = capacitySnapshotFromProjection(policy, projected);
+  const applicableLimits = after.limits.filter((limit) => {
+    const beforeIssue = issueCountsForLimit(policy, issue, limit);
+    const afterIssue = issueCountsForLimit(policy, destinationIssue, limit);
+    return !beforeIssue && afterIssue;
+  });
+  const violatedLimits = applicableLimits.filter((afterLimit) => {
+    const beforeLimit = before.limits.find((candidate) => candidate.id === afterLimit.id);
+    return afterLimit.currentItems > afterLimit.maxItems && (beforeLimit?.currentItems ?? 0) <= afterLimit.maxItems;
+  });
+  if (!violatedLimits.length) return { allowed: true, observedViolation: false, applicableLimits, violatedLimits, overrideApplied: false, capacity: after };
+  if (policy.status === "observing") return { allowed: true, observedViolation: true, applicableLimits, violatedLimits, overrideApplied: false, capacity: after };
+  const requestedIds = new Set(override?.limitIds ?? []);
+  const canOverride = (actor.role === "manager" || actor.role === "admin") && violatedLimits.every((limit) => limit.allowOverride && requestedIds.has(limit.id));
+  if (canOverride && !override?.reason.trim()) throw new KanbanError("OVERRIDE_REASON_REQUIRED", "A reason is required to override WIP limits.");
+  if (canOverride) return { allowed: true, observedViolation: true, applicableLimits, violatedLimits, overrideApplied: true, capacity: after };
+  throw new KanbanError("WIP_LIMIT_EXCEEDED", "The destination has no available WIP capacity.", { limits: violatedLimits });
 }
 
 function projectedIssue(issue: FlowIssue, toStateId: string): FlowIssue {

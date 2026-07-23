@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { capacitySnapshot, evaluateSle, evaluateTransition, isCommitted, KanbanError, recommendWipLimit, validatePolicy } from "./policy";
+import { capacitySnapshot, capacitySnapshotFromProjection, evaluateSle, evaluateTransition, evaluateTransitionFromProjection, isCommitted, KanbanError, recommendWipLimit, validatePolicy } from "./policy";
 import { flowIssue, kanbanPolicy } from "./fixtures";
 
 const member = { userId: "u1", workspaceId: "workspace-1", role: "member" as const, teamIds: ["team-1"] };
@@ -16,6 +16,17 @@ describe("Kanban policy", () => {
   it("counts blocked work against its prior state", () => {
     const issue = flowIssue({ stateId: "blocked", blockedFromStateId: "development", committedAt: "2026-07-01T00:00:00Z" });
     expect(capacitySnapshot(kanbanPolicy, [issue]).limits.find((limit) => limit.id === "development-limit")?.currentItems).toBe(1);
+  });
+  it("evaluates the same limits from a grouped database projection", () => {
+    const candidate = flowIssue({ id: "c" });
+    const projection = [{ effectiveStateId: "development", classOfService: "standard" as const, count: 1 }];
+    const decision = evaluateTransitionFromProjection({ policy: kanbanPolicy, issue: candidate, projection, toStateId: "development", actor: member });
+    expect(decision.capacity.limits.find((limit) => limit.id === "development-limit")?.currentItems).toBe(2);
+    expect(() => evaluateTransitionFromProjection({ policy: kanbanPolicy, issue: candidate, projection: [{ ...projection[0], count: 2 }], toStateId: "development", actor: member })).toThrowError(expect.objectContaining({ code: "WIP_LIMIT_EXCEEDED" }));
+  });
+  it("counts grouped blocked-state projections against their source state", () => {
+    const snapshot = capacitySnapshotFromProjection(kanbanPolicy, [{ effectiveStateId: "development", classOfService: "standard", count: 1 }]);
+    expect(snapshot.limits.find((limit) => limit.id === "development-limit")?.currentItems).toBe(1);
   });
 });
 

@@ -1,8 +1,10 @@
 import { getPrisma } from "@/lib/db";
 import { Prisma } from "@/generated/prisma/client";
 import { calculateFlowMetrics, consolidateCumulativeFlow, consolidateDailyMetrics } from "../domain/metrics";
-import { capacitySnapshot, evaluateSle, evaluateTransition, KanbanError, recommendWipLimit, validatePolicy } from "../domain/policy";
+import { capacitySnapshot, evaluateSle, evaluateTransitionFromProjection, KanbanError, recommendWipLimit, validatePolicy } from "../domain/policy";
+import type { CapacityProjection } from "../domain/policy";
 import type { ClassOfService, FlowIssue, KanbanPolicy, TransitionActor, TransitionCommand } from "../domain/types";
+import { withTransactionRetry } from "@/lib/observability";
 import { notificationPreferenceSchema } from "../application/schemas";
 import type { KanbanPolicyInput } from "../application/schemas";
 import { rankReplenishment } from "../domain/replenishment";
@@ -11,6 +13,22 @@ import { createHash } from "node:crypto";
 import { assertManager, assertTeamAccess, effectiveTeamRole } from "@/lib/auth/authorization";
 
 type DbClient = ReturnType<typeof getPrisma> | Prisma.TransactionClient;
+
+async function loadCapacityProjection(client: DbClient, workspaceId: string, teamId: string): Promise<CapacityProjection[]> {
+  const rows = await client.$queryRaw<Array<{ effectiveStateId: string; classOfService: string; count: number | bigint }>>(Prisma.sql`
+    select coalesce(i.blocked_from_state_id, i.state_id)::text as "effectiveStateId",
+           i.class_of_service as "classOfService",
+           count(*)::int as "count"
+    from issues i
+    where i.workspace_id = ${workspaceId}::uuid
+      and i.team_id = ${teamId}::uuid
+      and i.archived_at is null
+      and i.committed_at is not null
+      and i.delivered_at is null
+    group by coalesce(i.blocked_from_state_id, i.state_id), i.class_of_service
+  `);
+  return rows.map((row) => ({ effectiveStateId: row.effectiveStateId, classOfService: row.classOfService as ClassOfService, count: Number(row.count) }));
+}
 
 function toIso(value: Date | null | undefined) { return value?.toISOString(); }
 
@@ -401,7 +419,7 @@ export class PostgresKanbanRepository {
 
   async transition(command: TransitionCommand, actor: TransitionActor, requestId: string) {
     const prisma = getPrisma();
-    return prisma.$transaction(async (tx) => {
+    return withTransactionRetry(() => prisma.$transaction(async (tx) => {
       const previous = await tx.issueStateTransition.findUnique({ where: { workspaceId_requestId: { workspaceId: actor.workspaceId, requestId } }, include: { issue: { include: { team: { select: { workflowId: true } } } } } });
       if (previous) return { issue: mapIssue(previous.issue), idempotentReplay: true };
       await tx.$queryRaw`select id from issues where id = ${command.issueId}::uuid for update`;
@@ -417,10 +435,9 @@ export class PostgresKanbanRepository {
       validatePolicy(policy);
       const limitIds = Prisma.join(policy.limits.map((limit) => Prisma.sql`${limit.id}::uuid`));
       await tx.$queryRaw(Prisma.sql`select public.lock_kanban_limits(array[${limitIds}])`);
-      const allRows = await tx.issue.findMany({ where: { teamId: issue.teamId, archivedAt: null }, include: { team: { select: { workflowId: true } } } });
-      const allIssues = allRows.map(mapIssue);
+      const projection = await loadCapacityProjection(tx, actor.workspaceId, issue.teamId);
       const effectiveActor = { ...actor, role: effectiveTeamRole(actor, issue.teamId) ?? "member" } satisfies TransitionActor;
-      const decision = evaluateTransition({ policy, issue, allIssues, toStateId: command.toStateId, actor: effectiveActor, override: command.override });
+      const decision = evaluateTransitionFromProjection({ policy, issue, projection, toStateId: command.toStateId, actor: effectiveActor, override: command.override });
       const now = new Date(); const fromStateId = issue.stateId;
       const destination = policy.states.find((state) => state.id === command.toStateId)!;
       const commitment = policy.states.find((state) => state.id === policy.commitmentStateId)!;
@@ -457,10 +474,9 @@ export class PostgresKanbanRepository {
       await tx.activity.create({ data: { workspaceId: row.workspaceId, issueId: row.id, actorId: actor.userId, eventType: decision.overrideApplied ? "kanban.wip.override" : "kanban.issue.transitioned", oldValue: { stateId: fromStateId }, newValue: auditJson, requestId } });
       if (decision.overrideApplied && command.override) await tx.wipLimitOverride.createMany({ data: decision.violatedLimits.map((limit) => ({ workspaceId: row.workspaceId, limitId: limit.id, issueId: row.id, actorId: actor.userId, reason: command.override!.reason })) });
       await tx.outboxEvent.create({ data: { workspaceId: row.workspaceId, eventType: "kanban.issue.transitioned", aggregateType: "issue", aggregateId: row.id, payload: auditJson, deduplicationKey: `transition:${requestId}` } });
-      const projected = allIssues.map((candidate) => candidate.id === issue.id ? mapIssue(updated) : candidate);
       console.info(JSON.stringify({ event: "kanban_transition", request_id: requestId, workspace_id: row.workspaceId, team_id: row.teamId, workflow_id: policy.workflowId, issue_id: row.id, policy_version: policy.version, outcome: "accepted", override_actor_id: decision.overrideApplied ? actor.userId : undefined }));
-      return { issue: mapIssue(updated), decision, capacity: capacitySnapshot(policy, projected) };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      return { issue: mapIssue(updated), decision, capacity: decision.capacity };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }), "kanban.transition");
   }
 
   async transitionLegacy(command: TransitionCommand, actor: TransitionActor, requestId: string) {

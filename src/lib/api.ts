@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { createHash } from "node:crypto";
+import { recordRequestDuration } from "@/lib/observability";
 
 export type ApiErrorCode =
   | "UNAUTHENTICATED" | "FORBIDDEN" | "NOT_FOUND" | "VALIDATION_FAILED" | "CONFLICT" | "RATE_LIMITED" | "INTERNAL_ERROR" | "CONFIGURATION_INVALID"
@@ -30,15 +31,21 @@ export function idempotencyKeyHash(rawKey: string) {
 }
 
 export async function withApiErrorBoundary(handler: () => Promise<NextResponse>, id: string) {
-  try { return await handler(); }
+  const startedAt = performance.now();
+  try {
+    const response = await handler();
+    recordRequestDuration(performance.now() - startedAt, id, response.status);
+    response.headers.set("x-request-duration-ms", String(Math.round(performance.now() - startedAt)));
+    return response;
+  }
   catch (error) {
-    if (error instanceof ZodError) return apiError("VALIDATION_FAILED", "Request validation failed.", 422, id, error.flatten());
+    if (error instanceof ZodError) { const response = apiError("VALIDATION_FAILED", "Request validation failed.", 422, id, error.flatten()); recordRequestDuration(performance.now() - startedAt, id, response.status); return response; }
     if (error && typeof error === "object" && "code" in error && typeof error.code === "string") {
       const code = error.code as ApiErrorCode;
       const status = code === "UNAUTHENTICATED" ? 401 : code === "FORBIDDEN" ? 403 : code === "CONFIGURATION_INVALID" ? 503 : code === "RATE_LIMITED" ? 429 : code === "FLOW_VERSION_CONFLICT" || code === "CONFLICT" ? 409 : code === "WIP_LIMIT_EXCEEDED" ? 422 : code === "KANBAN_POLICY_NOT_ACTIVE" || code === "NOT_FOUND" ? 404 : 422;
-      return apiError(code, error instanceof Error ? error.message : "The request could not be completed.", status, id, "details" in error ? error.details : undefined);
+      const response = apiError(code, error instanceof Error ? error.message : "The request could not be completed.", status, id, "details" in error ? error.details : undefined); recordRequestDuration(performance.now() - startedAt, id, response.status); return response;
     }
     console.error(JSON.stringify({ level: "error", request_id: id, event: "api_request_failed", error: error instanceof Error ? error.message : "Unknown error" }));
-    return apiError("INTERNAL_ERROR", "The request could not be completed.", 500, id);
+    const response = apiError("INTERNAL_ERROR", "The request could not be completed.", 500, id); recordRequestDuration(performance.now() - startedAt, id, response.status); return response;
   }
 }

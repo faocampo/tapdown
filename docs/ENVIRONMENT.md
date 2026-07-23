@@ -9,6 +9,10 @@ Curve promotes the same immutable container from staging to production. Each env
 | `NEXT_PUBLIC_SUPABASE_URL` | Browser-safe | Platform | When the Supabase project changes |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Browser-safe, RLS-protected | Platform | Supabase key rotation |
 | `DATABASE_URL`, `DIRECT_URL` | Server only | Database | Quarterly and after exposure |
+| `CURVE_RUNTIME_ROLE` | Server and worker | Connection application identity (`web`, `worker`, or `migration`) | When process topology changes |
+| `DB_POOL_MAX`, `DB_POOL_IDLE_TIMEOUT_MS`, `DB_POOL_CONNECTION_TIMEOUT_MS` | Server and worker | PostgreSQL pool bounds and connection timeouts | On capacity changes |
+| `DB_TRANSACTION_MAX_WAIT_MS`, `DB_TRANSACTION_TIMEOUT_MS`, `DB_TRANSACTION_RETRY_LIMIT` | Server and worker | Transaction budgets and serialization retry policy | On contention changes |
+| `DB_SLOW_QUERY_MS`, `OBSERVABILITY_SLOW_REQUEST_MS` | Server and worker | Structured slow-operation telemetry thresholds | When performance targets change |
 | `SUPABASE_SERVICE_ROLE_KEY` | Server only | Platform security | Quarterly and after exposure |
 | `APP_ENCRYPTION_KEY` | Server only, KMS managed | Security | Annual cryptographic rotation |
 | `GITLAB_WEBHOOK_SECRET` | Server only | Integrations | Quarterly and after exposure |
