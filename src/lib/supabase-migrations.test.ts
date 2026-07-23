@@ -92,4 +92,21 @@ describe("Supabase migration ordering", () => {
     expect(migration).toContain("CREATE UNIQUE INDEX demand_items_source_id_key");
     expect(migration.toLowerCase()).not.toContain("delete from");
   });
+
+  it("uses valid partial indexes for nullable Kanban metric dimensions", () => {
+    const migration = readFileSync(join(migrationDirectory, "202607210002_kanban_security_and_operations.sql"), "utf8");
+    expect(migration).toContain("kanban_metric_daily_unique_workflow");
+    expect(migration).toContain("kanban_metric_daily_unique_state_class");
+    expect(migration).not.toContain("class_of_service::text");
+  });
+
+  it("reconciles notification and saved-view schema contracts without dropping data", () => {
+    const notification = readFileSync(join(migrationDirectory, "20260723100000_notification_preferences.sql"), "utf8");
+    const reconciliation = readFileSync(join(migrationDirectory, "20260727300000_schema_contract_reconciliation.sql"), "utf8");
+    expect(notification).toContain("CREATE TABLE IF NOT EXISTS public.notification_preferences");
+    expect(notification).toContain("FORCE ROW LEVEL SECURITY");
+    expect(reconciliation).toContain("USING visibility::text::public.\"SavedViewVisibility\"");
+    expect(reconciliation).toContain("issue_blocks_issue_id_fkey");
+    expect(reconciliation.toLowerCase()).not.toContain("drop table");
+  });
 });

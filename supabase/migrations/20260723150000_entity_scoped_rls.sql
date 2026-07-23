@@ -30,6 +30,7 @@ REVOKE ALL ON FUNCTION public.curve_has_team_access(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.curve_has_team_access(uuid) TO authenticated;
 
 DROP POLICY IF EXISTS curve_workspace_read ON public.saved_views;
+DROP POLICY IF EXISTS curve_saved_views_read ON public.saved_views;
 CREATE POLICY curve_saved_views_read ON public.saved_views
   FOR SELECT TO authenticated
   USING (
@@ -42,6 +43,7 @@ CREATE POLICY curve_saved_views_read ON public.saved_views
     )
   );
 DROP POLICY IF EXISTS curve_workspace_read ON public.kanban_notifications;
+DROP POLICY IF EXISTS curve_kanban_notifications_read ON public.kanban_notifications;
 CREATE POLICY curve_kanban_notifications_read ON public.kanban_notifications
   FOR SELECT TO authenticated
   USING (
@@ -53,11 +55,13 @@ CREATE POLICY curve_kanban_notifications_read ON public.kanban_notifications
   );
 
 DROP POLICY IF EXISTS curve_workspace_read ON public.forecast_cache;
+DROP POLICY IF EXISTS curve_forecast_cache_read ON public.forecast_cache;
 CREATE POLICY curve_forecast_cache_read ON public.forecast_cache
   FOR SELECT TO authenticated
   USING (public.curve_has_workspace_access(workspace_id) AND public.curve_has_team_access(team_id));
 
 DROP POLICY IF EXISTS curve_workspace_read ON public.kanban_review_sessions;
+DROP POLICY IF EXISTS curve_review_sessions_read ON public.kanban_review_sessions;
 CREATE POLICY curve_review_sessions_read ON public.kanban_review_sessions
   FOR SELECT TO authenticated
   USING (
@@ -70,6 +74,7 @@ CREATE POLICY curve_review_sessions_read ON public.kanban_review_sessions
   );
 
 DROP POLICY IF EXISTS curve_workspace_read ON public.kanban_review_snapshots;
+DROP POLICY IF EXISTS curve_review_snapshots_read ON public.kanban_review_snapshots;
 CREATE POLICY curve_review_snapshots_read ON public.kanban_review_snapshots
   FOR SELECT TO authenticated
   USING (
@@ -84,6 +89,7 @@ CREATE POLICY curve_review_snapshots_read ON public.kanban_review_snapshots
   );
 
 DROP POLICY IF EXISTS curve_workspace_read ON public.report_snapshots;
+DROP POLICY IF EXISTS curve_report_snapshots_read ON public.report_snapshots;
 CREATE POLICY curve_report_snapshots_read ON public.report_snapshots
   FOR SELECT TO authenticated
   USING (

@@ -16,12 +16,20 @@ create unique index if not exists kanban_policy_one_default_sle
   on kanban_sles (policy_id)
   where class_of_service is null;
 
-create unique index if not exists kanban_metric_daily_idempotent_dimensions
-  on kanban_metric_daily (
-    workspace_id, team_id, workflow_id, reporting_date,
-    coalesce(state_id, '00000000-0000-0000-0000-000000000000'::uuid),
-    coalesce(class_of_service::text, '')
-  );
+-- PostgreSQL enum-to-text casts are not immutable and therefore cannot appear in
+-- index expressions. Separate partial indexes preserve NULL dimension semantics.
+create unique index if not exists kanban_metric_daily_unique_workflow
+  on kanban_metric_daily (workspace_id, team_id, workflow_id, reporting_date)
+  where state_id is null and class_of_service is null;
+create unique index if not exists kanban_metric_daily_unique_state
+  on kanban_metric_daily (workspace_id, team_id, workflow_id, reporting_date, state_id)
+  where state_id is not null and class_of_service is null;
+create unique index if not exists kanban_metric_daily_unique_class
+  on kanban_metric_daily (workspace_id, team_id, workflow_id, reporting_date, class_of_service)
+  where state_id is null and class_of_service is not null;
+create unique index if not exists kanban_metric_daily_unique_state_class
+  on kanban_metric_daily (workspace_id, team_id, workflow_id, reporting_date, state_id, class_of_service)
+  where state_id is not null and class_of_service is not null;
 
 create index if not exists kanban_active_flow_lookup
   on issue_flow_runs (workspace_id, team_id, workflow_id, class_of_service, committed_at)

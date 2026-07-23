@@ -46,7 +46,7 @@ For every authenticated web request, Curve sets the actor and active workspace c
 ## Release order
 
 1. Back up and rehearse the database migration in staging.
-2. Apply Prisma migrations followed by checked-in Supabase SQL migrations.
+2. Run `npm run db:migrations:verify` and `npm run db:migrations:plan`, then apply the canonical stream described in [Database migrations](DATABASE-MIGRATIONS.md). The stream is the three immutable Prisma foundation migrations followed by ordered Supabase forward migrations.
 3. Deploy workers, then the web service with rolling updates and zero unavailable replicas.
 4. Verify health, authentication, authorization denials, create/update flow, queue lag, and integration signatures.
 5. Enable `KANBAN_FLOW_ENABLED` in observation mode, validate team policies and data quality, then let each manager activate enforcement.

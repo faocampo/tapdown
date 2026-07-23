@@ -200,6 +200,7 @@ model User {
   createdIssues   Issue[]          @relation("IssueCreator")
   assignedIssues  IssueAssignee[]
   comments        Comment[]
+  notificationPreferences NotificationPreference[]
 
   @@map("users")
 }
@@ -222,6 +223,7 @@ model Workspace {
   integrations   Integration[]
   savedViews     SavedView[]
   kanbanPolicies KanbanPolicy[]
+  notificationPreferences NotificationPreference[]
 
   @@map("workspaces")
 }
@@ -1081,8 +1083,10 @@ model NotificationPreference {
   enabled     Boolean  @default(true)
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@unique([workspaceId, userId, scopeKey, outcome, channel])
+  @@unique([workspaceId, userId, scopeKey, outcome, channel], map: "notification_preferences_workspace_id_user_id_scope_key_outcome")
   @@index([workspaceId, userId, enabled])
   @@index([workspaceId, scopeType, scopeId])
   @@map("notification_preferences")
@@ -1492,7 +1496,7 @@ model ReportDelivery {
   recipient        String
   idempotencyKey   String   @unique @map("idempotency_key")
   status           String   @default("queued")
-  providerResponse Json?
+  providerResponse Json?     @map("provider_response")
   deliveredAt      DateTime? @map("delivered_at")
   createdAt        DateTime @default(now()) @map("created_at")
 
@@ -1636,7 +1640,7 @@ model DependencyAssumption {
   availabilityPercent  Int      @map("availability_percent")
   redundancy            Int      @default(1)
   commonCauseGroup     String?  @map("common_cause_group")
-  timeoutMs            Int?
+  timeoutMs            Int?     @map("timeout_ms")
   retryCount           Int      @default(0) @map("retry_count")
   queueDurable         Boolean  @default(false) @map("queue_durable")
   sourceEvidence       Json     @default("[]") @map("source_evidence")
