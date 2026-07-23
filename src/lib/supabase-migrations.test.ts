@@ -33,4 +33,13 @@ describe("Supabase migration ordering", () => {
     expect(sql).toContain("curve_review_sessions_read");
     expect(sql).toContain("curve_report_snapshots_read");
   });
+
+  it("forces RLS for runtime roles on every Curve table", () => {
+    const sql = readFileSync(join(migrationDirectory, "20260724000000_force_rls_runtime.sql"), "utf8");
+    expect(sql).toContain("FORCE ROW LEVEL SECURITY");
+    expect(sql).toContain("kanban_notifications");
+    expect(sql).toContain("notification_preferences");
+    expect(sql).toContain("agent_runs");
+    expect(sql).toContain("report_deliveries");
+  });
 });
