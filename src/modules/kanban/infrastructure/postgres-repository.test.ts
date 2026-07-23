@@ -67,7 +67,7 @@ describe("Kanban query budgets", () => {
     expect(result.issue.stateId).toBe("state-b");
     expect(client.issueStateTransition.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ flowRunId: null, requestId: "request-legacy", fromStateId: "state-a", toStateId: "state-b" }) }));
     expect(client.activity.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ eventType: "issue.transitioned.legacy", requestId: "request-legacy" }) }));
-    expect(client.outboxEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ eventType: "kanban.issue.transitioned", deduplicationKey: "transition:request-legacy" }) }));
+    expect(client.outboxEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ eventType: "kanban.issue.transitioned", deduplicationKey: "transition:request-legacy", payload: expect.objectContaining({ correlationId: "request-legacy", requestId: "request-legacy", actorId: actor.userId, issueId: issue.id, teamId: issue.teamId, workflowId: "workflow-a" }) }) }));
     client.issueStateTransition.findUnique.mockResolvedValueOnce({ issue: updated });
     await expect(new PostgresKanbanRepository().transitionLegacy({ issueId: issue.id, toStateId: "state-b", expectedVersion: 4 }, actor, "request-legacy")).resolves.toMatchObject({ idempotentReplay: true, issue: { stateId: "state-b" } });
   });
@@ -93,6 +93,6 @@ describe("Kanban query budgets", () => {
     const result = await new PostgresKanbanRepository().transition({ issueId: issue.id, toStateId: "state-b", expectedVersion: 1, reason: "Record the unconfigured transition." }, actor, "request-no-policy");
     expect(result.issue.stateId).toBe("state-b");
     expect(client.issueStateTransition.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ flowRunId: null, requestId: "request-no-policy" }) }));
-    expect(client.outboxEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ deduplicationKey: "transition:request-no-policy" }) }));
+    expect(client.outboxEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ deduplicationKey: "transition:request-no-policy", payload: expect.objectContaining({ correlationId: "request-no-policy", requestId: "request-no-policy", actorId: actor.userId, issueId: issue.id, teamId: issue.teamId, workflowId: "workflow-a" }) }) }));
   });
 });

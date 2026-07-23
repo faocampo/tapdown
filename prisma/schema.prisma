@@ -1052,6 +1052,7 @@ model KanbanNotification {
   teamId           String?   @map("team_id") @db.Uuid
   issueId          String?   @map("issue_id") @db.Uuid
   recipientId      String?   @map("recipient_id") @db.Uuid
+  correlationId    String?   @map("correlation_id")
   type             String
   title            String
   body             String
@@ -1062,6 +1063,7 @@ model KanbanNotification {
 
   @@index([workspaceId, recipientId, readAt, createdAt(sort: Desc)])
   @@index([workspaceId, teamId, type, createdAt(sort: Desc)])
+  @@index([workspaceId, correlationId, createdAt(sort: Desc)])
   @@map("kanban_notifications")
 }
 

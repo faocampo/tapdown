@@ -19,8 +19,11 @@ describe("worker operational contracts", () => {
     const outbox = read("workers/outbox.ts");
     const deployment = read("deploy/k8s/worker.yaml");
     const dockerfile = read("Dockerfile.worker");
-    expect(outbox).toContain('status: !retryAt || (current?.attempts ?? 0) >= 8 ? "dead_letter" : "pending"');
+    expect(outbox).toContain('const status = !retryAt || (current?.attempts ?? 0) >= 8 ? "dead_letter" : "pending"');
     expect(outbox).toContain("lastError: error.slice(0, 4_000)");
+    expect(outbox).toContain('event: "outbox_failed"');
+    expect(outbox).toContain("correlationId: correlation.correlationId");
+    expect(outbox).toContain("outbox_event_id: correlation.outboxEventId");
     expect(deployment).toContain('command: ["npm", "run", "worker"]');
     expect(deployment).toContain("CURVE_RUNTIME_ROLE, value: worker");
     expect(dockerfile).toContain("USER curve");
