@@ -112,12 +112,13 @@ kbd { border: 1px solid var(--border-strong); background: white; border-radius: 
 .issue-group-header { height: 42px; display: flex; align-items: center; gap: 8px; padding: 0 13px; border-top: 1px solid var(--border); background: #fbfbfc; font-size: 12px; font-weight: 600; }
 .issue-group-header:first-child { border-top: 0; }
 .issue-group-header span:last-child { color: var(--faint); font-weight: 400; }
-.issue-row { display: grid; grid-template-columns: 26px 82px minmax(240px, 1fr) 148px 120px 78px 74px; min-height: 46px; align-items: center; gap: 10px; padding: 0 13px; border-top: 1px solid var(--border); background: white; cursor: pointer; transition: background .15s; }
+.issue-row { display: grid; grid-template-columns: 26px 82px minmax(240px, 1fr) 120px 100px 36px 74px 80px; min-height: 46px; align-items: center; gap: 10px; padding: 0 13px; border-top: 1px solid var(--border); background: white; cursor: pointer; transition: background .15s; }
+.issue-row.has-checkbox { grid-template-columns: 26px 26px 82px minmax(240px, 1fr) 120px 100px 36px 74px 80px; }
 .issue-row:hover { background: #fafafd; }
 .issue-row.selected { background: #f0f0ff; box-shadow: inset 3px 0 0 var(--accent); }
 .issue-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.issue-id { color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
-.issue-title { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.issue-id { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+.issue-title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .label { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--border); border-radius: 999px; padding: 2px 7px 2px 5px; color: var(--muted); font-size: 10px; width: fit-content; }
 .label-dot { width: 6px; height: 6px; border-radius: 2px; }
 .avatar-stack { display: flex; align-items: center; padding-left: 7px; }
