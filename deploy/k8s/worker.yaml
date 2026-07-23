@@ -17,6 +17,7 @@ spec:
           envFrom: [{ secretRef: { name: curve-worker-runtime } }]
           env: [{ name: CURVE_RUNTIME_ROLE, value: worker }]
           securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          readinessProbe: { exec: { command: ["sh", "-c", "test -f /tmp/curve-worker-heartbeat && find /tmp/curve-worker-heartbeat -mmin -1 | grep -q ."] }, initialDelaySeconds: 10, periodSeconds: 10 }
           livenessProbe: { exec: { command: ["sh", "-c", "test -f /tmp/curve-worker-heartbeat && find /tmp/curve-worker-heartbeat -mmin -1 | grep -q ."] }, initialDelaySeconds: 15, periodSeconds: 15 }
           volumeMounts: [{ name: worker-tmp, mountPath: /tmp }]
           resources:
