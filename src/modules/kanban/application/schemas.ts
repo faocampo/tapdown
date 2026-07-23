@@ -4,40 +4,43 @@ import { CLASSES_OF_SERVICE, KANBAN_FLOW_KINDS, KANBAN_LIMIT_SCOPES } from "../d
 export const classOfServiceSchema = z.enum(CLASSES_OF_SERVICE);
 
 export const transitionIssueSchema = z.object({
-  toStateId: z.string().min(1),
+  toStateId: z.string().min(1).max(100),
   expectedVersion: z.number().int().positive(),
   reason: z.string().trim().max(2_000).optional(),
   override: z.object({
-    limitIds: z.array(z.string().min(1)).min(1),
+    limitIds: z.array(z.string().min(1).max(100)).min(1).max(100),
     reason: z.string().trim().min(1).max(2_000),
   }).optional(),
 });
 
 const statePolicySchema = z.object({
-  stateId: z.string().min(1), flowKind: z.enum(KANBAN_FLOW_KINDS), entryPolicy: z.string(), exitPolicy: z.string(),
-  pullPolicy: z.string(), blockingPolicy: z.string(), completionPolicy: z.string(),
+  stateId: z.string().min(1).max(100), flowKind: z.enum(KANBAN_FLOW_KINDS), entryPolicy: z.string().max(5_000), exitPolicy: z.string().max(5_000),
+  pullPolicy: z.string().max(5_000), blockingPolicy: z.string().max(5_000), completionPolicy: z.string().max(5_000),
 });
 
 const limitSchema = z.object({
-  id: z.string().min(1).default(() => crypto.randomUUID()), name: z.string().trim().min(1), scope: z.enum(KANBAN_LIMIT_SCOPES),
-  stateIds: z.array(z.string()), maxItems: z.number().int().min(1), classOfService: classOfServiceSchema.optional(), allowOverride: z.boolean().default(true),
+  id: z.string().min(1).max(100).default(() => crypto.randomUUID()), name: z.string().trim().min(1).max(160), scope: z.enum(KANBAN_LIMIT_SCOPES),
+  stateIds: z.array(z.string().min(1).max(100)).max(100), maxItems: z.number().int().min(1).max(100_000), classOfService: classOfServiceSchema.optional(), allowOverride: z.boolean().default(true),
 });
 
 const sleSchema = z.object({
-  id: z.string().min(1).default(() => crypto.randomUUID()), probability: z.number().int().min(1).max(100),
-  targetSeconds: z.number().int().positive(), classOfService: classOfServiceSchema.optional(),
+  id: z.string().min(1).max(100).default(() => crypto.randomUUID()), probability: z.number().int().min(1).max(100),
+  targetSeconds: z.number().int().positive().max(315_360_000), classOfService: classOfServiceSchema.optional(),
 });
 
 export const kanbanPolicyInputSchema = z.object({
-  unitOfValueName: z.string().trim().min(1).default("Issue"), unitOfValueDescription: z.string().default("A customer or product outcome represented by one issue."),
-  workingAgreement: z.string().trim().min(1), commitmentStateId: z.string().min(1), deliveryStateId: z.string().min(1),
-  statePolicies: z.array(statePolicySchema), limits: z.array(limitSchema).min(1), serviceLevels: z.array(sleSchema).min(1),
-  classPolicies: z.array(z.object({ key: classOfServiceSchema, name: z.string().min(1), color: z.string().min(1), description: z.string(), enabled: z.boolean(), managerOnly: z.boolean() })),
+  unitOfValueName: z.string().trim().min(1).max(120).default("Issue"), unitOfValueDescription: z.string().max(2_000).default("A customer or product outcome represented by one issue."),
+  workingAgreement: z.string().trim().min(1).max(20_000), commitmentStateId: z.string().min(1).max(100), deliveryStateId: z.string().min(1).max(100),
+  statePolicies: z.array(statePolicySchema).min(1).max(100), limits: z.array(limitSchema).min(1).max(100), serviceLevels: z.array(sleSchema).min(1).max(5),
+  classPolicies: z.array(z.object({ key: classOfServiceSchema, name: z.string().min(1).max(120), color: z.string().min(1).max(40), description: z.string().max(2_000), enabled: z.boolean(), managerOnly: z.boolean() })).max(4),
 });
 
 export const flowMetricsQuerySchema = z.object({
-  workflowId: z.string().optional(), projectId: z.string().optional(), classOfService: classOfServiceSchema.optional(),
+  workflowId: z.string().max(100).optional(), projectId: z.string().max(100).optional(), classOfService: classOfServiceSchema.optional(),
   from: z.coerce.date().optional(), to: z.coerce.date().optional(),
+}).superRefine((input, context) => {
+  if (input.from && input.to && input.from > input.to) context.addIssue({ code: "custom", path: ["from"], message: "from must not be after to." });
+  if (input.from && input.to && input.to.getTime() - input.from.getTime() > 366 * 86_400_000) context.addIssue({ code: "custom", path: ["to"], message: "Metric ranges cannot exceed 366 days." });
 });
 export const kanbanBoardQuerySchema = z.object({
   stateIds: z.array(z.string().min(1)).max(20).default([]),
@@ -49,7 +52,7 @@ export const flowMetricsResponseSchema = z.object({
 }).passthrough();
 
 export const forecastSchema = z.object({
-  teamId: z.string().min(1), workflowId: z.string().min(1), classOfService: classOfServiceSchema.optional(),
+  teamId: z.string().min(1).max(100), workflowId: z.string().min(1).max(100), classOfService: classOfServiceSchema.optional(),
   mode: z.enum(["items_by_date", "date_for_items"]), historyDays: z.number().int().min(30).max(365).default(90),
   simulations: z.number().int().min(1_000).max(10_000).default(10_000), seed: z.number().int().default(42),
   horizonDays: z.number().int().min(1).max(365).optional(), itemCount: z.number().int().min(1).max(10_000).optional(),
@@ -60,19 +63,50 @@ export const forecastSchema = z.object({
 
 export const cadenceSchema = z.object({
   type: z.enum(["team_kanban", "replenishment", "delivery_planning", "service_delivery", "operations", "risk"]),
-  title: z.string().trim().min(1).max(160), teamId: z.string().optional(), workflowId: z.string().optional(),
-  frequency: z.string().min(1), nextReviewAt: z.string().datetime(), requiredMetrics: z.array(z.string()).default([]),
-  agenda: z.array(z.string().min(1)).default([]), facilitatorId: z.string().min(1), participants: z.array(z.string()).default([]),
-  slackChannelId: z.string().optional(), reminderLeadSeconds: z.number().int().min(60).default(3600),
+  title: z.string().trim().min(1).max(160), teamId: z.string().max(100).optional(), workflowId: z.string().max(100).optional(),
+  frequency: z.string().min(1).max(100), nextReviewAt: z.string().datetime(), requiredMetrics: z.array(z.string().min(1).max(80)).max(30).default([]),
+  agenda: z.array(z.string().min(1).max(1_000)).max(50).default([]), facilitatorId: z.string().min(1).max(100), participants: z.array(z.string().min(1).max(100)).max(100).default([]),
+  slackChannelId: z.string().max(100).optional(), reminderLeadSeconds: z.number().int().min(60).max(2_592_000).default(3600),
+});
+
+export const cadenceUpdateSchema = cadenceSchema.partial().extend({
+  id: z.string().min(1).max(100),
+  requiredMetrics: z.array(z.string().min(1).max(80)).max(30).optional(),
+  agenda: z.array(z.string().min(1).max(1_000)).max(50).optional(),
+  participants: z.array(z.string().min(1).max(100)).max(100).optional(),
+  reminderLeadSeconds: z.number().int().min(60).max(2_592_000).optional(),
+}).refine((value) => Object.keys(value).some((key) => key !== "id"), {
+  message: "At least one cadence field is required.",
 });
 
 export const reviewSchema = z.object({
-  cadenceId: z.string().min(1), title: z.string().trim().min(1), scheduledAt: z.string().datetime(),
+  cadenceId: z.string().min(1).max(100), title: z.string().trim().min(1).max(160), scheduledAt: z.string().datetime(),
+});
+
+export const reviewStartSchema = z.object({
+  teamId: z.string().min(1).max(100),
+});
+
+const metricRecordSchema = z.record(z.string().min(1).max(80), z.number().finite()).superRefine((value, context) => {
+  if (Object.keys(value).length > 50) context.addIssue({ code: "custom", message: "At most 50 metrics are allowed." });
 });
 
 export const experimentSchema = z.object({
-  workflowId: z.string().min(1), title: z.string().trim().min(1), problem: z.string().trim().min(1), hypothesis: z.string().trim().min(1),
-  baseline: z.record(z.string(), z.number()), target: z.record(z.string(), z.number()), ownerId: z.string().min(1), reviewAt: z.string().datetime(),
+  workflowId: z.string().min(1).max(100), title: z.string().trim().min(1).max(160), problem: z.string().trim().min(1).max(10_000), hypothesis: z.string().trim().min(1).max(10_000),
+  baseline: metricRecordSchema, target: metricRecordSchema, ownerId: z.string().min(1).max(100), reviewAt: z.string().datetime(),
+  baselineStart: z.string().datetime().optional(), baselineEnd: z.string().datetime().optional(),
+  proposedChange: z.record(z.string().min(1).max(80), z.union([z.string().max(2_000), z.number().finite(), z.boolean(), z.null()])).superRefine((value, context) => {
+    if (Object.keys(value).length > 50) context.addIssue({ code: "custom", message: "At most 50 proposed change fields are allowed." });
+  }).default({}),
+});
+
+export const experimentUpdateSchema = z.object({
+  id: z.string().min(1).max(100),
+  status: z.enum(["draft", "running", "concluded", "adopted", "reverted"]).optional(),
+  resultSnapshot: metricRecordSchema.optional(),
+  conclusion: z.string().trim().max(10_000).optional(),
+}).refine((value) => value.status !== undefined || value.resultSnapshot !== undefined || value.conclusion !== undefined, {
+  message: "At least one experiment field is required.",
 });
 
 export const notificationPreferenceSchema = z.object({

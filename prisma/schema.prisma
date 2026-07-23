@@ -46,6 +46,13 @@ enum JobStatus {
   completed
   failed
   dead_letter
+  cancelled
+}
+
+enum IdempotencyState {
+  pending
+  completed
+  failed
 }
 
 enum ActionUndoStatus {
@@ -200,6 +207,8 @@ model User {
   createdIssues   Issue[]          @relation("IssueCreator")
   assignedIssues  IssueAssignee[]
   comments        Comment[]
+  auditEvents     AuditEvent[]
+  importJobs      ImportJob[]
   notificationPreferences NotificationPreference[]
 
   @@map("users")
@@ -220,6 +229,8 @@ model Workspace {
   issues         Issue[]
   labels         Label[]
   activities     Activity[]
+  auditEvents     AuditEvent[]
+  importJobs      ImportJob[]
   integrations   Integration[]
   savedViews     SavedView[]
   kanbanPolicies KanbanPolicy[]
@@ -499,6 +510,25 @@ model Activity {
   @@map("activities")
 }
 
+model AuditEvent {
+  id           String    @id @default(uuid()) @db.Uuid
+  workspaceId  String    @map("workspace_id") @db.Uuid
+  actorId      String    @map("actor_id") @db.Uuid
+  action       String
+  resourceType String    @map("resource_type")
+  resourceId   String    @map("resource_id")
+  requestId    String    @map("request_id")
+  outcome      String    @default("succeeded")
+  metadata     Json      @default("{}")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  actor        User      @relation(fields: [actorId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([workspaceId, createdAt(sort: Desc)])
+  @@index([workspaceId, resourceType, resourceId, createdAt(sort: Desc)])
+  @@map("audit_events")
+}
+
 model ExternalLink {
   id          String  @id @default(uuid()) @db.Uuid
   workspaceId String  @map("workspace_id") @db.Uuid
@@ -582,15 +612,22 @@ model WebhookEvent {
 }
 
 model IdempotencyKey {
-  id          String   @id @default(uuid()) @db.Uuid
-  workspaceId String   @map("workspace_id") @db.Uuid
-  actorId     String   @map("actor_id") @db.Uuid
-  keyHash     String   @map("key_hash")
-  payloadHash String   @map("payload_hash")
-  response    Json
-  expiresAt   DateTime @map("expires_at")
+  id             String           @id @default(uuid()) @db.Uuid
+  workspaceId    String           @map("workspace_id") @db.Uuid
+  actorId        String           @map("actor_id") @db.Uuid
+  keyHash        String           @unique @map("key_hash")
+  action         String           @default("legacy")
+  resourceId     String           @default("") @map("resource_id")
+  payloadHash    String           @map("payload_hash")
+  scopePayloadHash String?        @map("scope_payload_hash")
+  responseStatus Int              @default(200) @map("response_status")
+  response       Json
+  state          IdempotencyState @default(completed)
+  createdAt      DateTime         @default(now()) @map("created_at")
+  completedAt    DateTime?        @default(now()) @map("completed_at")
+  expiresAt      DateTime         @map("expires_at")
 
-  @@unique([workspaceId, actorId, keyHash])
+  @@index([workspaceId, actorId, expiresAt])
   @@map("idempotency_keys")
 }
 
@@ -1026,6 +1063,11 @@ model ForecastJob {
   errorCode      String?         @map("error_code")
   errorMessage   String?         @map("error_message")
   attempts       Int             @default(0)
+  operationBudget Int            @default(10000000) @map("operation_budget")
+  completedOperations Int        @default(0) @map("completed_operations")
+  checkpoint     Json?
+  heartbeatAt    DateTime?       @map("heartbeat_at")
+  cancelRequestedAt DateTime?    @map("cancel_requested_at")
   createdAt      DateTime        @default(now()) @map("created_at")
   startedAt      DateTime?       @map("started_at")
   completedAt    DateTime?       @map("completed_at")
@@ -1035,6 +1077,47 @@ model ForecastJob {
   @@index([workspaceId, teamId, status, createdAt])
   @@index([workspaceId, workflowId, createdAt])
   @@map("forecast_jobs")
+}
+
+model ImportJob {
+  id                  String    @id @default(uuid()) @db.Uuid
+  workspaceId         String    @map("workspace_id") @db.Uuid
+  actorId             String    @map("actor_id") @db.Uuid
+  provider            String
+  input               Json
+  inputHash           String    @map("input_hash")
+  status              JobStatus @default(pending)
+  result              Json?
+  errorCode           String?   @map("error_code")
+  errorMessage        String?   @map("error_message")
+  attempts            Int       @default(0)
+  itemBudget          Int       @default(10000) @map("item_budget")
+  processedItems      Int       @default(0) @map("processed_items")
+  checkpoint          Json?
+  heartbeatAt         DateTime? @map("heartbeat_at")
+  cancelRequestedAt   DateTime? @map("cancel_requested_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  startedAt           DateTime? @map("started_at")
+  completedAt         DateTime? @map("completed_at")
+  expiresAt           DateTime? @map("expires_at")
+  workspace           Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  actor               User      @relation(fields: [actorId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([workspaceId, inputHash])
+  @@index([workspaceId, provider, status, createdAt])
+  @@map("import_jobs")
+}
+
+model RequestQuotaBucket {
+  scopeKind       String   @map("scope_kind")
+  scopeHash       String   @map("scope_hash")
+  windowStartedAt DateTime @map("window_started_at")
+  count           Int
+  expiresAt       DateTime @map("expires_at")
+
+  @@id([scopeKind, scopeHash, windowStartedAt])
+  @@index([expiresAt])
+  @@map("request_quota_buckets")
 }
 
 model ServiceRelationship {

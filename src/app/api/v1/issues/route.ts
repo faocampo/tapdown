@@ -24,7 +24,7 @@ export async function POST(request: NextRequest) {
     if (!rawIdempotencyKey) return apiError("VALIDATION_FAILED", "A valid Idempotency-Key header is required.", 422, id);
     const input = issueCreateRequestSchema.parse(await request.json());
     const scopedInput = { ...input, workspaceId: actor.workspaceId };
-    const key = scopedIdempotencyKey(rawIdempotencyKey, { actorId: actor.userId, workspaceId: actor.workspaceId, action: "issue.create", resourceId: actor.workspaceId, payload: scopedInput });
+    const key = scopedIdempotencyKey(rawIdempotencyKey, { actorId: actor.userId, workspaceId: actor.workspaceId, action: "issue.create", resourceId: actor.workspaceId, payload: scopedInput, responseStatus: 201 });
     const issue = await workRuntime.createIssue(actor, scopedInput, key, id);
     return NextResponse.json({ data: issue, requestId: id }, { status: 201, headers: { "x-request-id": id } });
   }, id);

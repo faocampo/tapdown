@@ -139,6 +139,8 @@ export interface TransitionCommand {
   expectedVersion: number;
   reason?: string;
   override?: WipOverrideRequest;
+  /** Server-derived metadata used only by the governed replenishment pull. */
+  replenishment?: { rank: number };
 }
 
 export interface TransitionActor {

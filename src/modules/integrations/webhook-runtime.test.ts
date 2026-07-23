@@ -51,6 +51,7 @@ describe("webhook normalization", () => {
   it("rejects a provider event replay with a different payload hash", async () => {
     process.env.KANBAN_PERSISTENCE_MODE = "postgres";
     const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{ allowed: true, remaining: 100, retryAfterSeconds: 30 }]),
       integration: { findFirst: vi.fn().mockResolvedValue({ id: "integration-1" }) },
       webhookEvent: { findUnique: vi.fn().mockResolvedValue({ id: "event-1", payloadHash: "different" }) },
     };

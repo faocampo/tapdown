@@ -28,7 +28,8 @@ describe("authentication route configuration", () => {
     expect(response.status).toBe(503);
     const payload = await response.json();
     expect(payload.error.code).toBe("CONFIGURATION_INVALID");
-    expect(payload.error.requestId).toMatch(/^request-/);
+    expect(payload.error.requestId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(payload.error.requestId).not.toContain("request-");
     expect(JSON.stringify(payload)).not.toContain("NEXT_PUBLIC_SUPABASE_URL");
   });
 });

@@ -16,6 +16,7 @@ const database = vi.hoisted(() => {
   let replay: Record<string, unknown> | null = null;
   const tx = {
     $queryRaw: vi.fn(),
+    $executeRaw: vi.fn(),
     demandItem: { findFirst: vi.fn(), aggregate: vi.fn(), update: vi.fn() },
     team: { findFirst: vi.fn() },
     kanbanPolicy: { findFirst: vi.fn() },
@@ -27,6 +28,7 @@ const database = vi.hoisted(() => {
     outboxEvent: { create: vi.fn() },
     idempotencyKey: {
       findUnique: vi.fn(() => replay),
+      findFirst: vi.fn(() => replay),
       deleteMany: vi.fn(),
       create: vi.fn((args: { data: Record<string, unknown> }) => {
         replay = { id: "replay", ...args.data };
@@ -47,6 +49,8 @@ describe("persistent demand acceptance", () => {
     process.env.KANBAN_PERSISTENCE_MODE = "postgres";
     database.reset();
     vi.clearAllMocks();
+    database.tx.$queryRaw.mockReset();
+    database.tx.$executeRaw.mockReset().mockResolvedValue(0);
     database.tx.$queryRaw
       .mockResolvedValueOnce([{ id: ids.demand }])
       .mockResolvedValueOnce([])

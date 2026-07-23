@@ -12,7 +12,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     const actor = await resolveActor(); const { id: issueId } = await context.params;
     const input = transitionIssueSchema.parse(await request.json());
     const command = { issueId, ...input };
-    const result = await kanbanRuntime.transition(command, actor, scopedIdempotencyKey(rawIdempotencyKey, { actorId: actor.userId, workspaceId: actor.workspaceId, action: "issue.transition", resourceId: issueId, payload: command }));
+    const result = await kanbanRuntime.transition(command, actor, id, scopedIdempotencyKey(rawIdempotencyKey, { actorId: actor.userId, workspaceId: actor.workspaceId, action: "issue.transition", resourceId: issueId, payload: command }));
     return NextResponse.json({ data: result, requestId: id }, { headers: { "x-request-id": id } });
   }, id);
 }

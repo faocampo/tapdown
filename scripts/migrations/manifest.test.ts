@@ -8,7 +8,7 @@ describe("canonical database migration manifest", () => {
     expect(entries[0]).toMatchObject({ id: "prisma:20260721000000_baseline", source: "prisma-foundation" });
     expect(entries.slice(0, 3).every((entry) => entry.source === "prisma-foundation")).toBe(true);
     expect(entries.slice(3).every((entry) => entry.source === "supabase")).toBe(true);
-    expect(entries.at(-1)?.id).toBe("supabase:20260727300000_schema_contract_reconciliation");
+    expect(entries.at(-1)?.id).toBe("supabase:20260727400000_idempotency_scope_binding");
     expect(new Set(entries.map((entry) => entry.id)).size).toBe(entries.length);
     expect(entries.every((entry) => /^[a-f0-9]{64}$/.test(entry.checksum))).toBe(true);
   });

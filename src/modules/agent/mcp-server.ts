@@ -7,6 +7,7 @@ import { getDemand, listDemand } from "@/modules/demand/application/runtime";
 import { type ActionContext } from "@/modules/actions/registry";
 import { executeCanonicalAction } from "@/modules/actions/adapters";
 import { assertAuthorized } from "@/lib/auth/authorization";
+import { normalizedPayloadHash, scopedIdempotencyKey } from "@/lib/api";
 
 const content = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
 export const MCP_SCOPES = ["work:read", "work:write"] as const;
@@ -73,7 +74,20 @@ export function createCurveMcpServer(actor: TransitionActor, scopes: readonly st
   server.registerTool("get_flow_forecast", {
     title: "Get flow forecast", description: "Run a deterministic throughput forecast with visible history and simulation assumptions.",
     inputSchema: z.object({ workspace: z.string().min(1), teamId: z.string().min(1), workflowId: z.string().min(1), classOfService: z.enum(["standard", "fixed_date", "expedite", "intangible"]).optional(), mode: z.enum(["items_by_date", "date_for_items"]), horizonDays: z.number().int().positive().optional(), itemCount: z.number().int().positive().optional(), seed: z.number().int().default(42) }), annotations: { readOnlyHint: true, openWorldHint: false },
-  }, async ({ workspace, teamId, workflowId, classOfService, mode, horizonDays, itemCount, seed }) => { assertWorkspace(workspace); return content(await kanbanRuntime.requestForecast({ teamId, workflowId, classOfService, mode, horizonDays, itemCount, seed, historyDays: 90, simulations: 10_000 }, actor)); });
+  }, async ({ workspace, teamId, workflowId, classOfService, mode, horizonDays, itemCount, seed }) => {
+    assertWorkspace(workspace);
+    const input = { teamId, workflowId, classOfService, mode, horizonDays, itemCount, seed, historyDays: 90, simulations: 10_000 };
+    const requestId = crypto.randomUUID();
+    const commandKey = scopedIdempotencyKey(`mcp-forecast-${normalizedPayloadHash(input)}`, {
+      actorId: actor.userId,
+      workspaceId: actor.workspaceId,
+      action: "kanban.forecast.request",
+      resourceId: `${teamId}:${workflowId}`,
+      payload: input,
+      responseStatus: 202,
+    });
+    return content(await kanbanRuntime.requestForecast(input, actor, requestId, commandKey));
+  });
 
   server.registerTool("get_demand_capability", {
     title: "Get demand and capability", description: "Read arrival, delivery, cancellation, and capability signals.",
@@ -105,20 +119,24 @@ export function createCurveMcpServer(actor: TransitionActor, scopes: readonly st
     assertMcpScope(scopes, "work:write");
     const issue = await kanbanRuntime.findIssueByIdentifier(identifier, actor);
     if (!issue) return content({ error: "NOT_FOUND" });
-    const idempotencyKey = crypto.randomUUID();
+    const requestId = crypto.randomUUID();
     if (typeof patch.stateId === "string") {
       try {
         const board = overrideReason ? await kanbanRuntime.getBoard(issue.teamId, actor) : null;
-        const context: ActionContext = { actor, resource: { workspaceId: actor.workspaceId, teamId: issue.teamId, id: issue.id }, requestId: idempotencyKey, idempotencyKey };
-        const result = await executeCanonicalAction("issue.transition", { issueId: issue.id, toStateId: patch.stateId, expectedVersion, reason: "Confirmed MCP issue change.", override: overrideReason ? { limitIds: board?.limits.filter((limit) => limit.remaining === 0).map((limit) => limit.id) ?? [], reason: overrideReason } : undefined }, context);
+        const input = { issueId: issue.id, toStateId: patch.stateId, expectedVersion, reason: "Confirmed MCP issue change.", override: overrideReason ? { limitIds: board?.limits.filter((limit) => limit.remaining === 0).map((limit) => limit.id) ?? [], reason: overrideReason } : undefined };
+        const commandKey = scopedIdempotencyKey(crypto.randomUUID(), { actorId: actor.userId, workspaceId: actor.workspaceId, action: "issue.transition", resourceId: issue.id, payload: input });
+        const context: ActionContext = { actor, resource: { workspaceId: actor.workspaceId, teamId: issue.teamId, id: issue.id }, requestId, idempotencyKey: commandKey };
+        const result = await executeCanonicalAction("issue.transition", input, context);
         return content({ applied: confirmed, identifier, result, undoId: context.undoId, auditEvent: "mcp.issue.transitioned" });
       } catch (error) { return content({ error: error && typeof error === "object" && "code" in error ? error.code : "INTERNAL_ERROR", message: error instanceof Error ? error.message : "Transition failed.", requiresAuthorizedOverrideReason: true }); }
     }
     const allowed = Object.keys(patch).every((field) => ["title", "description", "priority", "dueDate"].includes(field));
     if (!allowed) return content({ error: "VALIDATION_FAILED", message: "Only title, description, priority, dueDate, and stateId changes are supported." });
     try {
-      const context: ActionContext = { actor, resource: { workspaceId: actor.workspaceId, teamId: issue.teamId, id: issue.id }, requestId: idempotencyKey, idempotencyKey };
-      const result = await executeCanonicalAction("issue.update", { identifier, expectedVersion, patch }, context);
+      const input = { identifier, expectedVersion, patch };
+      const commandKey = scopedIdempotencyKey(crypto.randomUUID(), { actorId: actor.userId, workspaceId: actor.workspaceId, action: "issue.update", resourceId: issue.id, payload: input });
+      const context: ActionContext = { actor, resource: { workspaceId: actor.workspaceId, teamId: issue.teamId, id: issue.id }, requestId, idempotencyKey: commandKey };
+      const result = await executeCanonicalAction("issue.update", input, context);
       return content({ applied: confirmed, identifier, result, undoId: context.undoId, auditEvent: "mcp.issue.updated" });
     } catch (error) { return content({ error: error && typeof error === "object" && "code" in error ? error.code : "INTERNAL_ERROR", message: error instanceof Error ? error.message : "Issue update failed." }); }
   });
@@ -127,7 +145,7 @@ export function createCurveMcpServer(actor: TransitionActor, scopes: readonly st
     title: "Add a Curve comment", description: "Persist a comment on an issue. This mutates workspace data and requires confirmed=true.",
     inputSchema: z.object({ workspace: z.string().min(1), identifier: z.string(), body: z.string().min(1).max(100_000), confirmed: z.literal(true) }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-  }, async ({ workspace, identifier, body, confirmed }) => { assertWorkspace(workspace); assertMcpScope(scopes, "work:write"); try { const issue = await kanbanRuntime.findIssueByIdentifier(identifier, actor); if (!issue) return content({ error: "NOT_FOUND" }); const idempotencyKey = crypto.randomUUID(); const comment = await executeCanonicalAction("issue.comment", { identifier, body }, { actor, resource: { workspaceId: actor.workspaceId, teamId: issue.teamId, id: issue.id }, requestId: idempotencyKey, idempotencyKey }); return content({ added: confirmed, identifier, comment, auditEvent: "mcp.comment.added" }); } catch (error) { return content({ error: error && typeof error === "object" && "code" in error ? error.code : "INTERNAL_ERROR", message: error instanceof Error ? error.message : "Comment creation failed." }); } });
+  }, async ({ workspace, identifier, body, confirmed }) => { assertWorkspace(workspace); assertMcpScope(scopes, "work:write"); try { const issue = await kanbanRuntime.findIssueByIdentifier(identifier, actor); if (!issue) return content({ error: "NOT_FOUND" }); const requestId = crypto.randomUUID(); const input = { identifier, body }; const commandKey = scopedIdempotencyKey(crypto.randomUUID(), { actorId: actor.userId, workspaceId: actor.workspaceId, action: "issue.comment", resourceId: issue.id, payload: input }); const comment = await executeCanonicalAction("issue.comment", input, { actor, resource: { workspaceId: actor.workspaceId, teamId: issue.teamId, id: issue.id }, requestId, idempotencyKey: commandKey }); return content({ added: confirmed, identifier, comment, auditEvent: "mcp.comment.added" }); } catch (error) { return content({ error: error && typeof error === "object" && "code" in error ? error.code : "INTERNAL_ERROR", message: error instanceof Error ? error.message : "Comment creation failed." }); } });
 
   return server;
 }

@@ -34,13 +34,14 @@ describe("web request boundary", () => {
     }));
     expect(response.status).toBe(503);
     const payload = await response.json();
-    expect(payload).toEqual({
+    expect(payload).toMatchObject({
       error: {
         code: "CONFIGURATION_INVALID",
         message: "The application runtime configuration is invalid.",
-        requestId: "request-proxy-config",
       },
     });
+    expect(payload.error.requestId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(payload.error.requestId).not.toBe("request-proxy-config");
     expect(JSON.stringify(payload)).not.toContain("DATABASE_URL_WEB");
   });
 
@@ -54,8 +55,21 @@ describe("web request boundary", () => {
       },
     }));
     expect(response.status).toBe(413);
+    const body = await response.json();
+    expect(body).toMatchObject({ error: { code: "PAYLOAD_TOO_LARGE", details: { maxBytes: 1_048_576 } } });
+    expect(body.error.requestId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(body.error.requestId).not.toBe("request-proxy-size");
+  });
+
+  it("rejects a chunked oversized webhook body without relying on content-length", async () => {
+    const response = await proxy(new NextRequest("https://curve.test/api/webhooks/slack", {
+      method: "POST",
+      headers: { origin: "https://curve.test" },
+      body: "x".repeat(262_145),
+    }));
+    expect(response.status).toBe(413);
     await expect(response.json()).resolves.toMatchObject({
-      error: { code: "PAYLOAD_TOO_LARGE", requestId: "request-proxy-size" },
+      error: { code: "PAYLOAD_TOO_LARGE", details: { maxBytes: 262_144 } },
     });
   });
 

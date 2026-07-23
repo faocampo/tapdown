@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { NextResponse } from "next/server";
-import { ApiPayloadTooLargeError, idempotencyKey, idempotencyKeyHash, isCrossOriginMutation, readRequestBody, scopedIdempotencyKey, withApiErrorBoundary } from "./api";
+import { ApiPayloadTooLargeError, clientCorrelationId, idempotencyKey, idempotencyKeyHash, isCrossOriginMutation, normalizedPayloadHash, readRequestBody, requestId, scopedIdempotencyKey, withApiErrorBoundary } from "./api";
 
 describe("API request identity", () => {
   it("accepts bounded idempotency keys and rejects malformed values", () => {
@@ -9,17 +9,32 @@ describe("API request identity", () => {
     expect(idempotencyKey(new Headers())).toBeNull();
   });
 
-  it("binds idempotency to the actor, resource, action, and workspace", () => {
+  it("binds idempotency to the actor, resource, action, workspace, payload, and response status", () => {
     const scope = { actorId: "user-1", workspaceId: "workspace-1", action: "issue.transition", resourceId: "issue-1", payload: { toStateId: "done" } };
-    expect(scopedIdempotencyKey("same-key", scope)).toHaveLength(64);
+    expect(scopedIdempotencyKey("same-key", scope)).toMatch(/^ci1:/);
     expect(scopedIdempotencyKey("same-key", scope)).not.toBe(scopedIdempotencyKey("same-key", { ...scope, actorId: "user-2" }));
     expect(scopedIdempotencyKey("same-key", scope)).not.toBe(scopedIdempotencyKey("same-key", { ...scope, resourceId: "issue-2" }));
-    expect(scopedIdempotencyKey("same-key", scope)).toBe(scopedIdempotencyKey("same-key", { ...scope, payload: { toStateId: "blocked" } }));
+    expect(scopedIdempotencyKey("same-key", scope)).not.toBe(scopedIdempotencyKey("same-key", { ...scope, payload: { toStateId: "blocked" } }));
+    expect(scopedIdempotencyKey("same-key", scope)).not.toBe(scopedIdempotencyKey("same-key", { ...scope, responseStatus: 202 }));
   });
 
-  it("keeps the key identity stable so payload changes can be rejected", () => {
+  it("normalizes equivalent JSON payloads before hashing", () => {
+    expect(normalizedPayloadHash({ b: 2, a: { z: 3, y: 1 } })).toBe(normalizedPayloadHash({ a: { y: 1, z: 3 }, b: 2 }));
+    expect(normalizedPayloadHash({ a: 1 })).not.toBe(normalizedPayloadHash({ a: 2 }));
     expect(idempotencyKeyHash("same-key")).toBe(idempotencyKeyHash("same-key"));
     expect(idempotencyKeyHash("same-key")).not.toBe(idempotencyKeyHash("other-key"));
+  });
+
+  it("always creates a server request ID and keeps a validated client value only as correlation metadata", () => {
+    const headers = new Headers({ "x-request-id": "client-trace-1", "idempotency-key": "command-1" });
+    const generated = requestId(headers);
+    expect(generated).toMatch(/^[0-9a-f-]{36}$/);
+    expect(generated).not.toBe("client-trace-1");
+    expect(generated).not.toBe("command-1");
+    expect(clientCorrelationId(headers)).toBe("client-trace-1");
+    expect(clientCorrelationId(new Headers({ "x-request-id": "invalid correlation" }))).toBeNull();
+    expect(requestId(new Headers({ "x-curve-request-id": generated }))).toBe(generated);
+    expect(requestId(new Headers({ "x-curve-request-id": "client-controlled-value" }))).not.toBe("client-controlled-value");
   });
 
   it("reads request bodies with a byte ceiling", async () => {
@@ -66,5 +81,22 @@ describe("API request identity", () => {
     const response = await withApiErrorBoundary(async () => NextResponse.json({ data: true }), "request-ok");
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ data: true });
+  });
+
+  it("maps a globally unique idempotency race to a stable conflict", async () => {
+    const response = await withApiErrorBoundary(async () => {
+      throw Object.assign(new Error("Unique constraint failed"), {
+        code: "P2002",
+        meta: { target: ["key_hash"] },
+      });
+    }, "request-idempotency-race");
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({
+      error: {
+        code: "IDEMPOTENCY_CONFLICT",
+        requestId: "request-idempotency-race",
+        details: { reason: "unique_key_race" },
+      },
+    });
   });
 });

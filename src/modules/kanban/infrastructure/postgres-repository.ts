@@ -4,17 +4,78 @@ import { bucketDate, calculateFlowMetrics, consolidateCumulativeFlow, consolidat
 import { capacitySnapshotFromProjection, evaluateSle, evaluateTransitionFromProjection, KanbanError, recommendWipLimit, validatePolicy } from "../domain/policy";
 import type { CapacityProjection } from "../domain/policy";
 import type { ClassOfService, FlowIssue, KanbanPolicy, TransitionActor, TransitionCommand } from "../domain/types";
-import { withTransactionRetry } from "@/lib/observability";
+import { recordSecurityEvent, withTransactionRetry } from "@/lib/observability";
 import { notificationPreferenceSchema } from "../application/schemas";
 import { flowMetricDelta } from "../domain/transition-delta";
 import type { ForecastInput, KanbanPolicyInput } from "../application/schemas";
 import { rankReplenishment } from "../domain/replenishment";
-import { deterministicForecast, estimateForecastOperations, MAX_FORECAST_OPERATIONS, MAX_SYNCHRONOUS_FORECAST_OPERATIONS } from "../domain/forecast";
+import { deterministicForecast, deterministicForecastWithBudget, estimateForecastOperations, ForecastCancelledError, type ForecastCheckpoint, MAX_FORECAST_OPERATIONS } from "../domain/forecast";
 import { createHash } from "node:crypto";
 import { assertManager, assertTeamAccess, effectiveTeamRole } from "@/lib/auth/authorization";
 import { findValidIdempotencyReplay, idempotencyRetentionUntil } from "@/lib/idempotency";
+import { normalizedPayloadHash } from "@/lib/api";
 
 type DbClient = ReturnType<typeof getPrisma> | Prisma.TransactionClient;
+
+async function recordPrivilegedCommand(
+  tx: Prisma.TransactionClient,
+  input: {
+    actor: TransitionActor;
+    requestId: string;
+    commandKey: string;
+    action: string;
+    resourceType: string;
+    resourceId: string;
+    payload: unknown;
+    response: unknown;
+    issueId?: string;
+    activity?: Record<string, unknown>;
+  },
+) {
+  const response = JSON.parse(JSON.stringify(input.response)) as Prisma.InputJsonValue;
+  const metadata = JSON.parse(JSON.stringify(input.activity ?? {})) as Prisma.InputJsonValue;
+  await tx.activity.create({
+    data: {
+      workspaceId: input.actor.workspaceId,
+      issueId: input.issueId,
+      actorId: input.actor.userId,
+      eventType: input.action,
+      newValue: metadata,
+      requestId: input.requestId,
+    },
+  });
+  await tx.auditEvent.create({
+    data: {
+      workspaceId: input.actor.workspaceId,
+      actorId: input.actor.userId,
+      action: input.action,
+      resourceType: input.resourceType,
+      resourceId: input.resourceId,
+      requestId: input.requestId,
+      metadata,
+    },
+  });
+  await tx.outboxEvent.create({
+    data: {
+      workspaceId: input.actor.workspaceId,
+      eventType: "command.audit.recorded",
+      aggregateType: input.resourceType,
+      aggregateId: input.resourceId,
+      payload: { action: input.action, resourceType: input.resourceType, resourceId: input.resourceId, requestId: input.requestId, actorId: input.actor.userId },
+      deduplicationKey: `command-audit:${input.requestId}`,
+    },
+  });
+  await tx.idempotencyKey.create({
+    data: {
+      workspaceId: input.actor.workspaceId,
+      actorId: input.actor.userId,
+      keyHash: input.commandKey,
+      payloadHash: normalizedPayloadHash(input.payload),
+      response,
+      expiresAt: idempotencyRetentionUntil(),
+    },
+  });
+}
 
 /**
  * Validate user references before persisting a cross-object Kanban record.
@@ -137,30 +198,38 @@ export class PostgresKanbanRepository {
     return policy?.workspaceId === actor.workspaceId ? policy : null;
   }
 
-  async createPolicy(workflowId: string, input: KanbanPolicyInput, actor: TransitionActor) {
+  async createPolicy(workflowId: string, input: KanbanPolicyInput, actor: TransitionActor, requestId: string, commandKey: string) {
     const prisma = getPrisma();
-    const workflow = await prisma.workflow.findFirst({ where: { id: workflowId, workspaceId: actor.workspaceId }, include: { states: { orderBy: { position: "asc" } } } });
-    if (!workflow) throw new KanbanError("KANBAN_POLICY_INVALID", "Workflow was not found.");
-    await authorizeWorkflowManager(prisma, workflowId, actor);
-    const aggregate = await prisma.kanbanPolicy.aggregate({ where: { workflowId }, _max: { version: true } });
-    const policy = validatePolicy({ ...input, id: crypto.randomUUID(), workspaceId: actor.workspaceId, workflowId, version: (aggregate._max.version ?? 0) + 1, status: "draft", states: workflow.states, createdAt: new Date().toISOString() });
-    const row = await prisma.kanbanPolicy.create({
-      data: {
-        id: policy.id, workspaceId: policy.workspaceId, workflowId, version: policy.version, status: "draft", unitOfValueName: policy.unitOfValueName,
-        unitOfValueDescription: policy.unitOfValueDescription, commitmentStateId: policy.commitmentStateId, deliveryStateId: policy.deliveryStateId,
-        workingAgreement: policy.workingAgreement, createdBy: actor.userId,
-        statePolicies: { create: policy.statePolicies.map((state) => ({ workspaceId: actor.workspaceId, stateId: state.stateId, flowKind: state.flowKind, entryPolicy: state.entryPolicy, exitPolicy: state.exitPolicy, pullPolicy: state.pullPolicy, blockingPolicy: state.blockingPolicy, completionPolicy: state.completionPolicy })) },
-        limits: { create: policy.limits.map((limit) => ({ id: limit.id, workspaceId: actor.workspaceId, name: limit.name, maxItems: limit.maxItems, scope: limit.scope, classOfService: limit.classOfService, allowOverride: limit.allowOverride, states: { create: limit.stateIds.map((stateId) => ({ workspaceId: actor.workspaceId, stateId })) } })) },
-        sles: { create: policy.serviceLevels.map((sle) => ({ id: sle.id, workspaceId: actor.workspaceId, classOfService: sle.classOfService, targetProbability: sle.probability, targetSeconds: sle.targetSeconds })) },
-        classPolicies: { create: policy.classPolicies.map((classPolicy) => ({ workspaceId: actor.workspaceId, key: classPolicy.key, name: classPolicy.name, color: classPolicy.color, description: classPolicy.description, isEnabled: classPolicy.enabled, managerOnly: classPolicy.managerOnly, requiresDueDate: classPolicy.key === "fixed_date" })) },
-      }, include: policyInclude,
+    return prisma.$transaction(async (tx) => {
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey });
+      if (replay) return JSON.parse(JSON.stringify(replay.response)) as KanbanPolicy;
+      const workflow = await tx.workflow.findFirst({ where: { id: workflowId, workspaceId: actor.workspaceId }, include: { states: { orderBy: { position: "asc" } } } });
+      if (!workflow) throw new KanbanError("KANBAN_POLICY_INVALID", "Workflow was not found.");
+      await authorizeWorkflowManager(tx, workflowId, actor);
+      await tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${workflowId}, 2))`);
+      const aggregate = await tx.kanbanPolicy.aggregate({ where: { workflowId }, _max: { version: true } });
+      const policy = validatePolicy({ ...input, id: crypto.randomUUID(), workspaceId: actor.workspaceId, workflowId, version: (aggregate._max.version ?? 0) + 1, status: "draft", states: workflow.states, createdAt: new Date().toISOString() });
+      const row = await tx.kanbanPolicy.create({
+        data: {
+          id: policy.id, workspaceId: policy.workspaceId, workflowId, version: policy.version, status: "draft", unitOfValueName: policy.unitOfValueName,
+          unitOfValueDescription: policy.unitOfValueDescription, commitmentStateId: policy.commitmentStateId, deliveryStateId: policy.deliveryStateId,
+          workingAgreement: policy.workingAgreement, createdBy: actor.userId,
+          statePolicies: { create: policy.statePolicies.map((state) => ({ workspaceId: actor.workspaceId, stateId: state.stateId, flowKind: state.flowKind, entryPolicy: state.entryPolicy, exitPolicy: state.exitPolicy, pullPolicy: state.pullPolicy, blockingPolicy: state.blockingPolicy, completionPolicy: state.completionPolicy })) },
+          limits: { create: policy.limits.map((limit) => ({ id: limit.id, workspaceId: actor.workspaceId, name: limit.name, maxItems: limit.maxItems, scope: limit.scope, classOfService: limit.classOfService, allowOverride: limit.allowOverride, states: { create: limit.stateIds.map((stateId) => ({ workspaceId: actor.workspaceId, stateId })) } })) },
+          sles: { create: policy.serviceLevels.map((sle) => ({ id: sle.id, workspaceId: actor.workspaceId, classOfService: sle.classOfService, targetProbability: sle.probability, targetSeconds: sle.targetSeconds })) },
+          classPolicies: { create: policy.classPolicies.map((classPolicy) => ({ workspaceId: actor.workspaceId, key: classPolicy.key, name: classPolicy.name, color: classPolicy.color, description: classPolicy.description, isEnabled: classPolicy.enabled, managerOnly: classPolicy.managerOnly, requiresDueDate: classPolicy.key === "fixed_date" })) },
+        }, include: policyInclude,
+      });
+      const response = mapPolicy(row)!;
+      await recordPrivilegedCommand(tx, { actor, requestId, commandKey, action: "kanban.policy.created", resourceType: "kanban_policy", resourceId: row.id, payload: input, response, activity: { policyId: row.id, version: row.version, workflowId } });
+      return response;
     });
-    await prisma.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "kanban.policy.created", newValue: { policyId: row.id, version: row.version }, requestId: crypto.randomUUID() } });
-    return mapPolicy(row)!;
   }
 
-  async updatePolicy(policyId: string, input: Partial<KanbanPolicyInput>, actor: TransitionActor) {
+  async updatePolicy(policyId: string, input: Partial<KanbanPolicyInput>, actor: TransitionActor, requestId: string, commandKey: string) {
     return getPrisma().$transaction(async (tx) => {
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey });
+      if (replay) return JSON.parse(JSON.stringify(replay.response)) as KanbanPolicy;
       const row = await tx.kanbanPolicy.findFirst({ where: { id: policyId, workspaceId: actor.workspaceId }, include: policyInclude });
       const current = mapPolicy(row);
       if (!row || !current || row.status !== "draft") throw new KanbanError("KANBAN_POLICY_INVALID", "Only a draft policy can be edited.");
@@ -174,29 +243,37 @@ export class PostgresKanbanRepository {
         sles: { create: policy.serviceLevels.map((sle) => ({ id: sle.id, workspaceId: actor.workspaceId, classOfService: sle.classOfService, targetProbability: sle.probability, targetSeconds: sle.targetSeconds })) },
         classPolicies: { create: policy.classPolicies.map((classPolicy) => ({ workspaceId: actor.workspaceId, key: classPolicy.key, name: classPolicy.name, color: classPolicy.color, description: classPolicy.description, isEnabled: classPolicy.enabled, managerOnly: classPolicy.managerOnly, requiresDueDate: classPolicy.key === "fixed_date" })) },
       }, include: policyInclude });
-      await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "kanban.policy.updated", newValue: { policyId }, requestId: crypto.randomUUID() } });
-      return mapPolicy(updated)!;
+      const response = mapPolicy(updated)!;
+      await recordPrivilegedCommand(tx, { actor, requestId, commandKey, action: "kanban.policy.updated", resourceType: "kanban_policy", resourceId: policyId, payload: input, response, activity: { policyId, version: updated.version } });
+      return response;
     });
   }
 
-  async publishPolicy(policyId: string, actor: TransitionActor) {
+  async publishPolicy(policyId: string, actor: TransitionActor, requestId: string, commandKey: string) {
     return getPrisma().$transaction(async (tx) => {
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey });
+      if (replay) return JSON.parse(JSON.stringify(replay.response)) as KanbanPolicy;
       const row = await tx.kanbanPolicy.findFirst({ where: { id: policyId, workspaceId: actor.workspaceId }, include: policyInclude }); const policy = mapPolicy(row); if (!row || !policy || row.status !== "draft") throw new KanbanError("KANBAN_POLICY_INVALID", "A valid draft policy is required."); validatePolicy(policy);
       await authorizeWorkflowManager(tx, row.workflowId, actor);
       await tx.kanbanPolicy.updateMany({ where: { workflowId: row.workflowId, status: { in: ["observing", "enforced"] } }, data: { status: "retired" } });
       const updated = await tx.kanbanPolicy.update({ where: { id: policyId }, data: { status: "observing", publishedBy: actor.userId, publishedAt: new Date(), effectiveAt: new Date() }, include: policyInclude });
-      await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "kanban.policy.published", newValue: { policyId, version: row.version }, requestId: crypto.randomUUID() } }); return mapPolicy(updated)!;
+      const response = mapPolicy(updated)!;
+      await recordPrivilegedCommand(tx, { actor, requestId, commandKey, action: "kanban.policy.published", resourceType: "kanban_policy", resourceId: policyId, payload: { policyId }, response, activity: { policyId, version: row.version } });
+      return response;
     });
   }
 
-  async activateEnforcement(policyId: string, actor: TransitionActor) {
+  async activateEnforcement(policyId: string, actor: TransitionActor, requestId: string, commandKey: string) {
     if (process.env.KANBAN_WIP_ENFORCEMENT_ENABLED === "false") throw new KanbanError("KANBAN_POLICY_INVALID", "WIP enforcement activation is disabled for this deployment.");
-    const prisma = getPrisma(); const row = await prisma.kanbanPolicy.findFirst({ where: { id: policyId, workspaceId: actor.workspaceId, status: "observing" }, include: policyInclude }); const policy = mapPolicy(row); if (!row || !policy) throw new KanbanError("KANBAN_POLICY_INVALID", "An observing policy is required."); await authorizeWorkflowManager(prisma, row.workflowId, actor); validatePolicy(policy);
-    return prisma.$transaction(async (tx) => {
+    return getPrisma().$transaction(async (tx) => {
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey });
+      if (replay) return JSON.parse(JSON.stringify(replay.response)) as KanbanPolicy;
+      const row = await tx.kanbanPolicy.findFirst({ where: { id: policyId, workspaceId: actor.workspaceId, status: "observing" }, include: policyInclude }); const policy = mapPolicy(row); if (!row || !policy) throw new KanbanError("KANBAN_POLICY_INVALID", "An observing policy is required."); await authorizeWorkflowManager(tx, row.workflowId, actor); validatePolicy(policy);
       const updated = await tx.kanbanPolicy.update({ where: { id: policyId }, data: { status: "enforced" }, include: policyInclude });
-      await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "kanban.policy.enforced", newValue: { policyId, version: row.version }, requestId: crypto.randomUUID() } });
       await tx.outboxEvent.upsert({ where: { deduplicationKey: `forecast-invalidate:policy:${policyId}` }, update: {}, create: { workspaceId: actor.workspaceId, eventType: "kanban.forecast.invalidate", aggregateType: "workflow", aggregateId: row.workflowId, payload: { workflowId: row.workflowId, policyId, policyVersion: row.version }, deduplicationKey: `forecast-invalidate:policy:${policyId}` } });
-      return mapPolicy(updated)!;
+      const response = mapPolicy(updated)!;
+      await recordPrivilegedCommand(tx, { actor, requestId, commandKey, action: "kanban.policy.enforced", resourceType: "kanban_policy", resourceId: policyId, payload: { policyId }, response, activity: { policyId, version: row.version } });
+      return response;
     });
   }
 
@@ -263,10 +340,12 @@ export class PostgresKanbanRepository {
     return metrics;
   }
 
-  async pullNext(teamId: string, actor: TransitionActor) {
+  async pullNext(teamId: string, actor: TransitionActor, expectedVersion: number | undefined, requestId: string, commandKey: string) {
     const prisma = getPrisma(); const team = await prisma.team.findFirst({ where: { id: teamId, workspaceId: actor.workspaceId } });
     if (!team?.workflowId) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "The team has no active workflow.");
     assertTeamAccess(actor, actor.workspaceId, teamId, "issue.transition");
+    const replay = await prisma.$transaction((tx) => findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey }));
+    if (replay) return JSON.parse(JSON.stringify(replay.response));
     const policy = await this.getPolicy(team.workflowId, actor); if (!policy) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "The workflow has no active Kanban policy.");
     const commitment = policy.states.find((state) => state.id === policy.commitmentStateId)!;
     const rows = await prisma.issue.findMany({ where: { teamId, archivedAt: null }, include: { team: { select: { workflowId: true } } }, orderBy: [{ replenishmentRank: "asc" }, { currentStateEnteredAt: "asc" }, { id: "asc" }] });
@@ -275,48 +354,130 @@ export class PostgresKanbanRepository {
       return Boolean(state && state.position < commitment.position && (issue.classOfService !== "fixed_date" || issue.dueDate) && (issue.classOfService !== "expedite" || actor.role !== "member"));
     }).map(({ issue, replenishmentRank }) => ({ ...issue, replenishmentRank, dependencyReady: true })));
     const candidate = candidates[0]; if (!candidate) return null;
-    const result = await this.transition({ issueId: candidate.id, toStateId: policy.commitmentStateId, expectedVersion: candidate.version, reason: "Pulled from replenishment queue." }, actor, crypto.randomUUID());
-    await prisma.replenishmentDecision.create({ data: { workspaceId: actor.workspaceId, teamId, workflowId: team.workflowId, issueId: candidate.id, decision: "selected", rank: candidate.replenishmentRank, reason: "Selected by governed pull ordering.", actorId: actor.userId } });
-    return result;
+    if (expectedVersion !== undefined && expectedVersion !== candidate.version) throw new KanbanError("FLOW_VERSION_CONFLICT", "The next replenishment candidate changed after this request was prepared.", { expectedVersion, currentVersion: candidate.version });
+    return this.transition({ issueId: candidate.id, toStateId: policy.commitmentStateId, expectedVersion: candidate.version, reason: "Pulled from replenishment queue.", replenishment: { rank: candidate.replenishmentRank } }, actor, requestId, commandKey);
   }
 
   async listCadences(actor: TransitionActor) { const prisma = getPrisma(); return prisma.kanbanCadenceDefinition.findMany({ where: actor.role === "admin" ? { workspaceId: actor.workspaceId } : { workspaceId: actor.workspaceId, OR: [{ teamId: null }, { teamId: { in: actor.teamIds } }] }, orderBy: { nextReviewAt: "asc" } }); }
-  async createCadence(input: Record<string, unknown>, actor: TransitionActor) {
-    const prisma = getPrisma(); const teamId = input.teamId as string | undefined; const workflowId = input.workflowId as string | undefined;
-    await authorizeScopedManager(prisma, actor, teamId, workflowId, "review.manage");
-    const team = teamId ? await prisma.team.findFirst({ where: { id: teamId, workspaceId: actor.workspaceId, isArchived: false }, select: { id: true, workflowId: true } }) : null;
-    if (teamId && !team) throw new KanbanError("FORBIDDEN", "The cadence team is not available in this workspace.");
-    if (team && workflowId && team.workflowId !== workflowId) throw new KanbanError("KANBAN_POLICY_INVALID", "The cadence team and workflow do not match.");
-    const participants = Array.isArray(input.participants) ? input.participants.filter((id): id is string => typeof id === "string") : [];
-    await assertActiveWorkspaceMembers(prisma, actor.workspaceId, [input.facilitatorId as string | undefined, ...participants], "Cadence participants");
-    const row = await prisma.kanbanCadenceDefinition.create({ data: { workspaceId: actor.workspaceId, teamId, workflowId, type: input.type as never, name: input.title as string, frequency: input.frequency as string, nextReviewAt: new Date(input.nextReviewAt as string), requiredMetrics: input.requiredMetrics as Prisma.InputJsonValue, savedFilters: {}, defaultAgenda: input.agenda as Prisma.InputJsonValue, facilitatorId: input.facilitatorId as string, participantIds: input.participants as Prisma.InputJsonValue, slackChannelId: input.slackChannelId as string | undefined, reminderLeadSeconds: input.reminderLeadSeconds as number } });
-    await getPrisma().activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "kanban.cadence.created", newValue: { cadenceId: row.id }, requestId: crypto.randomUUID() } }); return row;
+  async createCadence(input: Record<string, unknown>, actor: TransitionActor, requestId: string, commandKey: string) {
+    return getPrisma().$transaction(async (tx) => {
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey });
+      if (replay) return JSON.parse(JSON.stringify(replay.response));
+      const teamId = input.teamId as string | undefined; const workflowId = input.workflowId as string | undefined;
+      await authorizeScopedManager(tx, actor, teamId, workflowId, "review.manage");
+      const team = teamId ? await tx.team.findFirst({ where: { id: teamId, workspaceId: actor.workspaceId, isArchived: false }, select: { id: true, workflowId: true } }) : null;
+      if (teamId && !team) throw new KanbanError("FORBIDDEN", "The cadence team is not available in this workspace.");
+      if (team && workflowId && team.workflowId !== workflowId) throw new KanbanError("KANBAN_POLICY_INVALID", "The cadence team and workflow do not match.");
+      const participants = Array.isArray(input.participants) ? input.participants.filter((id): id is string => typeof id === "string") : [];
+      await assertActiveWorkspaceMembers(tx, actor.workspaceId, [input.facilitatorId as string | undefined, ...participants], "Cadence participants");
+      const row = await tx.kanbanCadenceDefinition.create({ data: { workspaceId: actor.workspaceId, teamId, workflowId, type: input.type as never, name: input.title as string, frequency: input.frequency as string, nextReviewAt: new Date(input.nextReviewAt as string), requiredMetrics: input.requiredMetrics as Prisma.InputJsonValue, savedFilters: {}, defaultAgenda: input.agenda as Prisma.InputJsonValue, facilitatorId: input.facilitatorId as string, participantIds: input.participants as Prisma.InputJsonValue, slackChannelId: input.slackChannelId as string | undefined, reminderLeadSeconds: input.reminderLeadSeconds as number } });
+      await recordPrivilegedCommand(tx, { actor, requestId, commandKey, action: "kanban.cadence.created", resourceType: "kanban_cadence", resourceId: row.id, payload: input, response: row, activity: { cadenceId: row.id, teamId, workflowId } });
+      return row;
+    });
   }
-  async updateCadence(id: string, input: Record<string, unknown>, actor: TransitionActor) { const prisma = getPrisma(); const existing = await prisma.kanbanCadenceDefinition.findFirst({ where: { id, workspaceId: actor.workspaceId } }); if (!existing) throw new KanbanError("KANBAN_POLICY_INVALID", "Cadence was not found."); await authorizeScopedManager(prisma, actor, existing.teamId, existing.workflowId, "review.manage"); return prisma.kanbanCadenceDefinition.update({ where: { id }, data: { name: input.title as string | undefined, frequency: input.frequency as string | undefined, nextReviewAt: input.nextReviewAt ? new Date(input.nextReviewAt as string) : undefined, requiredMetrics: input.requiredMetrics as Prisma.InputJsonValue | undefined, defaultAgenda: input.agenda as Prisma.InputJsonValue | undefined, slackChannelId: input.slackChannelId as string | undefined, reminderLeadSeconds: input.reminderLeadSeconds as number | undefined } }); }
+  async updateCadence(id: string, input: Record<string, unknown>, actor: TransitionActor, requestId: string, commandKey: string) {
+    return getPrisma().$transaction(async (tx) => {
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey });
+      if (replay) return JSON.parse(JSON.stringify(replay.response));
+      const existing = await tx.kanbanCadenceDefinition.findFirst({ where: { id, workspaceId: actor.workspaceId } });
+      if (!existing) throw new KanbanError("KANBAN_POLICY_INVALID", "Cadence was not found.");
+      await authorizeScopedManager(tx, actor, existing.teamId, existing.workflowId, "review.manage");
+      const teamId = input.teamId === undefined ? existing.teamId : input.teamId as string | undefined;
+      const workflowId = input.workflowId === undefined ? existing.workflowId : input.workflowId as string | undefined;
+      await authorizeScopedManager(tx, actor, teamId, workflowId, "review.manage");
+      const participants = input.participants === undefined ? undefined : (input.participants as string[]);
+      const facilitatorId = input.facilitatorId as string | undefined;
+      await assertActiveWorkspaceMembers(tx, actor.workspaceId, [facilitatorId, ...(participants ?? [])], "Cadence participants");
+      const row = await tx.kanbanCadenceDefinition.update({ where: { id }, data: {
+        teamId, workflowId, type: input.type as never, name: input.title as string | undefined, frequency: input.frequency as string | undefined,
+        nextReviewAt: input.nextReviewAt ? new Date(input.nextReviewAt as string) : undefined, requiredMetrics: input.requiredMetrics as Prisma.InputJsonValue | undefined,
+        defaultAgenda: input.agenda as Prisma.InputJsonValue | undefined, facilitatorId, participantIds: participants as Prisma.InputJsonValue | undefined,
+        slackChannelId: input.slackChannelId as string | undefined, reminderLeadSeconds: input.reminderLeadSeconds as number | undefined,
+      } });
+      await recordPrivilegedCommand(tx, { actor, requestId, commandKey, action: "kanban.cadence.updated", resourceType: "kanban_cadence", resourceId: id, payload: input, response: row, activity: { cadenceId: id, teamId, workflowId } });
+      return row;
+    });
+  }
 
   async listReviews(actor: TransitionActor) {
     const prisma = getPrisma(); const cadenceIds = actor.role === "admin" ? undefined : (await prisma.kanbanCadenceDefinition.findMany({ where: { workspaceId: actor.workspaceId, OR: [{ teamId: null }, { teamId: { in: actor.teamIds } }] }, select: { id: true } })).map((cadence) => cadence.id); const reviews = await prisma.kanbanReviewSession.findMany({ where: { workspaceId: actor.workspaceId, cadenceId: cadenceIds ? { in: cadenceIds } : undefined }, orderBy: { scheduledAt: "desc" } });
     return Promise.all(reviews.map(async (review) => ({ ...review, snapshot: await prisma.kanbanReviewSnapshot.findUnique({ where: { reviewId: review.id } }), decisions: await prisma.kanbanDecision.findMany({ where: { reviewId: review.id } }) })));
   }
-  async createReview(input: { cadenceId: string; title: string; scheduledAt: string }, actor: TransitionActor) { const prisma = getPrisma(); const cadence = await prisma.kanbanCadenceDefinition.findFirst({ where: { id: input.cadenceId, workspaceId: actor.workspaceId } }); if (!cadence) throw new KanbanError("KANBAN_POLICY_INVALID", "Cadence was not found."); await authorizeScopedManager(prisma, actor, cadence.teamId, cadence.workflowId, "review.manage"); return prisma.kanbanReviewSession.create({ data: { workspaceId: actor.workspaceId, cadenceId: cadence.id, title: input.title, scheduledAt: new Date(input.scheduledAt), facilitatorId: cadence.facilitatorId, agendaNotes: JSON.parse(JSON.stringify(cadence.defaultAgenda)) as Prisma.InputJsonValue } }); }
-  async startReview(id: string, teamId: string, actor: TransitionActor) {
-    const prisma = getPrisma(); const review = await prisma.kanbanReviewSession.findFirst({ where: { id, workspaceId: actor.workspaceId } }); if (!review) throw new KanbanError("KANBAN_POLICY_INVALID", "Review was not found."); const cadence = await prisma.kanbanCadenceDefinition.findFirst({ where: { id: review.cadenceId, workspaceId: actor.workspaceId }, select: { teamId: true, workflowId: true } }); if (!cadence) throw new KanbanError("KANBAN_POLICY_INVALID", "The review cadence was not found."); if (cadence.teamId && cadence.teamId !== teamId) throw new KanbanError("FORBIDDEN", "The review is scoped to a different team.");
+  async createReview(input: { cadenceId: string; title: string; scheduledAt: string }, actor: TransitionActor, requestId: string, commandKey: string) {
+    return getPrisma().$transaction(async (tx) => {
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey });
+      if (replay) return JSON.parse(JSON.stringify(replay.response));
+      const cadence = await tx.kanbanCadenceDefinition.findFirst({ where: { id: input.cadenceId, workspaceId: actor.workspaceId } });
+      if (!cadence) throw new KanbanError("KANBAN_POLICY_INVALID", "Cadence was not found.");
+      await authorizeScopedManager(tx, actor, cadence.teamId, cadence.workflowId, "review.manage");
+      const row = await tx.kanbanReviewSession.create({ data: { workspaceId: actor.workspaceId, cadenceId: cadence.id, title: input.title, scheduledAt: new Date(input.scheduledAt), facilitatorId: cadence.facilitatorId, agendaNotes: JSON.parse(JSON.stringify(cadence.defaultAgenda)) as Prisma.InputJsonValue } });
+      await recordPrivilegedCommand(tx, { actor, requestId, commandKey, action: "kanban.review.created", resourceType: "kanban_review", resourceId: row.id, payload: input, response: row, activity: { reviewId: row.id, cadenceId: cadence.id } });
+      return row;
+    });
+  }
+  async startReview(id: string, teamId: string, actor: TransitionActor, requestId: string, commandKey: string) {
+    const prisma = getPrisma();
+    const replay = await prisma.$transaction((tx) => findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey }));
+    if (replay) return JSON.parse(JSON.stringify(replay.response));
+    const review = await prisma.kanbanReviewSession.findFirst({ where: { id, workspaceId: actor.workspaceId } });
+    if (!review) throw new KanbanError("KANBAN_POLICY_INVALID", "Review was not found.");
+    const cadence = await prisma.kanbanCadenceDefinition.findFirst({ where: { id: review.cadenceId, workspaceId: actor.workspaceId }, select: { teamId: true, workflowId: true } });
+    if (!cadence) throw new KanbanError("KANBAN_POLICY_INVALID", "The review cadence was not found.");
+    if (cadence.teamId && cadence.teamId !== teamId) throw new KanbanError("FORBIDDEN", "The review is scoped to a different team.");
     await authorizeScopedManager(prisma, actor, cadence.teamId ?? teamId, cadence.workflowId, "review.manage");
     const metrics = await this.getMetrics(teamId, actor); const datasetVersion = createHash("sha256").update(JSON.stringify(metrics)).digest("hex");
-    await prisma.kanbanReviewSnapshot.upsert({ where: { reviewId: id }, update: {}, create: { workspaceId: actor.workspaceId, reviewId: id, datasetVersion, metrics: JSON.parse(JSON.stringify(metrics)) as Prisma.InputJsonValue, filters: { teamId } } });
-    return prisma.kanbanReviewSession.update({ where: { id }, data: { status: "active", startedAt: new Date() } });
+    return prisma.$transaction(async (tx) => {
+      const transactionReplay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey });
+      if (transactionReplay) return JSON.parse(JSON.stringify(transactionReplay.response));
+      const current = await tx.kanbanReviewSession.findFirst({ where: { id, workspaceId: actor.workspaceId } });
+      if (!current || current.status !== "scheduled") throw new KanbanError("KANBAN_POLICY_INVALID", "Only a scheduled review can be started.");
+      await tx.kanbanReviewSnapshot.create({ data: { workspaceId: actor.workspaceId, reviewId: id, datasetVersion, metrics: JSON.parse(JSON.stringify(metrics)) as Prisma.InputJsonValue, filters: { teamId } } });
+      const row = await tx.kanbanReviewSession.update({ where: { id }, data: { status: "active", startedAt: new Date() } });
+      await recordPrivilegedCommand(tx, { actor, requestId, commandKey, action: "kanban.review.started", resourceType: "kanban_review", resourceId: id, payload: { id, teamId }, response: row, activity: { reviewId: id, teamId, datasetVersion } });
+      return row;
+    });
   }
-  async completeReview(id: string, actor: TransitionActor) { const prisma = getPrisma(); const row = await prisma.kanbanReviewSession.findFirst({ where: { id, workspaceId: actor.workspaceId } }); if (!row) throw new KanbanError("KANBAN_POLICY_INVALID", "Review was not found."); const cadence = await prisma.kanbanCadenceDefinition.findFirst({ where: { id: row.cadenceId, workspaceId: actor.workspaceId }, select: { teamId: true, workflowId: true } }); if (!cadence) throw new KanbanError("KANBAN_POLICY_INVALID", "The review cadence was not found."); await authorizeScopedManager(prisma, actor, cadence.teamId, cadence.workflowId, "review.manage"); return prisma.kanbanReviewSession.update({ where: { id }, data: { status: "completed", completedAt: new Date() } }); }
+  async completeReview(id: string, actor: TransitionActor, requestId: string, commandKey: string) {
+    return getPrisma().$transaction(async (tx) => {
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey });
+      if (replay) return JSON.parse(JSON.stringify(replay.response));
+      const row = await tx.kanbanReviewSession.findFirst({ where: { id, workspaceId: actor.workspaceId } });
+      if (!row) throw new KanbanError("KANBAN_POLICY_INVALID", "Review was not found.");
+      const cadence = await tx.kanbanCadenceDefinition.findFirst({ where: { id: row.cadenceId, workspaceId: actor.workspaceId }, select: { teamId: true, workflowId: true } });
+      if (!cadence) throw new KanbanError("KANBAN_POLICY_INVALID", "The review cadence was not found.");
+      await authorizeScopedManager(tx, actor, cadence.teamId, cadence.workflowId, "review.manage");
+      if (row.status !== "active") throw new KanbanError("KANBAN_POLICY_INVALID", "Only an active review can be completed.");
+      const updated = await tx.kanbanReviewSession.update({ where: { id }, data: { status: "completed", completedAt: new Date() } });
+      await recordPrivilegedCommand(tx, { actor, requestId, commandKey, action: "kanban.review.completed", resourceType: "kanban_review", resourceId: id, payload: { id }, response: updated, activity: { reviewId: id, cadenceId: row.cadenceId } });
+      return updated;
+    });
+  }
 
   async listExperiments(actor: TransitionActor) { const prisma = getPrisma(); const workflowIds = actor.role === "admin" ? undefined : (await prisma.team.findMany({ where: { workspaceId: actor.workspaceId, id: { in: actor.teamIds }, isArchived: false, workflowId: { not: null } }, select: { workflowId: true } })).map((team) => team.workflowId!).filter(Boolean); return prisma.kanbanExperiment.findMany({ where: { workspaceId: actor.workspaceId, workflowId: workflowIds ? { in: workflowIds } : undefined }, orderBy: { createdAt: "desc" } }); }
-  async createExperiment(input: Record<string, unknown>, actor: TransitionActor) {
-    const prisma = getPrisma();
-    await authorizeScopedManager(prisma, actor, undefined, input.workflowId as string, "experiment.manage");
-    await assertActiveWorkspaceMembers(prisma, actor.workspaceId, [input.ownerId as string | undefined], "Experiment owner");
-    const now = new Date();
-    return prisma.kanbanExperiment.create({ data: { workspaceId: actor.workspaceId, workflowId: input.workflowId as string, title: input.title as string, problemStatement: input.problem as string, hypothesis: input.hypothesis as string, baselineStart: new Date((input.baselineStart as string | undefined) ?? now), baselineEnd: new Date((input.baselineEnd as string | undefined) ?? now), baselineMetrics: input.baseline as Prisma.InputJsonValue, proposedChange: (input.proposedChange ?? {}) as Prisma.InputJsonValue, targetResult: JSON.stringify(input.target), startDate: now, reviewDate: new Date(input.reviewAt as string), ownerId: input.ownerId as string } });
+  async createExperiment(input: Record<string, unknown>, actor: TransitionActor, requestId: string, commandKey: string) {
+    return getPrisma().$transaction(async (tx) => {
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey });
+      if (replay) return JSON.parse(JSON.stringify(replay.response));
+      await authorizeScopedManager(tx, actor, undefined, input.workflowId as string, "experiment.manage");
+      await assertActiveWorkspaceMembers(tx, actor.workspaceId, [input.ownerId as string | undefined], "Experiment owner");
+      const now = new Date();
+      const row = await tx.kanbanExperiment.create({ data: { workspaceId: actor.workspaceId, workflowId: input.workflowId as string, title: input.title as string, problemStatement: input.problem as string, hypothesis: input.hypothesis as string, baselineStart: new Date((input.baselineStart as string | undefined) ?? now), baselineEnd: new Date((input.baselineEnd as string | undefined) ?? now), baselineMetrics: input.baseline as Prisma.InputJsonValue, proposedChange: (input.proposedChange ?? {}) as Prisma.InputJsonValue, targetResult: JSON.stringify(input.target), startDate: now, reviewDate: new Date(input.reviewAt as string), ownerId: input.ownerId as string } });
+      await recordPrivilegedCommand(tx, { actor, requestId, commandKey, action: "kanban.experiment.created", resourceType: "kanban_experiment", resourceId: row.id, payload: input, response: row, activity: { experimentId: row.id, workflowId: row.workflowId } });
+      return row;
+    });
   }
-  async updateExperiment(id: string, input: Record<string, unknown>, actor: TransitionActor) { const prisma = getPrisma(); const row = await prisma.kanbanExperiment.findFirst({ where: { id, workspaceId: actor.workspaceId } }); if (!row) throw new KanbanError("KANBAN_POLICY_INVALID", "Experiment was not found."); await authorizeScopedManager(prisma, actor, undefined, row.workflowId, "experiment.manage"); return prisma.kanbanExperiment.update({ where: { id }, data: { status: input.status as never, resultSnapshot: input.resultSnapshot as Prisma.InputJsonValue | undefined, conclusion: input.conclusion as string | undefined } }); }
+  async updateExperiment(id: string, input: Record<string, unknown>, actor: TransitionActor, requestId: string, commandKey: string) {
+    return getPrisma().$transaction(async (tx) => {
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey });
+      if (replay) return JSON.parse(JSON.stringify(replay.response));
+      const row = await tx.kanbanExperiment.findFirst({ where: { id, workspaceId: actor.workspaceId } });
+      if (!row) throw new KanbanError("KANBAN_POLICY_INVALID", "Experiment was not found.");
+      await authorizeScopedManager(tx, actor, undefined, row.workflowId, "experiment.manage");
+      const updated = await tx.kanbanExperiment.update({ where: { id }, data: { status: input.status as never, resultSnapshot: input.resultSnapshot as Prisma.InputJsonValue | undefined, conclusion: input.conclusion as string | undefined } });
+      await recordPrivilegedCommand(tx, { actor, requestId, commandKey, action: "kanban.experiment.updated", resourceType: "kanban_experiment", resourceId: id, payload: input, response: updated, activity: { experimentId: id, workflowId: row.workflowId, status: updated.status } });
+      return updated;
+    });
+  }
 
   private async loadForecastDataset(input: ForecastInput, workspaceId: string) {
     const prisma = getPrisma();
@@ -353,59 +514,216 @@ export class PostgresKanbanRepository {
     return this.computeForecast(input, actor.workspaceId);
   }
 
-  async requestForecast(input: ForecastInput, actor: TransitionActor) {
+  async requestForecast(input: ForecastInput, actor: TransitionActor, requestId: string, commandKey: string) {
     const operations = estimateForecastOperations(input);
     if (operations > MAX_FORECAST_OPERATIONS) throw new KanbanError("RATE_LIMITED", "The requested forecast exceeds the worker compute budget. Reduce the horizon, item count, or simulation count.", { operations, maximum: MAX_FORECAST_OPERATIONS });
-    if (operations <= MAX_SYNCHRONOUS_FORECAST_OPERATIONS) return { status: "completed" as const, result: await this.forecast(input, actor), operations };
     const prisma = getPrisma();
     const team = await prisma.team.findFirst({ where: { id: input.teamId, workspaceId: actor.workspaceId, workflowId: input.workflowId }, select: { id: true } });
     if (!team || (actor.role !== "admin" && !actor.teamIds.includes(team.id))) throw new KanbanError("FORBIDDEN", "You do not have access to this team.");
     const dataset = await this.loadForecastDataset(input, actor.workspaceId);
-    const existing = await prisma.forecastJob.findUnique({ where: { workspaceId_inputHash: { workspaceId: actor.workspaceId, inputHash: dataset.inputHash } } });
-    if (existing) return { status: existing.status === "completed" ? "completed" as const : existing.status === "failed" || existing.status === "dead_letter" ? "failed" as const : "queued" as const, jobId: existing.id, result: existing.result, errorCode: existing.errorCode, errorMessage: existing.errorMessage, operations };
-    let job;
-    try {
-      job = await prisma.$transaction(async (tx) => {
-        const created = await tx.forecastJob.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, teamId: input.teamId, workflowId: input.workflowId, classOfService: input.classOfService, input: input as unknown as Prisma.InputJsonValue, inputHash: dataset.inputHash, datasetVersion: dataset.datasetVersion, expiresAt: new Date(Date.now() + 3_600_000) } });
-        await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "kanban.forecast.run", aggregateType: "forecast_job", aggregateId: created.id, payload: { forecastJobId: created.id }, deduplicationKey: `forecast-job:${created.id}` } });
-        return created;
+    return prisma.$transaction(async (tx) => {
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey });
+      if (replay) return JSON.parse(JSON.stringify(replay.response)) as { status: "queued"; jobId: string; operations: number };
+      await tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${dataset.inputHash}, 1))`);
+      let job = await tx.forecastJob.findUnique({ where: { workspaceId_inputHash: { workspaceId: actor.workspaceId, inputHash: dataset.inputHash } } });
+      if (!job) {
+        job = await tx.forecastJob.create({
+          data: {
+            workspaceId: actor.workspaceId,
+            actorId: actor.userId,
+            teamId: input.teamId,
+            workflowId: input.workflowId,
+            classOfService: input.classOfService,
+            input: { request: input, history: dataset.history } as unknown as Prisma.InputJsonValue,
+            inputHash: dataset.inputHash,
+            datasetVersion: dataset.datasetVersion,
+            operationBudget: MAX_FORECAST_OPERATIONS,
+            expiresAt: new Date(Date.now() + 3_600_000),
+          },
+        });
+      } else if ((job.status === "failed" || job.status === "cancelled") && job.attempts < 8) {
+        job = await tx.forecastJob.update({
+          where: { id: job.id },
+          data: { status: "pending", errorCode: null, errorMessage: null, completedAt: null, cancelRequestedAt: null },
+        });
+      }
+      await tx.outboxEvent.upsert({
+        where: { deduplicationKey: `forecast-job:${job.id}:${job.attempts}` },
+        update: {},
+        create: {
+          workspaceId: actor.workspaceId,
+          eventType: "kanban.forecast.run",
+          aggregateType: "forecast_job",
+          aggregateId: job.id,
+          payload: { forecastJobId: job.id, requestId, actorId: actor.userId },
+          deduplicationKey: `forecast-job:${job.id}:${job.attempts}`,
+        },
       });
-    } catch (error) {
-      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
-      const duplicate = await prisma.forecastJob.findUnique({ where: { workspaceId_inputHash: { workspaceId: actor.workspaceId, inputHash: dataset.inputHash } } });
-      if (!duplicate) throw error;
-      return { status: duplicate.status === "completed" ? "completed" as const : duplicate.status === "failed" || duplicate.status === "dead_letter" ? "failed" as const : "queued" as const, jobId: duplicate.id, result: duplicate.result, errorCode: duplicate.errorCode, errorMessage: duplicate.errorMessage, operations };
-    }
-    return { status: "queued" as const, jobId: job.id, operations };
+      await tx.activity.create({
+        data: {
+          workspaceId: actor.workspaceId,
+          actorId: actor.userId,
+          eventType: "kanban.forecast.queued",
+          newValue: { forecastJobId: job.id, teamId: input.teamId, workflowId: input.workflowId, operations },
+          requestId,
+        },
+      });
+      await tx.auditEvent.create({
+        data: {
+          workspaceId: actor.workspaceId,
+          actorId: actor.userId,
+          action: "kanban.forecast.queued",
+          resourceType: "forecast_job",
+          resourceId: job.id,
+          requestId,
+          metadata: { teamId: input.teamId, workflowId: input.workflowId, operations },
+        },
+      });
+      const response = { status: "queued" as const, jobId: job.id, operations };
+      await tx.idempotencyKey.create({
+        data: {
+          workspaceId: actor.workspaceId,
+          actorId: actor.userId,
+          keyHash: commandKey,
+          payloadHash: createHash("sha256").update(JSON.stringify(input)).digest("hex"),
+          response: response as unknown as Prisma.InputJsonValue,
+          expiresAt: idempotencyRetentionUntil(),
+        },
+      });
+      return response;
+    });
   }
 
   async getForecastJob(id: string, actor: TransitionActor) {
     const prisma = getPrisma();
     const job = await prisma.forecastJob.findFirst({ where: { id, workspaceId: actor.workspaceId } });
     if (!job || (actor.role !== "admin" && !actor.teamIds.includes(job.teamId))) throw new KanbanError("NOT_FOUND", "The forecast job was not found.");
-    return { id: job.id, status: job.status, result: job.result, errorCode: job.errorCode, errorMessage: job.errorMessage, operations: typeof job.input === "object" && job.input && "simulations" in job.input && "horizonDays" in job.input ? Number((job.input as { simulations?: number }).simulations ?? 0) * Number((job.input as { horizonDays?: number }).horizonDays ?? 0) : undefined, createdAt: job.createdAt, startedAt: job.startedAt, completedAt: job.completedAt };
+    return { id: job.id, status: job.status, result: job.result, errorCode: job.errorCode, errorMessage: job.errorMessage, operationBudget: job.operationBudget, completedOperations: job.completedOperations, checkpoint: job.checkpoint, heartbeatAt: job.heartbeatAt, cancelRequestedAt: job.cancelRequestedAt, createdAt: job.createdAt, startedAt: job.startedAt, completedAt: job.completedAt };
+  }
+
+  async cancelForecastJob(id: string, actor: TransitionActor, requestId: string, commandKey: string) {
+    const prisma = getPrisma();
+    return prisma.$transaction(async (tx) => {
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey });
+      if (replay) return JSON.parse(JSON.stringify(replay.response));
+      const job = await tx.forecastJob.findFirst({ where: { id, workspaceId: actor.workspaceId } });
+      if (!job || (actor.role !== "admin" && !actor.teamIds.includes(job.teamId))) throw new KanbanError("NOT_FOUND", "The forecast job was not found.");
+      const terminal = ["completed", "failed", "dead_letter", "cancelled"].includes(job.status);
+      const updated = terminal ? job : await tx.forecastJob.update({
+        where: { id },
+        data: {
+          cancelRequestedAt: new Date(),
+          ...(job.status === "pending" ? { status: "cancelled", completedAt: new Date() } : {}),
+        },
+      });
+      await tx.activity.create({
+        data: {
+          workspaceId: actor.workspaceId,
+          actorId: actor.userId,
+          eventType: "kanban.forecast.cancel_requested",
+          newValue: { forecastJobId: id, previousStatus: job.status, status: updated.status },
+          requestId,
+        },
+      });
+      await tx.auditEvent.create({
+        data: {
+          workspaceId: actor.workspaceId,
+          actorId: actor.userId,
+          action: "kanban.forecast.cancel_requested",
+          resourceType: "forecast_job",
+          resourceId: id,
+          requestId,
+          metadata: { previousStatus: job.status, status: updated.status, cancellationRequested: !terminal },
+        },
+      });
+      await tx.outboxEvent.upsert({
+        where: { deduplicationKey: `forecast-job-cancel:${id}` },
+        update: {},
+        create: {
+          workspaceId: actor.workspaceId,
+          eventType: "forecast.job.cancel.requested",
+          aggregateType: "forecast_job",
+          aggregateId: id,
+          payload: { forecastJobId: id, requestId, actorId: actor.userId },
+          deduplicationKey: `forecast-job-cancel:${id}`,
+        },
+      });
+      const response = { id, status: updated.status, cancellationRequested: !terminal };
+      await tx.idempotencyKey.create({
+        data: {
+          workspaceId: actor.workspaceId,
+          actorId: actor.userId,
+          keyHash: commandKey,
+          payloadHash: createHash("sha256").update(JSON.stringify({ id })).digest("hex"),
+          response: response as unknown as Prisma.InputJsonValue,
+          expiresAt: idempotencyRetentionUntil(),
+        },
+      });
+      return response;
+    });
   }
 
   async runForecastJob(id: string, workspaceId: string) {
     const prisma = getPrisma();
     const staleBefore = new Date(Date.now() - 5 * 60_000);
-    const claimed = await prisma.forecastJob.updateMany({ where: { id, workspaceId, OR: [{ status: "pending" }, { status: "processing", startedAt: { lt: staleBefore } }] }, data: { status: "processing", startedAt: new Date(), attempts: { increment: 1 } } });
+    const claimed = await prisma.forecastJob.updateMany({ where: { id, workspaceId, attempts: { lt: 8 }, OR: [{ status: "pending" }, { status: "failed" }, { status: "processing", heartbeatAt: { lt: staleBefore } }] }, data: { status: "processing", startedAt: new Date(), heartbeatAt: new Date(), attempts: { increment: 1 } } });
     if (!claimed.count) {
       const existing = await prisma.forecastJob.findFirst({ where: { id, workspaceId } });
-      return existing?.status === "completed" ? { status: "completed" as const } : existing?.status === "failed" || existing?.status === "dead_letter" ? { status: "failed" as const } : { status: "processing" as const };
+      return existing?.status === "completed" ? { status: "completed" as const } : existing?.status === "cancelled" ? { status: "cancelled" as const } : existing?.status === "failed" || existing?.status === "dead_letter" ? { status: existing.status, errorCode: existing.errorCode ?? "INTERNAL_ERROR" } : { status: "processing" as const };
     }
-    const job = await prisma.forecastJob.findFirst({ where: { id, workspaceId } });
+    let job = await prisma.forecastJob.findFirst({ where: { id, workspaceId } });
     if (!job) throw new KanbanError("NOT_FOUND", "The forecast job was not found.");
     try {
-      const input = (job.input ?? {}) as ForecastInput;
-      const result = await this.computeForecast(input, workspaceId);
-      await prisma.forecastJob.update({ where: { id }, data: { status: "completed", result: result as unknown as Prisma.InputJsonValue, completedAt: new Date(), errorCode: null, errorMessage: null } });
+      if (job.cancelRequestedAt) throw new ForecastCancelledError();
+      const stored = job.input as unknown as { request?: ForecastInput; history?: Array<{ date: string; delivered: number }> };
+      if (!stored.request || !stored.history) throw new KanbanError("VALIDATION_FAILED", "The forecast job does not contain a frozen input dataset.");
+      const computed = await deterministicForecastWithBudget(
+        {
+          history: stored.history,
+          mode: stored.request.mode,
+          horizonDays: stored.request.horizonDays,
+          itemCount: stored.request.itemCount,
+          simulations: stored.request.simulations,
+          seed: stored.request.seed,
+          now: job.createdAt,
+        },
+        {
+          operationBudget: job.operationBudget,
+          checkpoint: job.checkpoint as unknown as ForecastCheckpoint | undefined,
+          isCancelled: async () => {
+            const current = await prisma.forecastJob.findFirst({ where: { id, workspaceId }, select: { cancelRequestedAt: true } });
+            return Boolean(current?.cancelRequestedAt);
+          },
+          onCheckpoint: async (checkpoint) => {
+            await prisma.forecastJob.update({
+              where: { id },
+              data: { checkpoint: checkpoint as unknown as Prisma.InputJsonValue, completedOperations: checkpoint.operations, heartbeatAt: new Date() },
+            });
+          },
+        },
+      );
+      await prisma.$transaction(async (tx) => {
+        await tx.forecastCache.upsert({
+          where: { workspaceId_inputHash: { workspaceId, inputHash: job!.inputHash } },
+          update: { result: computed.result as unknown as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 3_600_000), datasetVersion: job!.datasetVersion! },
+          create: { workspaceId, teamId: job!.teamId, workflowId: job!.workflowId, classOfService: job!.classOfService, datasetVersion: job!.datasetVersion!, inputHash: job!.inputHash, result: computed.result as unknown as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 3_600_000) },
+        });
+        await tx.forecastJob.update({ where: { id }, data: { status: "completed", result: computed.result as unknown as Prisma.InputJsonValue, completedOperations: computed.checkpoint.operations, checkpoint: computed.checkpoint as unknown as Prisma.InputJsonValue, heartbeatAt: new Date(), completedAt: new Date(), errorCode: null, errorMessage: null } });
+      });
       return { status: "completed" as const };
     } catch (error) {
+      if (error instanceof ForecastCancelledError) {
+        await prisma.forecastJob.update({ where: { id }, data: { status: "cancelled", completedAt: new Date(), heartbeatAt: new Date() } });
+        recordSecurityEvent("worker_cancelled", { workspace_id: workspaceId, job_id: id, job_type: "forecast", consumed: job.completedOperations });
+        return { status: "cancelled" as const };
+      }
       const code = error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : "INTERNAL_ERROR";
       const message = error instanceof Error ? error.message : "Forecast execution failed.";
-      await prisma.forecastJob.update({ where: { id }, data: { status: "failed", errorCode: code, errorMessage: message.slice(0, 1_000), completedAt: new Date() } });
-      return { status: "failed" as const, errorCode: code };
+      job = await prisma.forecastJob.findFirst({ where: { id, workspaceId } });
+      const status = (job?.attempts ?? 8) >= 8 ? "dead_letter" : "failed";
+      await prisma.forecastJob.update({ where: { id }, data: { status, errorCode: code, errorMessage: message.slice(0, 1_000), completedAt: new Date(), heartbeatAt: new Date() } });
+      if (code === "RATE_LIMITED") recordSecurityEvent("worker_budget_exceeded", { workspace_id: workspaceId, job_id: id, job_type: "forecast", budget: job?.operationBudget, consumed: job?.completedOperations });
+      return { status, errorCode: code };
     }
   }
 
@@ -541,9 +859,13 @@ export class PostgresKanbanRepository {
     });
   }
 
-  async transition(command: TransitionCommand, actor: TransitionActor, requestId: string) {
+  async transition(command: TransitionCommand, actor: TransitionActor, requestId: string, commandKey?: string) {
     const prisma = getPrisma();
     return withTransactionRetry(() => prisma.$transaction(async (tx) => {
+      if (commandKey) {
+        const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey });
+        if (replay) return JSON.parse(JSON.stringify(replay.response));
+      }
       const previous = await tx.issueStateTransition.findUnique({ where: { workspaceId_requestId: { workspaceId: actor.workspaceId, requestId } }, include: { issue: { include: { team: { select: { workflowId: true } } } } } });
       if (previous) return { issue: mapIssue(previous.issue), idempotentReplay: true };
       await tx.$queryRaw`select id from issues where id = ${command.issueId}::uuid and workspace_id = ${actor.workspaceId}::uuid for update`;
@@ -561,8 +883,11 @@ export class PostgresKanbanRepository {
         const evidence = { correlationId: requestId, requestId, actorId: actor.userId, issueId: row.id, teamId: row.teamId, workflowId: row.team.workflowId, fromStateId: row.stateId, toStateId: command.toStateId, occurredAt: occurredAt.toISOString(), legacy: true, reason: command.reason };
         await tx.issueStateTransition.create({ data: { workspaceId: row.workspaceId, issueId: row.id, flowRunId: null, fromStateId: row.stateId, toStateId: command.toStateId, actorId: actor.userId, occurredAt, reason: command.reason, expectedVersion: command.expectedVersion, requestId, dataQuality: "exact" } });
         await tx.activity.create({ data: { workspaceId: row.workspaceId, issueId: row.id, actorId: actor.userId, eventType: "issue.transitioned.legacy", oldValue: { stateId: row.stateId }, newValue: evidence, requestId } });
+        await tx.auditEvent.create({ data: { workspaceId: row.workspaceId, actorId: actor.userId, action: "issue.transitioned.legacy", resourceType: "issue", resourceId: row.id, requestId, metadata: evidence } });
         await tx.outboxEvent.create({ data: { workspaceId: row.workspaceId, eventType: "kanban.issue.transitioned", aggregateType: "issue", aggregateId: row.id, payload: evidence, deduplicationKey: `transition:${requestId}` } });
-        return { issue: mapIssue(updated), capacity: null, flowMetricDelta: flowMetricDelta({ openedFlowRun: false, delivered: false, cancelled: false }) };
+        const response = { issue: mapIssue(updated), capacity: null, flowMetricDelta: flowMetricDelta({ openedFlowRun: false, delivered: false, cancelled: false }) };
+        if (commandKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey, payloadHash: normalizedPayloadHash(command), response: response as unknown as Prisma.InputJsonValue, expiresAt: idempotencyRetentionUntil() } });
+        return response;
       }
       validatePolicy(policy);
       const limitIds = Prisma.join(policy.limits.map((limit) => Prisma.sql`${limit.id}::uuid`));
@@ -604,15 +929,23 @@ export class PostgresKanbanRepository {
       const auditPayload = { correlationId: requestId, requestId, actorId: actor.userId, issueId: row.id, teamId: row.teamId, workflowId: policy.workflowId, policyId: policy.id, policyVersion: policy.version, fromStateId, toStateId: command.toStateId, occurredAt: now.toISOString(), openedFlowRun, delivered: deliveredFlowRun, cancelled: cancelledFlowRun, observedViolation: decision.observedViolation, overrideApplied: decision.overrideApplied, limitIds: decision.violatedLimits.map((limit) => limit.id), reason: command.reason ?? command.override?.reason };
       const auditJson = JSON.parse(JSON.stringify(auditPayload)) as Prisma.InputJsonValue;
       await tx.activity.create({ data: { workspaceId: row.workspaceId, issueId: row.id, actorId: actor.userId, eventType: decision.overrideApplied ? "kanban.wip.override" : "kanban.issue.transitioned", oldValue: { stateId: fromStateId }, newValue: auditJson, requestId } });
+      await tx.auditEvent.create({ data: { workspaceId: row.workspaceId, actorId: actor.userId, action: decision.overrideApplied ? "kanban.wip.override" : "kanban.issue.transitioned", resourceType: "issue", resourceId: row.id, requestId, metadata: auditJson } });
       if (decision.overrideApplied && command.override) await tx.wipLimitOverride.createMany({ data: decision.violatedLimits.map((limit) => ({ workspaceId: row.workspaceId, limitId: limit.id, issueId: row.id, actorId: actor.userId, reason: command.override!.reason })) });
+      if (command.replenishment) await tx.replenishmentDecision.create({ data: { workspaceId: actor.workspaceId, teamId: row.teamId, workflowId: row.team.workflowId, issueId: row.id, decision: "selected", rank: command.replenishment.rank, reason: "Selected by governed pull ordering.", actorId: actor.userId } });
       await tx.outboxEvent.create({ data: { workspaceId: row.workspaceId, eventType: "kanban.issue.transitioned", aggregateType: "issue", aggregateId: row.id, payload: auditJson, deduplicationKey: `transition:${requestId}` } });
       console.info(JSON.stringify({ event: "kanban_transition", request_id: requestId, workspace_id: row.workspaceId, team_id: row.teamId, workflow_id: policy.workflowId, issue_id: row.id, policy_version: policy.version, outcome: "accepted", override_actor_id: decision.overrideApplied ? actor.userId : undefined }));
-      return { issue: mapIssue(updated), decision, capacity: decision.capacity, flowMetricDelta: flowMetricDelta({ openedFlowRun, delivered: deliveredFlowRun, cancelled: cancelledFlowRun }) };
+      const response = { issue: mapIssue(updated), decision, capacity: decision.capacity, flowMetricDelta: flowMetricDelta({ openedFlowRun, delivered: deliveredFlowRun, cancelled: cancelledFlowRun }) };
+      if (commandKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey, payloadHash: normalizedPayloadHash(command), response: response as unknown as Prisma.InputJsonValue, expiresAt: idempotencyRetentionUntil() } });
+      return response;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }), "kanban.transition");
   }
 
-  async transitionLegacy(command: TransitionCommand, actor: TransitionActor, requestId: string) {
+  async transitionLegacy(command: TransitionCommand, actor: TransitionActor, requestId: string, commandKey?: string) {
     return getPrisma().$transaction(async (tx) => {
+      if (commandKey) {
+        const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey });
+        if (replay) return JSON.parse(JSON.stringify(replay.response));
+      }
       const previous = await tx.issueStateTransition.findUnique({ where: { workspaceId_requestId: { workspaceId: actor.workspaceId, requestId } }, include: { issue: { include: { team: { select: { workflowId: true } } } } } });
       if (previous) return { issue: mapIssue(previous.issue), idempotentReplay: true };
       await tx.$queryRaw`select id from issues where id = ${command.issueId}::uuid and workspace_id = ${actor.workspaceId}::uuid for update`;
@@ -626,8 +959,11 @@ export class PostgresKanbanRepository {
       const evidence = { correlationId: requestId, requestId, actorId: actor.userId, issueId: row.id, teamId: row.teamId, workflowId: row.team.workflowId, fromStateId: row.stateId, toStateId: command.toStateId, occurredAt: occurredAt.toISOString(), legacy: true, reason: command.reason };
       await tx.issueStateTransition.create({ data: { workspaceId: row.workspaceId, issueId: row.id, flowRunId: null, fromStateId: row.stateId, toStateId: command.toStateId, actorId: actor.userId, occurredAt, reason: command.reason, expectedVersion: command.expectedVersion, requestId, dataQuality: "exact" } });
       await tx.activity.create({ data: { workspaceId: row.workspaceId, issueId: row.id, actorId: actor.userId, eventType: "issue.transitioned.legacy", oldValue: { stateId: row.stateId }, newValue: evidence, requestId } });
+      await tx.auditEvent.create({ data: { workspaceId: row.workspaceId, actorId: actor.userId, action: "issue.transitioned.legacy", resourceType: "issue", resourceId: row.id, requestId, metadata: evidence } });
       await tx.outboxEvent.create({ data: { workspaceId: row.workspaceId, eventType: "kanban.issue.transitioned", aggregateType: "issue", aggregateId: row.id, payload: evidence, deduplicationKey: `transition:${requestId}` } });
-      return { issue: mapIssue(updated), capacity: null, flowMetricDelta: flowMetricDelta({ openedFlowRun: false, delivered: false, cancelled: false }) };
+      const response = { issue: mapIssue(updated), capacity: null, flowMetricDelta: flowMetricDelta({ openedFlowRun: false, delivered: false, cancelled: false }) };
+      if (commandKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey, payloadHash: normalizedPayloadHash(command), response: response as unknown as Prisma.InputJsonValue, expiresAt: idempotencyRetentionUntil() } });
+      return response;
     });
   }
 }

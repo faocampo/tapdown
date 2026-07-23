@@ -20,7 +20,7 @@ export async function POST(request: NextRequest) {
     if (!rawKey) return apiError("VALIDATION_FAILED", "Idempotency-Key is required.", 422, id);
     const actor = await resolveActor();
     const input = agentConfigurationMutationSchema.parse(await request.json());
-    const key = scopedIdempotencyKey(rawKey, { actorId: actor.userId, workspaceId: actor.workspaceId, action: `agent.configuration.${input.kind}.create`, resourceId: input.name, payload: input });
+    const key = scopedIdempotencyKey(rawKey, { actorId: actor.userId, workspaceId: actor.workspaceId, action: `agent.configuration.${input.kind}.create`, resourceId: input.name, payload: input, responseStatus: 201 });
     const data = await createAgentConfiguration(actor, input, id, key);
     return NextResponse.json({ data, requestId: id }, { status: 201, headers: { "x-request-id": id } });
   }, id);

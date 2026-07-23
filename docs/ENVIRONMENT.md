@@ -14,6 +14,7 @@ Curve promotes the same immutable container from staging to production. Each env
 | `DB_POOL_MAX`, `DB_POOL_IDLE_TIMEOUT_MS`, `DB_POOL_CONNECTION_TIMEOUT_MS` | Server and worker | PostgreSQL pool bounds and connection timeouts | On capacity changes |
 | `DB_TRANSACTION_MAX_WAIT_MS`, `DB_TRANSACTION_TIMEOUT_MS`, `DB_TRANSACTION_RETRY_LIMIT` | Server and worker | Transaction budgets and serialization retry policy | On contention changes |
 | `DB_SLOW_QUERY_MS`, `OBSERVABILITY_SLOW_REQUEST_MS` | Server and worker | Structured slow-operation telemetry thresholds | When performance targets change |
+| `CURVE_USER_REQUESTS_PER_MINUTE`, `CURVE_WORKSPACE_REQUESTS_PER_MINUTE`, `CURVE_INTEGRATION_REQUESTS_PER_MINUTE` | Server | Durable per-user, per-workspace, and per-integration request ceilings; source-IP ceilings are enforced at the request boundary | When traffic policy changes |
 | `SUPABASE_SERVICE_ROLE_KEY` | Server only | Platform security | Quarterly and after exposure |
 | `APP_ENCRYPTION_KEY` | Server only, KMS managed | Security | Annual cryptographic rotation |
 | `GITLAB_WEBHOOK_SECRET` | Server only | Integrations | Quarterly and after exposure |

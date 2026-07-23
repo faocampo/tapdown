@@ -8,6 +8,9 @@ import { customerRequestSchema, customerSchema, evidenceSchema } from "@/modules
 import { threatFindingReviewSchema } from "@/modules/architecture/application/schemas";
 import { uiEvidenceReviewSchema, visualComparisonReviewSchema } from "@/modules/evidence/application/advanced-schemas";
 import { uiEvidenceSchema } from "@/modules/evidence/application/schemas";
+import { clickUpManifestSchema } from "@/modules/imports/application/clickup";
+
+const idempotencyParameter = { $ref: "#/components/parameters/IdempotencyKey" };
 
 export function curveOpenApiDocument(origin = "http://localhost:3000") {
   return {
@@ -17,13 +20,21 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
     paths: {
       "/api/v1/issues": { get: { operationId: "listIssues", summary: "List authorized issues with cursor pagination and canonical filters", parameters: [{ name: "q", in: "query", schema: { type: "string", maxLength: 200 } }, { name: "page[size]", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 50 } }, { name: "after", in: "query", schema: { type: "string" } }, { name: "filter", in: "query", schema: { type: "string" } }] }, post: { operationId: "createIssue", summary: "Create an authorized issue" } },
       "/api/v1/issues/{id}": { get: { operationId: "getIssue", summary: "Read an authorized issue detail" }, patch: { operationId: "updateIssue", summary: "Update an authorized issue with optimistic concurrency" } },
-      "/api/v1/issues/{id}/transition": { post: { operationId: "transitionIssue", summary: "Transition an issue through its team workflow", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/TransitionIssueInput" } } } }, responses: { "200": { description: "Transition accepted with a fresh capacity snapshot" }, "409": { description: "FLOW_VERSION_CONFLICT" }, "422": { description: "WIP_LIMIT_EXCEEDED or policy validation error" } } } },
+      "/api/v1/issues/{id}/transition": { post: { operationId: "transitionIssue", summary: "Transition an issue through its team workflow", parameters: [idempotencyParameter, { name: "id", in: "path", required: true, schema: { type: "string" } }], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/TransitionIssueInput" } } } }, responses: { "200": { description: "Transition accepted with a fresh capacity snapshot" }, "409": { description: "FLOW_VERSION_CONFLICT or IDEMPOTENCY_CONFLICT" }, "422": { description: "WIP_LIMIT_EXCEEDED or policy validation error" }, "429": { description: "A user, workspace, or source quota was exceeded" } } } },
       "/api/v1/workflows/{id}/kanban-policy": { get: { operationId: "getWorkflowPolicy", summary: "Read the active Definition of Workflow", responses: { "200": { description: "Active policy or null" } } } },
-      "/api/v1/workflows/{id}/kanban-policies": { post: { operationId: "createKanbanPolicy", summary: "Create an immutable policy draft version", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/KanbanPolicyInput" } } } }, responses: { "201": { description: "Policy draft created" } } } },
+      "/api/v1/workflows/{id}/kanban-policies": { post: { operationId: "createKanbanPolicy", summary: "Create an immutable policy draft version", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/KanbanPolicyInput" } } } }, responses: { "201": { description: "Policy draft created" }, "409": { description: "IDEMPOTENCY_CONFLICT" } } } },
       "/api/v1/teams/{teamId}/kanban-board": { get: { operationId: "getKanbanBoard", summary: "Read bounded board lanes, canonical capacity, SLE state, and transition targets", parameters: [{ name: "stateId", in: "query", schema: { type: "string" }, description: "Repeat to request up to 20 workflow lanes." }, { name: "laneLimit", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 100 } }, { name: "filter", in: "query", schema: { type: "string" }, description: "Serialized canonical issue saved-view filter; unsupported flow predicates are rejected." }], responses: { "200": { description: "Server-authoritative board" } } } },
       "/api/v1/teams/{teamId}/flow-metrics": { get: { operationId: "getFlowMetrics", summary: "Read WIP, throughput, age, cycle time, data quality, and the deterministic metric dataset version", parameters: [{ name: "filter", in: "query", schema: { type: "string" }, description: "Serialized canonical issue saved-view filter." }], responses: { "200": { description: "Flow metrics", content: { "application/json": { schema: { $ref: "#/components/schemas/FlowMetricsResponse" } } } } } } },
-      "/api/v1/kanban/forecasts": { post: { operationId: "getFlowForecast", summary: "Run or queue a deterministic throughput forecast", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ForecastInput" } } } }, responses: { "200": { description: "P50, P70, P85, and P95 outcomes" }, "202": { description: "Forecast accepted by the worker queue" }, "422": { description: "INSUFFICIENT_FLOW_HISTORY" } } } },
-      "/api/v1/kanban/forecasts/{id}": { get: { operationId: "getFlowForecastJob", summary: "Read a queued forecast job", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }], responses: { "200": { description: "Forecast job status and result" }, "404": { description: "Forecast job was not found" } } } },
+      "/api/v1/kanban/forecasts": { post: { operationId: "requestFlowForecast", summary: "Queue a deterministic, checkpointed throughput forecast", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ForecastInput" } } } }, responses: { "202": { description: "Forecast accepted by the worker queue" }, "409": { description: "IDEMPOTENCY_CONFLICT" }, "422": { description: "INSUFFICIENT_FLOW_HISTORY" }, "429": { description: "The forecast exceeds its compute or caller quota" } } } },
+      "/api/v1/kanban/forecasts/{id}": {
+        get: { operationId: "getFlowForecastJob", summary: "Read a queued forecast job", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }], responses: { "200": { description: "Forecast job status, progress, checkpoint, and result" }, "404": { description: "Forecast job was not found" } } },
+        delete: { operationId: "cancelFlowForecastJob", summary: "Request cooperative cancellation of a forecast job", parameters: [idempotencyParameter, { name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }], responses: { "200": { description: "Cancellation state" }, "409": { description: "IDEMPOTENCY_CONFLICT" } } },
+      },
+      "/api/v1/imports/clickup/dry-run": { post: { operationId: "queueClickUpDryRun", summary: "Queue a bounded, resumable ClickUp manifest validation without importing data", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ClickUpManifest" } } } }, responses: { "202": { description: "Dry-run job accepted" }, "413": { description: "Manifest body exceeds the configured byte ceiling" }, "429": { description: "Caller quota exceeded" } } } },
+      "/api/v1/imports/clickup/jobs/{id}": {
+        get: { operationId: "getClickUpImportJob", summary: "Read ClickUp dry-run progress and bounded errors", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }], responses: { "200": { description: "Import dry-run job" }, "404": { description: "Job was not found" } } },
+        delete: { operationId: "cancelClickUpImportJob", summary: "Request cooperative cancellation of a ClickUp dry-run job", parameters: [idempotencyParameter, { name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }], responses: { "200": { description: "Cancellation state" }, "409": { description: "IDEMPOTENCY_CONFLICT" } } },
+      },
       "/api/v1/kanban/notification-preferences": { get: { operationId: "listNotificationPreferences", summary: "List the authenticated user's scoped notification preferences" }, patch: { operationId: "setNotificationPreference", summary: "Upsert an idempotent user, team, or saved-view notification preference", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/NotificationPreferenceInput" } } } } } },
       "/api/v1/views": { get: { operationId: "listSavedViews", summary: "List authorized saved views" }, post: { operationId: "createSavedView", summary: "Create a versioned saved view" } },
       "/api/v1/views/{id}": { patch: { operationId: "updateSavedView", summary: "Update a saved view with optimistic concurrency" } },
@@ -70,11 +81,16 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       "/api/v1/integrations/{id}/webhooks/{eventId}/replay": { post: { operationId: "replayIntegrationWebhook", summary: "Queue an audited manager-authorized webhook replay" } },
       "/api/webhooks/slack/actions": { post: { operationId: "handleSlackAction", summary: "Handle a signed Slack action through the canonical Curve action service" } },
     },
-    components: { schemas: {
+    components: {
+      parameters: {
+        IdempotencyKey: { name: "Idempotency-Key", in: "header", required: true, schema: { type: "string", minLength: 1, maxLength: 256, pattern: "^[a-zA-Z0-9_.:-]+$" }, description: "Client command key. The server binds its digest to the authenticated actor, workspace, action, resource, normalized payload, and response contract for 24 hours." },
+      },
+      schemas: {
       TransitionIssueInput: z.toJSONSchema(transitionIssueSchema, { unrepresentable: "any" }),
       KanbanPolicyInput: z.toJSONSchema(kanbanPolicyInputSchema, { unrepresentable: "any" }),
       KanbanBoardQuery: z.toJSONSchema(kanbanBoardQuerySchema, { unrepresentable: "any" }),
       ForecastInput: z.toJSONSchema(forecastSchema, { unrepresentable: "any" }),
+      ClickUpManifest: z.toJSONSchema(clickUpManifestSchema, { unrepresentable: "any" }),
       FlowMetricsResponse: z.toJSONSchema(flowMetricsResponseSchema, { unrepresentable: "any" }),
       NotificationPreferenceInput: z.toJSONSchema(notificationPreferenceSchema, { unrepresentable: "any" }),
       SavedViewFilter: z.toJSONSchema(filterAstSchema, { unrepresentable: "any" }),

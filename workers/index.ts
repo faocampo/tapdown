@@ -211,6 +211,10 @@ const handlers: Record<string, (job: Job, context: JobContext) => Promise<void>>
     }
   },
   "ai.proposal": async (job, context) => context.log({ event: "ai_proposal_processing", workspace_id: job.workspaceId, job_id: job.id }),
+  "command.audit.recorded": async (job, context) => {
+    const payload = job.payload as { resourceId?: string; action?: string };
+    context.log({ event: "command_audit_projected", workspace_id: job.workspaceId, job_id: job.id, aggregate_id: payload.resourceId, action: payload.action });
+  },
   "kanban.issue.transitioned": async (job, context) => {
     context.log({ event: "kanban_metric_aggregation_requested", workspace_id: job.workspaceId, job_id: job.id, aggregate: "daily_flow_and_capacity" });
     context.log({ event: "kanban_signal_evaluation_requested", workspace_id: job.workspaceId, job_id: job.id, signals: ["sle", "wip_violation", "fixed_date_risk", "bottleneck", "stale_work"] });
@@ -239,6 +243,19 @@ const handlers: Record<string, (job: Job, context: JobContext) => Promise<void>>
     const { PostgresKanbanRepository } = await import("@/modules/kanban/infrastructure/postgres-repository");
     const result = await new PostgresKanbanRepository().runForecastJob(forecastJobId, job.workspaceId);
     context.log({ event: "kanban_forecast_completed", workspace_id: job.workspaceId, job_id: job.id, forecast_job_id: forecastJobId, status: result.status, error_code: "errorCode" in result ? result.errorCode : undefined });
+    if (result.status === "failed" || result.status === "dead_letter") throw new Error(`Forecast job ${result.status}: ${"errorCode" in result ? result.errorCode : "INTERNAL_ERROR"}`);
+  },
+  "import.clickup.dry-run": async (job, context) => {
+    if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") {
+      context.log({ event: "clickup_import_skipped", workspace_id: job.workspaceId, job_id: job.id, persistence: "disabled" });
+      return;
+    }
+    const importJobId = (job.payload as { importJobId?: string }).importJobId;
+    if (!importJobId) throw new Error("An import job id is required.");
+    const { runClickUpDryRunJob } = await import("@/modules/imports/application/clickup");
+    const result = await runClickUpDryRunJob(importJobId, job.workspaceId);
+    context.log({ event: "clickup_import_completed", workspace_id: job.workspaceId, job_id: job.id, import_job_id: importJobId, status: result.status, error_code: "errorCode" in result ? result.errorCode : undefined });
+    if (result.status === "failed" || result.status === "dead_letter") throw new Error(`ClickUp import ${result.status}: ${"errorCode" in result ? result.errorCode : "INTERNAL_ERROR"}`);
   },
   "kanban.forecast.invalidate": async (job, context) => {
     if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") { context.log({ event: "kanban_forecast_cache_invalidation_skipped", workspace_id: job.workspaceId, job_id: job.id, persistence: "disabled" }); return; }

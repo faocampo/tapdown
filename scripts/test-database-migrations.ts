@@ -42,6 +42,77 @@ async function main() {
     run(npm, ["run", "db:migrations:apply", "--", "--confirm-host=127.0.0.1"]);
     run(npm, ["run", "db:migrations:apply", "--", "--confirm-host=127.0.0.1"]);
     run(npm, ["run", "db:migrations:audit"]);
+    const actorId = "22222222-2222-4222-8222-222222222222";
+    await pool.query(
+      "insert into public.users (id, email, display_name, updated_at) values ($1, 'migration-test@curve.local', 'Migration Test', now())",
+      [actorId],
+    );
+
+    // Business state and its audit evidence must share one database transaction.
+    await pool.query("begin");
+    await pool.query("update public.workspaces set name = 'Must roll back', updated_at = now() where id = $1", [retainedId]);
+    await pool.query(
+      "insert into public.audit_events (workspace_id, actor_id, action, resource_type, resource_id, request_id) values ($1, $2, 'migration.rollback.test', 'workspace', $3, 'rollback-test')",
+      [retainedId, actorId, retainedId],
+    );
+    await pool.query("rollback");
+    const [rolledBackWorkspace, rolledBackAudit] = await Promise.all([
+      pool.query<{ name: string }>("select name from public.workspaces where id = $1", [retainedId]),
+      pool.query<{ count: string }>("select count(*)::text as count from public.audit_events where request_id = 'rollback-test'"),
+    ]);
+    if (rolledBackWorkspace.rows[0]?.name !== "Upgrade fixture" || rolledBackAudit.rows[0]?.count !== "0") {
+      throw new Error("Business state and audit evidence did not roll back atomically.");
+    }
+
+    const auditId = "33333333-3333-4333-8333-333333333333";
+    await pool.query(
+      "insert into public.audit_events (id, workspace_id, actor_id, action, resource_type, resource_id, request_id) values ($1, $2, $3, 'migration.append-only.test', 'workspace', $4, 'append-only-test')",
+      [auditId, retainedId, actorId, retainedId],
+    );
+    await pool.query(`
+      do $$
+      begin
+        begin
+          update public.audit_events set outcome = 'changed' where id = '${auditId}'::uuid;
+          raise exception 'append-only trigger did not reject the update';
+        exception when sqlstate '55000' then
+          null;
+        end;
+      end $$
+    `);
+    const appendOnly = await pool.query<{ protected: boolean }>(
+      "select outcome = 'succeeded' as protected from public.audit_events where id = $1",
+      [auditId],
+    );
+    if (appendOnly.rows[0]?.protected !== true) throw new Error("Audit events are not append-only.");
+
+    const rawKeyHash = "a".repeat(64);
+    const payloadDigest = "b".repeat(64);
+    const actionHex = Buffer.from("migration.idempotency.test").toString("hex");
+    const resourceHex = Buffer.from(retainedId).toString("hex");
+    const envelope = `ci1:${rawKeyHash}:${actorId}:${retainedId}:${actionHex}:${resourceHex}:${payloadDigest}:201`;
+    await pool.query(
+      "insert into public.idempotency_keys (id, workspace_id, actor_id, key_hash, payload_hash, response, expires_at) values ($1, $2, $3, $4, 'legacy', '{}'::jsonb, now() + interval '1 day')",
+      ["44444444-4444-4444-8444-444444444444", retainedId, actorId, envelope],
+    );
+    const binding = await pool.query<{ key_hash: string; action: string; resource_id: string; scope_payload_hash: string; response_status: number }>(
+      "select key_hash, action, resource_id, scope_payload_hash, response_status from public.idempotency_keys where key_hash = $1",
+      [rawKeyHash],
+    );
+    if (
+      binding.rows[0]?.action !== "migration.idempotency.test"
+      || binding.rows[0]?.resource_id !== retainedId
+      || binding.rows[0]?.scope_payload_hash !== payloadDigest
+      || binding.rows[0]?.response_status !== 201
+    ) throw new Error("The idempotency envelope was not normalized and scope-bound.");
+
+    const quotaHash = "c".repeat(64);
+    const firstQuota = await pool.query<{ allowed: boolean }>("select allowed from public.consume_request_quota('workspace', $1, 1, 60)", [quotaHash]);
+    const secondQuota = await pool.query<{ allowed: boolean; retry_after_seconds: number }>("select allowed, retry_after_seconds from public.consume_request_quota('workspace', $1, 1, 60)", [quotaHash]);
+    if (firstQuota.rows[0]?.allowed !== true || secondQuota.rows[0]?.allowed !== false || (secondQuota.rows[0]?.retry_after_seconds ?? 0) < 1) {
+      throw new Error("Durable quota enforcement did not reject the over-limit request.");
+    }
+
     await pool.query("drop table public.curve_schema_migrations");
     const lastMigrationId = loadCanonicalMigrations().at(-1)?.id;
     if (!lastMigrationId) throw new Error("The canonical migration manifest is empty.");

@@ -3,19 +3,22 @@ import type { TransitionActor } from "@/modules/kanban/domain/types";
 import { getPrisma } from "@/lib/db";
 import { getWebRuntimeEnvironment } from "@/lib/env";
 import { setDbRequestContext } from "@/lib/db-context";
+import { enforceActorRequestQuotas, enforceDemoActorRequestQuotas } from "@/lib/request-quota";
 
 export async function resolveActor(): Promise<TransitionActor> {
   const environment = getWebRuntimeEnvironment();
   if (environment.CURVE_DEMO_MODE) {
     const { teams } = await import("@/modules/work/infrastructure/seed");
     const role = environment.CURVE_DEMO_ROLE!;
-    return {
+    const actor = {
       userId: environment.CURVE_DEMO_USER_ID!,
       workspaceId: environment.CURVE_DEMO_WORKSPACE_ID!,
       role,
       teamIds: teams.map((team) => team.id),
       teamRoles: Object.fromEntries(teams.map((team) => [team.id, role])),
     };
+    enforceDemoActorRequestQuotas(actor);
+    return actor;
   }
   const supabase = await createSupabaseServerClient();
   const { data, error } = await supabase.auth.getUser();
@@ -50,7 +53,12 @@ export async function resolveActorFromAuthenticatedUser(
       throw authorizationError;
     }
     const teamMemberships = await prisma.teamMembership.findMany({ where: { userId: user.id, team: { workspaceId: metadata.workspace_id } }, select: { teamId: true, role: true } });
-    return { userId: user.id, workspaceId: metadata.workspace_id, role: membership.role, teamIds: teamMemberships.map((entry) => entry.teamId), teamRoles: Object.fromEntries(teamMemberships.map((entry) => [entry.teamId, entry.role])) };
+    const actor = { userId: user.id, workspaceId: metadata.workspace_id, role: membership.role, teamIds: teamMemberships.map((entry) => entry.teamId), teamRoles: Object.fromEntries(teamMemberships.map((entry) => [entry.teamId, entry.role])) };
+    await enforceActorRequestQuotas(prisma, actor, {
+      user: environment.CURVE_USER_REQUESTS_PER_MINUTE,
+      workspace: environment.CURVE_WORKSPACE_REQUESTS_PER_MINUTE,
+    });
+    return actor;
   }
   return { userId: user.id, workspaceId: metadata.workspace_id, role: metadata.workspace_role, teamIds: metadata.team_ids ?? [], teamRoles: metadata.team_roles };
 }

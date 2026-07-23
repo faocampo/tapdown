@@ -44,6 +44,9 @@ const runtimeEnvironmentSchema = z.object({
   DB_TRANSACTION_RETRY_LIMIT: z.coerce.number().int().min(0).max(5).default(2),
   DB_SLOW_QUERY_MS: z.coerce.number().int().min(1).max(60_000).default(250),
   OBSERVABILITY_SLOW_REQUEST_MS: z.coerce.number().int().min(1).max(120_000).default(500),
+  CURVE_USER_REQUESTS_PER_MINUTE: z.coerce.number().int().min(1).max(100_000).default(600),
+  CURVE_WORKSPACE_REQUESTS_PER_MINUTE: z.coerce.number().int().min(1).max(1_000_000).default(6_000),
+  CURVE_INTEGRATION_REQUESTS_PER_MINUTE: z.coerce.number().int().min(1).max(100_000).default(1_200),
 });
 
 export type RuntimeEnvironment = z.infer<typeof runtimeEnvironmentSchema>;

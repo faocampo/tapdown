@@ -20,6 +20,31 @@ type DbTelemetryState = {
   pool?: PoolSnapshot;
 };
 
+type SecurityEvent =
+  | "idempotency_conflict"
+  | "quota_denied"
+  | "request_body_rejected"
+  | "transaction_rollback"
+  | "worker_budget_exceeded"
+  | "worker_cancelled";
+
+const allowedSecurityFields = new Set([
+  "request_id",
+  "workspace_id",
+  "actor_id",
+  "action",
+  "resource_id",
+  "scope",
+  "reason",
+  "status",
+  "max_bytes",
+  "retry_after_seconds",
+  "job_id",
+  "job_type",
+  "budget",
+  "consumed",
+]);
+
 declare global {
   var __curveDbTelemetry: DbTelemetryState | undefined;
 }
@@ -77,6 +102,18 @@ export function recordRequestDuration(durationMs: number, requestId: string, sta
   }
 }
 
+/**
+ * Emits an allowlisted, payload-free security event. Values are identifiers,
+ * counters, or stable reason codes; request bodies and credentials are never
+ * accepted by this API.
+ */
+export function recordSecurityEvent(event: SecurityEvent, fields: Record<string, string | number | boolean | undefined>) {
+  const safeFields = Object.fromEntries(
+    Object.entries(fields).filter(([key, value]) => allowedSecurityFields.has(key) && value !== undefined),
+  );
+  console.warn(JSON.stringify({ event, ...safeFields }));
+}
+
 export function getDbTelemetry() {
   const current = state();
   return {
@@ -100,6 +137,7 @@ export async function withTransactionRetry<T>(operation: (attempt: number) => Pr
       const code = error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : undefined;
       const sqlState = error && typeof error === "object" && "meta" in error && error.meta && typeof error.meta === "object" && "code" in error.meta && typeof error.meta.code === "string" ? error.meta.code : undefined;
       const retryable = code === "P2034" || sqlState === "40001" || sqlState === "40P01";
+      recordSecurityEvent("transaction_rollback", { action: operationName, reason: code ?? sqlState ?? "application_error", status: retryable ? "retryable" : "final" });
       if (!retryable || attempt >= maxRetries) throw error;
       recordTransactionRetry(operationName, attempt + 1, code ?? sqlState);
       await new Promise((resolve) => setTimeout(resolve, Math.min(250, 25 * 2 ** attempt)));

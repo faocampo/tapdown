@@ -109,4 +109,23 @@ describe("Supabase migration ordering", () => {
     expect(reconciliation).toContain("issue_blocks_issue_id_fkey");
     expect(reconciliation.toLowerCase()).not.toContain("drop table");
   });
+
+  it("binds idempotency replays, audit evidence, quotas, and bounded jobs at the database boundary", () => {
+    const migration = readFileSync(join(migrationDirectory, "20260727400000_idempotency_scope_binding.sql"), "utf8");
+    expect(migration).toContain('CREATE TYPE public."IdempotencyState"');
+    expect(migration).toContain("idempotency_keys_key_hash_key");
+    expect(migration).toContain("row_number() OVER");
+    expect(migration).toContain("legacy-collision");
+    expect(migration).toContain("curve_normalize_idempotency_envelope");
+    expect(migration).toContain("scope_payload_hash");
+    expect(migration).toContain("CREATE TABLE IF NOT EXISTS public.audit_events");
+    expect(migration).toContain("curve_reject_audit_mutation");
+    expect(migration).toContain("CREATE TABLE IF NOT EXISTS public.request_quota_buckets");
+    expect(migration).toContain("consume_request_quota");
+    expect(migration).toContain("CREATE TABLE IF NOT EXISTS public.import_jobs");
+    expect(migration).toContain("operation_budget");
+    expect(migration).toContain("cancel_requested_at");
+    expect(migration).toContain("FORCE ROW LEVEL SECURITY");
+    expect(migration.toLowerCase()).not.toContain("drop table");
+  });
 });

@@ -36,7 +36,9 @@ describe("MCP transport authentication", () => {
     }));
     expect(response.status).toBe(503);
     const payload = await response.json();
-    expect(payload).toMatchObject({ error: { code: "CONFIGURATION_INVALID", requestId: "request-mcp-config" } });
+    expect(payload).toMatchObject({ error: { code: "CONFIGURATION_INVALID" } });
+    expect(payload.error.requestId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(payload.error.requestId).not.toBe("request-mcp-config");
     expect(JSON.stringify(payload)).not.toContain("NEXT_PUBLIC_SUPABASE_URL");
     expect(createClient).not.toHaveBeenCalled();
   });
@@ -44,15 +46,12 @@ describe("MCP transport authentication", () => {
   it("returns a typed unauthenticated response when the bearer token is absent", async () => {
     const response = await handleMcpRequest(new Request("https://curve.test/api/mcp", { headers: { "x-request-id": "request-mcp-1" } }));
     expect(response.status).toBe(401);
-    expect(response.headers.get("x-request-id")).toBe("request-mcp-1");
+    expect(response.headers.get("x-request-id")).toMatch(/^[0-9a-f-]{36}$/);
+    expect(response.headers.get("x-request-id")).not.toBe("request-mcp-1");
     expect(response.headers.get("www-authenticate")).toBe("Bearer");
-    await expect(response.json()).resolves.toEqual({
-      error: {
-        code: "UNAUTHENTICATED",
-        message: "A workspace-scoped bearer token is required.",
-        requestId: "request-mcp-1",
-      },
-    });
+    const payload = await response.json();
+    expect(payload).toMatchObject({ error: { code: "UNAUTHENTICATED", message: "A workspace-scoped bearer token is required." } });
+    expect(payload.error.requestId).toBe(response.headers.get("x-request-id"));
   });
 
   it("returns the same stable denial for an invalid bearer token", async () => {
@@ -63,8 +62,9 @@ describe("MCP transport authentication", () => {
       headers: { authorization: "Bearer invalid-token", "x-request-id": "request-mcp-2" },
     }));
     expect(response.status).toBe(401);
-    await expect(response.json()).resolves.toMatchObject({
-      error: { code: "UNAUTHENTICATED", requestId: "request-mcp-2" },
-    });
+    const payload = await response.json();
+    expect(payload).toMatchObject({ error: { code: "UNAUTHENTICATED" } });
+    expect(payload.error.requestId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(payload.error.requestId).not.toBe("request-mcp-2");
   });
 });

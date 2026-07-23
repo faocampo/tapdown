@@ -5,6 +5,7 @@ import { getPrisma } from "@/lib/db";
 import { setDbRequestContext } from "@/lib/db-context";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 import { findValidIdempotencyReplay, idempotencyRetentionUntil } from "@/lib/idempotency";
+import { enforceIntegrationRequestQuota } from "@/lib/request-quota";
 import { extractSlackDemandTitle } from "./demand-signal";
 
 type WebhookInput = { provider: "gitlab" | "slack"; workspaceId: string; providerEventId: string; payload: unknown; normalized: Record<string, unknown>; requestId: string; verificationResult?: string };
@@ -29,6 +30,7 @@ export async function persistWebhookEvent(input: WebhookInput) {
   return prisma.$transaction(async (tx) => {
     const integration = await tx.integration.findFirst({ where: { workspaceId: input.workspaceId, provider: input.provider, status: "active" }, select: { id: true } });
     if (!integration) unavailable(`No active ${input.provider} integration is configured for this workspace.`);
+    await enforceIntegrationRequestQuota(tx, input.workspaceId, integration.id, Number(process.env.CURVE_INTEGRATION_REQUESTS_PER_MINUTE ?? 1_200));
     const existing = await tx.webhookEvent.findUnique({ where: { integrationId_providerEventId: { integrationId: integration.id, providerEventId: input.providerEventId } } });
     if (existing) {
       if (existing.payloadHash !== payloadHash) throw Object.assign(new Error("A provider event ID was received with a different payload."), { code: "CONFLICT", details: { providerEventId: input.providerEventId } });

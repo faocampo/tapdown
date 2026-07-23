@@ -14,7 +14,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ id
     const actor = await resolveActor();
     const { id: issueId } = await context.params;
     const { body } = commentSchema.parse(await request.json());
-    const commandKey = scopedIdempotencyKey(rawKey, { actorId: actor.userId, workspaceId: actor.workspaceId, action: "issue.comment", resourceId: issueId, payload: { issueId, body } });
+    const commandKey = scopedIdempotencyKey(rawKey, { actorId: actor.userId, workspaceId: actor.workspaceId, action: "issue.comment", resourceId: issueId, payload: { issueId, body }, responseStatus: 201 });
     const comment = await workRuntime.addComment(actor, issueId, body, commandKey);
     return NextResponse.json({ data: comment, requestId: id }, { status: 201, headers: { "x-request-id": id } });
   }, id);

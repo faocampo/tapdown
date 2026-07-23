@@ -3,15 +3,18 @@ import { getPrisma } from "@/lib/db";
 import { setDbRequestContext } from "@/lib/db-context";
 import { createSupabaseServerClient } from "./server";
 import { resolveActor, resolveActorFromAuthenticatedUser } from "./actor";
+import { enforceActorRequestQuotas } from "@/lib/request-quota";
 
 vi.mock("@/lib/db", () => ({ getPrisma: vi.fn() }));
 vi.mock("@/lib/db-context", () => ({ setDbRequestContext: vi.fn() }));
 vi.mock("./server", () => ({ createSupabaseServerClient: vi.fn() }));
+vi.mock("@/lib/request-quota", () => ({ enforceActorRequestQuotas: vi.fn(), enforceDemoActorRequestQuotas: vi.fn() }));
 vi.mock("@/lib/env", () => ({ getWebRuntimeEnvironment: vi.fn(() => ({ CURVE_DEMO_MODE: false, KANBAN_PERSISTENCE_MODE: "postgres" })) }));
 
 const getPrismaMock = vi.mocked(getPrisma);
 const setContextMock = vi.mocked(setDbRequestContext);
 const createClientMock = vi.mocked(createSupabaseServerClient);
+const quotaMock = vi.mocked(enforceActorRequestQuotas);
 const originalPersistenceMode = process.env.KANBAN_PERSISTENCE_MODE;
 
 describe("authenticated actor resolution", () => {
@@ -20,6 +23,7 @@ describe("authenticated actor resolution", () => {
     getPrismaMock.mockReset();
     setContextMock.mockReset();
     createClientMock.mockReset();
+    quotaMock.mockReset();
   });
 
   afterEach(() => {
@@ -71,6 +75,7 @@ describe("authenticated actor resolution", () => {
       teamIds: ["team-managed", "team-member"],
       teamRoles: { "team-managed": "manager", "team-member": "member" },
     });
+    expect(quotaMock).toHaveBeenCalledWith(expect.anything(), actor, { user: undefined, workspace: undefined });
   });
 
   it("rejects suspended or cross-workspace-inactive membership before resource access", async () => {
