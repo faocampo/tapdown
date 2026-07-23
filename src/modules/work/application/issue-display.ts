@@ -1,0 +1,27 @@
+import type { FilterAst } from "./filter";
+
+type SortableIssue = { id: string; identifier: string; title: string; priority: "urgent" | "high" | "medium" | "low" | "none"; createdAt: string; updatedAt: string; dueDate?: string | null };
+
+const priorityOrder: Record<SortableIssue["priority"], number> = { urgent: 0, high: 1, medium: 2, low: 3, none: 4 };
+
+function comparable(issue: SortableIssue, field: string) {
+  if (field === "priority") return priorityOrder[issue.priority];
+  if (field === "title") return issue.title.toLocaleLowerCase();
+  if (field === "dueDate") return issue.dueDate ? new Date(issue.dueDate).getTime() : Number.POSITIVE_INFINITY;
+  if (field === "createdAt" || field === "updatedAt") return new Date(issue[field]).getTime();
+  return undefined;
+}
+
+export function sortIssues<T extends SortableIssue>(issues: T[], sort: FilterAst["sort"]) {
+  if (!sort.length) return issues;
+  return [...issues].sort((left, right) => {
+    for (const definition of sort) {
+      const leftValue = comparable(left, definition.field);
+      const rightValue = comparable(right, definition.field);
+      if (leftValue === undefined || rightValue === undefined || leftValue === rightValue) continue;
+      const comparison = typeof leftValue === "string" && typeof rightValue === "string" ? leftValue.localeCompare(rightValue) : Number(leftValue) - Number(rightValue);
+      if (comparison) return definition.direction === "desc" ? -comparison : comparison;
+    }
+    return left.identifier.localeCompare(right.identifier) || left.id.localeCompare(right.id);
+  });
+}
