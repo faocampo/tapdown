@@ -5,6 +5,7 @@ import { recordRequestDuration } from "@/lib/observability";
 
 export type ApiErrorCode =
   | "UNAUTHENTICATED" | "FORBIDDEN" | "NOT_FOUND" | "VALIDATION_FAILED" | "CONFLICT" | "RATE_LIMITED" | "INTERNAL_ERROR" | "CONFIGURATION_INVALID"
+  | "PAYLOAD_TOO_LARGE"
   | "WIP_LIMIT_EXCEEDED" | "KANBAN_POLICY_INVALID" | "KANBAN_POLICY_NOT_ACTIVE" | "OVERRIDE_REASON_REQUIRED"
   | "FLOW_VERSION_CONFLICT" | "SLE_NOT_CONFIGURED" | "INSUFFICIENT_FLOW_HISTORY";
 
@@ -30,6 +31,42 @@ export function idempotencyKeyHash(rawKey: string) {
   return createHash("sha256").update(rawKey).digest("hex");
 }
 
+export class ApiPayloadTooLargeError extends Error {
+  readonly code = "PAYLOAD_TOO_LARGE" as const;
+  readonly details: { maxBytes: number };
+
+  constructor(maxBytes: number) {
+    super(`The request body exceeds the ${maxBytes}-byte limit.`);
+    this.name = "ApiPayloadTooLargeError";
+    this.details = { maxBytes };
+  }
+}
+
+/** Read a request body with a byte ceiling before JSON parsing or signature work. */
+export async function readRequestBody(request: Request, maxBytes: number) {
+  const declaredLength = request.headers.get("content-length");
+  if (declaredLength && Number.isFinite(Number(declaredLength)) && Number(declaredLength) > maxBytes) throw new ApiPayloadTooLargeError(maxBytes);
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      total += next.value.byteLength;
+      if (total > maxBytes) throw new ApiPayloadTooLargeError(maxBytes);
+      chunks.push(next.value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
+  return new TextDecoder().decode(body);
+}
+
 export async function withApiErrorBoundary(handler: () => Promise<NextResponse>, id: string) {
   const startedAt = performance.now();
   try {
@@ -42,7 +79,7 @@ export async function withApiErrorBoundary(handler: () => Promise<NextResponse>,
     if (error instanceof ZodError) { const response = apiError("VALIDATION_FAILED", "Request validation failed.", 422, id, error.flatten()); recordRequestDuration(performance.now() - startedAt, id, response.status); return response; }
     if (error && typeof error === "object" && "code" in error && typeof error.code === "string") {
       const code = error.code as ApiErrorCode;
-      const status = code === "UNAUTHENTICATED" ? 401 : code === "FORBIDDEN" ? 403 : code === "CONFIGURATION_INVALID" ? 503 : code === "RATE_LIMITED" ? 429 : code === "FLOW_VERSION_CONFLICT" || code === "CONFLICT" ? 409 : code === "WIP_LIMIT_EXCEEDED" ? 422 : code === "KANBAN_POLICY_NOT_ACTIVE" || code === "NOT_FOUND" ? 404 : 422;
+      const status = code === "UNAUTHENTICATED" ? 401 : code === "FORBIDDEN" ? 403 : code === "CONFIGURATION_INVALID" ? 503 : code === "RATE_LIMITED" ? 429 : code === "PAYLOAD_TOO_LARGE" ? 413 : code === "FLOW_VERSION_CONFLICT" || code === "CONFLICT" ? 409 : code === "WIP_LIMIT_EXCEEDED" ? 422 : code === "KANBAN_POLICY_NOT_ACTIVE" || code === "NOT_FOUND" ? 404 : 422;
       const response = apiError(code, error instanceof Error ? error.message : "The request could not be completed.", status, id, "details" in error ? error.details : undefined); recordRequestDuration(performance.now() - startedAt, id, response.status); return response;
     }
     console.error(JSON.stringify({ level: "error", request_id: id, event: "api_request_failed", error: error instanceof Error ? error.message : "Unknown error" }));

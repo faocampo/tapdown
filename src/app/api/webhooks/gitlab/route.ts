@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { apiError, requestId } from "@/lib/api";
+import { apiError, readRequestBody, requestId } from "@/lib/api";
 import { extractIssueIdentifiers } from "@/modules/work/domain/rules";
 import { verifyGitLabToken } from "@/modules/integrations/signatures";
 import { normalizeGitLabWebhook, persistWebhookEvent } from "@/modules/integrations/webhook-runtime";
@@ -7,8 +7,9 @@ import { normalizeGitLabWebhook, persistWebhookEvent } from "@/modules/integrati
 export async function POST(request: NextRequest) {
   const id = requestId(request.headers);
   if (!verifyGitLabToken(request.headers.get("x-gitlab-token"), process.env.GITLAB_WEBHOOK_SECRET)) return apiError("FORBIDDEN", "Webhook signature is invalid.", 403, id);
-  const body = await request.text();
-  if (body.length > 1_048_576) return apiError("VALIDATION_FAILED", "Webhook body exceeds the 1 MiB limit.", 413, id);
+  let body: string;
+  try { body = await readRequestBody(request, 1_048_576); }
+  catch (error) { if (error && typeof error === "object" && "code" in error && error.code === "PAYLOAD_TOO_LARGE") return apiError("PAYLOAD_TOO_LARGE", "Webhook body exceeds the 1 MiB limit.", 413, id); throw error; }
   let payload: Record<string, unknown>;
   try { payload = JSON.parse(body) as Record<string, unknown>; } catch { return apiError("VALIDATION_FAILED", "Webhook body is not valid JSON.", 422, id); }
   const providerEventId = request.headers.get("x-gitlab-event-uuid") ?? crypto.randomUUID();
