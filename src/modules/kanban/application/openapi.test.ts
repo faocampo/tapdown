@@ -12,7 +12,8 @@ describe("Kanban OpenAPI contract", () => {
     expect(document.paths["/api/v1/kanban/forecasts/{id}"]).toEqual(expect.objectContaining({ get: expect.any(Object) }));
     expect(document.components.schemas).toHaveProperty("FlowMetricsResponse");
     expect(document.components.schemas).toHaveProperty("KanbanBoardQuery");
-    expect(document.paths["/api/v1/teams/{teamId}/flow-metrics"]).toEqual(expect.objectContaining({ get: expect.any(Object) }));
+    expect(document.paths["/api/v1/teams/{teamId}/flow-metrics"]).toMatchObject({ get: { parameters: expect.arrayContaining([expect.objectContaining({ name: "filter" })]) } });
+    expect(document.paths["/api/v1/teams/{teamId}/kanban-board"]).toMatchObject({ get: { parameters: expect.arrayContaining([expect.objectContaining({ name: "filter" })]) } });
   });
 
   it("publishes customer evidence query and mutation contracts", () => {
