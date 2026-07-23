@@ -1,5 +1,6 @@
 import { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/lib/db";
+import { setDbRequestContext } from "@/lib/db-context";
 import { processJob, type Job, type JobContext } from "./index";
 import { bucketDate } from "@/modules/kanban/domain/metrics";
 
@@ -85,6 +86,10 @@ export async function pollOutboxOnce(workerId: string, batchSize = 50) {
   const prisma = getPrisma();
   const events = await prisma.$queryRaw<ClaimedEvent[]>(Prisma.sql`select * from public.claim_outbox_events(${workerId}, ${batchSize}, 30)`);
   for (const event of events) {
+    // Worker claims are set from the server-owned outbox row, never from a
+    // browser payload. The workspace claim is retained for the full job and
+    // cleared by the pooled connection wrapper after each transaction.
+    setDbRequestContext({ workspaceId: event.workspace_id });
     const context: JobContext = {
       log: (payload) => console.info(JSON.stringify({ ...payload, worker_id: workerId })),
       markCompleted: async (id) => { await prisma.outboxEvent.update({ where: { id }, data: { status: "completed", processedAt: new Date(), leasedUntil: null } }); },

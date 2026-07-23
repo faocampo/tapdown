@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/lib/db";
+import { setDbRequestContext } from "@/lib/db-context";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 
 type WebhookInput = { provider: "gitlab" | "slack"; workspaceId: string; providerEventId: string; payload: unknown; normalized: Record<string, unknown>; requestId: string; verificationResult?: string };
@@ -53,6 +54,7 @@ export async function listIntegrationHealth(actor: TransitionActor) {
 
 export async function resolveSlackActor(workspaceId: string, slackUserId: string, slackTeamId?: string): Promise<TransitionActor> {
   if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") throw Object.assign(new Error("Slack action identity mapping requires Postgres persistence."), { code: "CONFIGURATION_INVALID" });
+  setDbRequestContext({ workspaceId });
   const prisma = getPrisma();
   const integration = await prisma.integration.findFirst({ where: { workspaceId, provider: "slack", status: "active" }, select: { config: true } });
   const config = integration?.config && typeof integration.config === "object" && !Array.isArray(integration.config) ? integration.config as Record<string, unknown> : {};
@@ -62,6 +64,7 @@ export async function resolveSlackActor(workspaceId: string, slackUserId: string
   if (!userId) throw Object.assign(new Error("The Slack user is not mapped to an active Curve workspace member."), { code: "FORBIDDEN" });
   const membership = await prisma.membership.findFirst({ where: { workspaceId, userId, status: "active" }, select: { userId: true, role: true } });
   if (!membership) throw Object.assign(new Error("The Slack user is not an active Curve workspace member."), { code: "FORBIDDEN" });
+  setDbRequestContext({ userId: membership.userId, workspaceId });
   const teamMemberships = await prisma.teamMembership.findMany({ where: { userId: membership.userId, team: { workspaceId } }, select: { teamId: true, role: true } });
   return { userId: membership.userId, workspaceId, role: membership.role, teamIds: teamMemberships.map((entry) => entry.teamId), teamRoles: Object.fromEntries(teamMemberships.map((entry) => [entry.teamId, entry.role])) };
 }

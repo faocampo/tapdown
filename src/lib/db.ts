@@ -3,6 +3,7 @@ import { Pool } from "pg";
 import { PrismaClient } from "@/generated/prisma/client";
 import { databaseUrlForRole, getRuntimeEnvironment } from "@/lib/env";
 import { queryHash, recordDbPoolError, recordDbQuery, recordPoolSnapshot } from "@/lib/observability";
+import { wrapPoolClientForRls } from "@/lib/db-context";
 
 declare global { var __curvePrisma: PrismaClient | undefined }
 declare global { var __curvePool: Pool | undefined }
@@ -27,6 +28,7 @@ export function getPrisma() {
   const samplePool = () => recordPoolSnapshot({ total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount, max: pool.options.max ?? environment.DB_POOL_MAX });
   pool.on("error", recordDbPoolError);
   pool.on("connect", samplePool);
+  pool.on("connect", (client) => wrapPoolClientForRls(client));
   pool.on("acquire", samplePool);
   pool.on("remove", samplePool);
   const client = new PrismaClient({

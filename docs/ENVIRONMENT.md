@@ -8,7 +8,7 @@ Curve promotes the same immutable container from staging to production. Each env
 | --- | --- | --- | --- |
 | `NEXT_PUBLIC_SUPABASE_URL` | Browser-safe | Platform | When the Supabase project changes |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Browser-safe, RLS-protected | Platform | Supabase key rotation |
-| `DATABASE_URL`, `DIRECT_URL` | Server only | Database | Quarterly and after exposure |
+| `DATABASE_URL_WEB`, `DATABASE_URL_WORKER`, `DATABASE_URL_MIGRATION`, `DIRECT_URL` | Server only | Database; web/worker URLs use non-owner roles | Quarterly and after exposure |
 | `CURVE_RUNTIME_ROLE` | Server and worker | Connection application identity (`web`, `worker`, or `migration`) | When process topology changes |
 | `DB_POOL_MAX`, `DB_POOL_IDLE_TIMEOUT_MS`, `DB_POOL_CONNECTION_TIMEOUT_MS` | Server and worker | PostgreSQL pool bounds and connection timeouts | On capacity changes |
 | `DB_TRANSACTION_MAX_WAIT_MS`, `DB_TRANSACTION_TIMEOUT_MS`, `DB_TRANSACTION_RETRY_LIMIT` | Server and worker | Transaction budgets and serialization retry policy | On contention changes |
@@ -25,6 +25,12 @@ Curve promotes the same immutable container from staging to production. Each env
 | `KANBAN_FLOW_ENABLED`, `KANBAN_WIP_ENFORCEMENT_ENABLED` | Server only | Product operations | Controlled rollout |
 
 Production secrets are injected from AWS Secrets Manager. They never enter images, browser bundles, source control, logs, or build arguments.
+
+## Runtime database roles and RLS claims
+
+`DATABASE_URL_WEB` and `DATABASE_URL_WORKER` must use login roles that are not table owners and do not have `BYPASSRLS`. `DATABASE_URL_MIGRATION`/`DIRECT_URL` is reserved for schema changes. The deployment must provision the `curve-web` and `curve-worker` roles (or the underscore equivalents) with only the required schema/table/sequence privileges before applying the runtime RLS migration.
+
+For every authenticated web request, Curve sets the actor and active workspace claims on the same pooled PostgreSQL connection before Prisma evaluates a query. Worker claims come from the server-owned outbox workspace ID. The migration grants the claim/helper functions and creates workspace policies for whichever supported runtime role names exist; absent roles are not silently created. A role without a valid claim sees no tenant rows.
 
 ## Release order
 

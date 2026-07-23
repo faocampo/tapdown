@@ -22,6 +22,20 @@ describe("Supabase migration ordering", () => {
     expect(sql).toContain("REVOKE ALL ON FUNCTION public.current_workspace_id() FROM PUBLIC, anon");
   });
 
+  it("defines the trusted runtime claim bridge after the base helpers", () => {
+    const files = readdirSync(migrationDirectory).filter((file) => file.endsWith(".sql")).sort();
+    const runtimeFile = "20260725100000_runtime_rls_context.sql";
+    expect(files.indexOf(runtimeFile)).toBeGreaterThan(files.indexOf("20260721000000_rls_context_helpers.sql"));
+    const sql = readFileSync(join(migrationDirectory, runtimeFile), "utf8");
+    expect(sql).toContain("current_actor_id");
+    expect(sql).toContain("request.workspace_id");
+    expect(sql).toContain("request.jwt.claim.sub");
+    expect(sql).toContain("curve_web");
+    expect(sql).toContain("curve_worker");
+    expect(sql).toContain("for all to %I");
+    expect(sql).toContain("current_workspace_id()");
+  });
+
   it("uses entity-specific visibility policies for sensitive workspace records", () => {
     const sql = readFileSync(join(migrationDirectory, "20260723150000_entity_scoped_rls.sql"), "utf8");
     expect(sql).toContain("curve_has_team_access");

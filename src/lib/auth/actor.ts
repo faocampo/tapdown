@@ -2,6 +2,7 @@ import { createSupabaseServerClient } from "./server";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 import { getPrisma } from "@/lib/db";
 import { getRuntimeEnvironment } from "@/lib/env";
+import { setDbRequestContext } from "@/lib/db-context";
 
 export async function resolveActor(): Promise<TransitionActor> {
   const environment = getRuntimeEnvironment();
@@ -26,6 +27,10 @@ export async function resolveActorFromAuthenticatedUser(user: { id: string; app_
     authorizationError.code = "FORBIDDEN";
     throw authorizationError;
   }
+  // Prisma runs through a least-privileged pooled role. Set the trusted
+  // request claims before membership lookup so PostgreSQL RLS evaluates this
+  // request as the authenticated Supabase actor on the same connection.
+  setDbRequestContext({ userId: user.id, workspaceId: metadata.workspace_id });
   if (process.env.KANBAN_PERSISTENCE_MODE === "postgres") {
     const prisma = getPrisma();
     const membership = await prisma.membership.findUnique({ where: { workspaceId_userId: { workspaceId: metadata.workspace_id, userId: user.id } } });
