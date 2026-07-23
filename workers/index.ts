@@ -142,7 +142,23 @@ const handlers: Record<string, (job: Job, context: JobContext) => Promise<void>>
   "progress.recalculate": async (job, context) => context.log({ event: "progress_recalculation_requested", workspace_id: job.workspaceId, job_id: job.id }),
   "search.index": async (job, context) => context.log({ event: "search_index_requested", workspace_id: job.workspaceId, job_id: job.id }),
   "saved_view.created": async (job, context) => context.log({ event: "saved_view_created", workspace_id: job.workspaceId, job_id: job.id }),
-  "saved_view.updated": async (job, context) => context.log({ event: "saved_view_updated", workspace_id: job.workspaceId, job_id: job.id }),
+  "saved_view.updated": async (job, context) => {
+    context.log({ event: "saved_view_updated", workspace_id: job.workspaceId, job_id: job.id });
+    if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") return;
+    const viewId = (job.payload as { viewId?: string }).viewId;
+    if (!viewId) throw new Error("A saved view id is required for subscription delivery.");
+    const { getPrisma } = await import("@/lib/db");
+    const prisma = getPrisma();
+    const [view, subscriptions] = await Promise.all([
+      prisma.savedView.findFirst({ where: { id: viewId, workspaceId: job.workspaceId }, select: { id: true, name: true, teamId: true } }),
+      prisma.notificationPreference.findMany({ where: { workspaceId: job.workspaceId, scopeType: "view", scopeId: viewId, outcome: "view_updates", channel: "in_app", enabled: true }, select: { userId: true } }),
+    ]);
+    if (!view) return;
+    await prisma.kanbanNotification.createMany({
+      data: subscriptions.map((subscription) => ({ workspaceId: job.workspaceId, teamId: view.teamId, recipientId: subscription.userId, type: "saved_view_updated", title: `${view.name} was updated`, body: "A saved view you follow has new definition or visibility changes.", actionUrl: `/w/curve/issues?view=${view.id}`, deduplicationKey: `saved-view-updated:${job.id}:${subscription.userId}` })),
+      skipDuplicates: true,
+    });
+  },
   "issue.created": async (job, context) => context.log({ event: "issue_arrival_projected", workspace_id: job.workspaceId, job_id: job.id }),
   "gitlab.event": async (job, context) => context.log({ event: "gitlab_event_processing", workspace_id: job.workspaceId, job_id: job.id }),
   "slack.delivery": async (job, context) => context.log({ event: "slack_delivery_processing", workspace_id: job.workspaceId, job_id: job.id }),

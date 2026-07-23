@@ -56,6 +56,8 @@ describe("Kanban OpenAPI contract", () => {
     const document = curveOpenApiDocument();
     expect(document.paths["/api/v1/kanban/notification-preferences"]).toEqual(expect.objectContaining({ get: expect.any(Object), patch: expect.any(Object) }));
     expect(document.components.schemas).toHaveProperty("NotificationPreferenceInput");
+    const preference = document.components.schemas.NotificationPreferenceInput as { properties?: { outcome?: { enum?: string[] } } };
+    expect(preference.properties?.outcome?.enum).toContain("view_updates");
   });
 
   it("publishes the HTML and PDF report preview format", () => {

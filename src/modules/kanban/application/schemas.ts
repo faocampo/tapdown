@@ -70,7 +70,7 @@ export const experimentSchema = z.object({
 export const notificationPreferenceSchema = z.object({
   scopeType: z.enum(["user", "team", "view"]),
   scopeId: z.string().uuid().optional(),
-  outcome: z.enum(["sle_warning", "sle_breach", "wip_violation", "fixed_date_risk", "bottleneck", "blocker_escalation", "stale_work", "review_reminder", "report_delivery"]),
+  outcome: z.enum(["sle_warning", "sle_breach", "wip_violation", "fixed_date_risk", "bottleneck", "blocker_escalation", "stale_work", "review_reminder", "report_delivery", "view_updates"]),
   channel: z.enum(["in_app", "slack", "email"]),
   enabled: z.boolean(),
 }).superRefine((value, context) => {

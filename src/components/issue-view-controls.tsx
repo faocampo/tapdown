@@ -1,13 +1,14 @@
 "use client";
 
 import { useMemo, useState, useEffect } from "react";
-import { Filter, Save, SlidersHorizontal, X } from "lucide-react";
+import { Bell, BellOff, Filter, Save, SlidersHorizontal, X } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { filterAstSchema, parseFilterAst, serializeFilterAst, type FilterAst } from "@/modules/work/application/filter";
 import type { Team, WorkflowState } from "@/modules/work/domain/types";
 
 type SavedView = { id: string; name: string; definition: unknown; visibility: "private" | "team" | "workspace"; isFavorite: boolean; version: number };
+type ViewPreference = { scopeType: string; scopeId?: string | null; outcome: string; channel: string; enabled: boolean };
 
 type Props = {
   workspaceId: string;
@@ -56,6 +57,7 @@ export function IssueViewControls({ workspaceId, teams, states, announce }: Prop
   const [displayOpen, setDisplayOpen] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
   const [views, setViews] = useState<SavedView[]>([]);
+  const [viewPreferences, setViewPreferences] = useState<ViewPreference[]>([]);
   const [viewName, setViewName] = useState("");
   const [visibility, setVisibility] = useState<"private" | "team" | "workspace">("private");
   const [teamId, setTeamId] = useState(() => predicateValue(ast, "teamId"));
@@ -65,13 +67,17 @@ export function IssueViewControls({ workspaceId, teams, states, announce }: Prop
 
   useEffect(() => {
     let active = true;
-    void fetch("/api/v1/views?entity=issue", { cache: "no-store" }).then(async (response) => {
-      if (!response.ok) return;
-      const body = await response.json() as { data?: SavedView[] };
-      if (active) setViews(body.data ?? []);
+    void Promise.all([fetch("/api/v1/views?entity=issue", { cache: "no-store" }), fetch("/api/v1/kanban/notification-preferences", { cache: "no-store" })]).then(async ([viewsResponse, preferencesResponse]) => {
+      if (!viewsResponse.ok || !preferencesResponse.ok) return;
+      const [viewsBody, preferencesBody] = await Promise.all([viewsResponse.json(), preferencesResponse.json()]) as [{ data?: SavedView[] }, { data?: ViewPreference[] }];
+      if (active) { setViews(viewsBody.data ?? []); setViewPreferences(preferencesBody.data ?? []); }
     }).catch(() => undefined);
     return () => { active = false; };
   }, []);
+
+  const selectedViewId = params.get("view");
+  const selectedView = views.find((view) => view.id === selectedViewId);
+  const followingSelectedView = Boolean(selectedViewId && viewPreferences.some((preference) => preference.scopeType === "view" && preference.scopeId === selectedViewId && preference.outcome === "view_updates" && preference.channel === "in_app" && preference.enabled));
 
   const replaceAst = (nextAst: FilterAst, extras: { view?: string; clearView?: boolean } = {}) => {
     const next = new URLSearchParams(params.toString());
@@ -117,12 +123,23 @@ export function IssueViewControls({ workspaceId, teams, states, announce }: Prop
     } catch { announce("This saved view is invalid and needs manager review."); }
   };
 
+  const toggleFollow = async () => {
+    if (!selectedViewId) return;
+    const enabled = !followingSelectedView;
+    const response = await fetch("/api/v1/kanban/notification-preferences", { method: "PATCH", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ scopeType: "view", scopeId: selectedViewId, outcome: "view_updates", channel: "in_app", enabled }) });
+    const body = await response.json() as { data?: ViewPreference; error?: { message?: string } };
+    if (!response.ok || !body.data) { announce(body.error?.message ?? "The view subscription could not be updated."); return; }
+    setViewPreferences((current) => [...current.filter((preference) => !(preference.scopeType === "view" && preference.scopeId === selectedViewId && preference.outcome === "view_updates" && preference.channel === "in_app")), body.data!]);
+    announce(enabled ? `Following “${selectedView?.name ?? "saved view"}”.` : `Unfollowed “${selectedView?.name ?? "saved view"}”.`);
+  };
+
   return <>
     <div className="toolbar" aria-label="Issue view controls">
       <Button variant="ghost" size="sm" onClick={() => setFilterOpen((current) => !current)} aria-expanded={filterOpen}><Filter size={13} /> Filter{ast.predicates.length ? ` · ${ast.predicates.length}` : ""}</Button>
       <Button variant="ghost" size="sm" onClick={() => setDisplayOpen((current) => !current)} aria-expanded={displayOpen}><SlidersHorizontal size={13} /> Display</Button>
       <select className="field" aria-label="Saved issue view" value={params.get("view") ?? ""} onChange={(event) => loadView(event.target.value)} style={{ height: 30, maxWidth: 190, fontSize: 11 }}><option value="">Saved views</option>{views.map((view) => <option value={view.id} key={view.id}>{view.isFavorite ? "★ " : ""}{view.name}</option>)}</select>
       <Button variant="ghost" size="sm" onClick={() => setSaveOpen(true)}><Save size={13} /> Save view</Button>
+      {selectedView && <Button variant="ghost" size="sm" onClick={() => void toggleFollow()} aria-pressed={followingSelectedView}>{followingSelectedView ? <BellOff size={13} /> : <Bell size={13} />}{followingSelectedView ? "Unfollow" : "Follow"}</Button>}
       {ast.scope.teamId && <button className="filter-chip" onClick={() => { const next = { ...ast, scope: { workspaceId } }; replaceAst(next, { clearView: true }); }}>Team filter <X size={11} /></button>}
       {ast.predicates.filter((predicate) => predicate.field !== "teamId").map((predicate) => <span className="filter-chip" key={predicate.field}>{predicate.field}: {String(predicate.value)} <button type="button" aria-label={`Remove ${predicate.field} filter`} onClick={() => { const next = { ...ast, predicates: ast.predicates.filter((candidate) => candidate.field !== predicate.field) }; replaceAst(next, { clearView: true }); }}><X size={11} /></button></span>)}
     </div>
