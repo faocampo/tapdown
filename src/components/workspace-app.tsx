@@ -72,6 +72,7 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [undoCommand, setUndoCommand] = useState<{ id: string; label: string } | null>(null);
   const issueTriggerRef = useRef<HTMLElement | null>(null);
@@ -176,18 +177,21 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const hotkey = resolveWorkspaceHotkey(event, hotkeySequenceRef.current);
-      hotkeySequenceRef.current = hotkey.nextSequence;
-      if (hotkey.command) event.preventDefault();
-      if (hotkey.command === "create-issue") setCreateOpen(true);
-      if (hotkey.command === "open-search") setSearchOpen(true);
-      if (hotkey.command === "go-to-issues") router.push(`/w/${workspace.slug}/issues`);
-      if (hotkey.command === "go-to-roadmap") router.push(`/w/${workspace.slug}/roadmap`);
-      if (event.key === "Escape") { setCreateOpen(false); setSearchOpen(false); closeIssue(); }
+      if (!shortcutHelpOpen) {
+        const hotkey = resolveWorkspaceHotkey(event, hotkeySequenceRef.current);
+        hotkeySequenceRef.current = hotkey.nextSequence;
+        if (hotkey.command) event.preventDefault();
+        if (hotkey.command === "create-issue") setCreateOpen(true);
+        if (hotkey.command === "open-search") setSearchOpen(true);
+        if (hotkey.command === "go-to-issues") router.push(`/w/${workspace.slug}/issues`);
+        if (hotkey.command === "go-to-roadmap") router.push(`/w/${workspace.slug}/roadmap`);
+        if (hotkey.command === "open-shortcut-help") setShortcutHelpOpen(true);
+      }
+      if (event.key === "Escape") { setCreateOpen(false); setSearchOpen(false); setShortcutHelpOpen(false); closeIssue(); }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [closeIssue, router, workspace.slug]);
+  }, [closeIssue, router, shortcutHelpOpen, workspace.slug]);
 
   const executeWorkspaceAction = async (actionId: string, input: unknown, resource: { teamId?: string; id?: string } = {}) => {
     const response = await fetch("/api/v1/actions", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ actionId, input, resource }) });
@@ -299,7 +303,7 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
 
   return (
     <div className={`app-shell${sidebarCollapsed ? " collapsed" : ""}`}>
-      <Sidebar section={section} teams={workspaceTeams} currentUser={currentUser} workspace={workspace} collapsed={sidebarCollapsed} onToggle={() => setSidebarCollapsed((current) => !current)} />
+      <Sidebar section={section} teams={workspaceTeams} currentUser={currentUser} workspace={workspace} collapsed={sidebarCollapsed} onToggle={() => setSidebarCollapsed((current) => !current)} onOpenShortcuts={() => setShortcutHelpOpen(true)} />
       <div className="main-shell">
         <header className="topbar">
           <div className="breadcrumbs"><span>Curve</span><ChevronRight size={12} /><strong>{title}</strong></div>
@@ -324,13 +328,14 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
       </div>
       {createOpen && <CreateIssueDialog teams={workspaceTeams} onClose={() => setCreateOpen(false)} onCreate={addIssue} />}
       {searchOpen && <SearchDialog issues={issues} teams={workspaceTeams} states={workflowStates} actions={actions} onClose={() => setSearchOpen(false)} onSelect={(issue) => { setSearchOpen(false); selectIssue(issue); }} onAction={(action) => void handleAction(action)} />}
+      {shortcutHelpOpen && <ShortcutHelpDialog onClose={() => setShortcutHelpOpen(false)} />}
       {selectedIssue && <IssueDrawer key={selectedIssue.id} issue={selectedIssue} teams={workspaceTeams} workflows={workspaceWorkflows} projects={workspaceProjects} states={workflowStates} currentUser={currentUser} workspaceSlug={workspace.slug} onClose={closeIssue} onStateChange={updateIssueState} onUpdate={updateIssue} onComment={addComment} announce={announce} />}
       {toast && <div className="toast" role="status"><Check size={13} style={{ display: "inline", marginRight: 7 }} />{toast}{undoCommand && <button type="button" aria-label={`Undo ${undoCommand.label}`} onClick={() => void undoLatestAction()} style={{ marginLeft: 12, border: 0, background: "transparent", color: "var(--accent)", fontWeight: 700, cursor: "pointer" }}>Undo</button>}</div>}
     </div>
   );
 }
 
-function Sidebar({ section, teams, currentUser, workspace, collapsed, onToggle }: { section: string; teams: Team[]; currentUser: CurrentUser; workspace: { name: string; slug: string }; collapsed: boolean; onToggle: () => void }) {
+function Sidebar({ section, teams, currentUser, workspace, collapsed, onToggle, onOpenShortcuts }: { section: string; teams: Team[]; currentUser: CurrentUser; workspace: { name: string; slug: string }; collapsed: boolean; onToggle: () => void; onOpenShortcuts: () => void }) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   return (
     <aside className="sidebar" aria-label="Workspace navigation">
@@ -346,11 +351,25 @@ function Sidebar({ section, teams, currentUser, workspace, collapsed, onToggle }
       <div className="sidebar-bottom">
         <Link href={`/w/${workspace.slug}/settings`} className={`nav-item ${section === "settings" ? "active" : ""}`}><Settings size={15} /><span>Settings</span></Link>
         <button className="nav-item" style={{ border: 0, width: "100%", background: "transparent" }} onClick={onToggle} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>{collapsed ? <ChevronRight size={15} /> : <ChevronLeft size={15} />}<span>{collapsed ? "Expand" : "Collapse"}</span></button>
-        <button className="nav-item" style={{ border: 0, width: "100%", background: "transparent" }}><Command size={15} /><span>Keyboard shortcuts</span><kbd>?</kbd></button>
+        <button className="nav-item" style={{ border: 0, width: "100%", background: "transparent" }} onClick={onOpenShortcuts}><Command size={15} /><span>Keyboard shortcuts</span><kbd>?</kbd></button>
         <div className="sidebar-profile"><span className="avatar" style={{ margin: 0, background: currentUser.color }}>{currentUser.initials}</span><div className="profile-text"><strong>{currentUser.name}</strong><span>Authenticated workspace member</span></div><MoreHorizontal size={14} color="#777780" /></div>
       </div>
     </aside>
   );
+}
+
+function ShortcutHelpDialog({ onClose }: { onClose: () => void }) {
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => closeButton.current?.focus(), []);
+  const shortcuts = [
+    { keys: "C", action: "Create a new issue" },
+    { keys: "⌘K or Ctrl+K", action: "Search workspace and actions" },
+    { keys: "/", action: "Search workspace and actions" },
+    { keys: "G then I", action: "Open Issues" },
+    { keys: "G then R", action: "Open Roadmap" },
+    { keys: "Esc", action: "Close the current dialog or drawer" },
+  ];
+  return <div className="overlay" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="keyboard-shortcuts-title"><header className="modal-header"><Command size={16} /><h2 id="keyboard-shortcuts-title">Keyboard shortcuts</h2><button ref={closeButton} type="button" className="icon-button" onClick={onClose} aria-label="Close keyboard shortcuts"><X size={16} /></button></header><div className="modal-body"><p className="property-hint">Workspace commands are inactive while you are typing in a field or editable area.</p><dl style={{ display: "grid", gridTemplateColumns: "minmax(130px, auto) 1fr", gap: "10px 16px", margin: "16px 0 0" }}>{shortcuts.map((shortcut) => <div style={{ display: "contents" }} key={shortcut.keys}><dt><kbd>{shortcut.keys}</kbd></dt><dd style={{ margin: 0 }}>{shortcut.action}</dd></div>)}</dl></div><footer className="modal-footer"><Button variant="secondary" type="button" onClick={onClose}>Close</Button></footer></section></div>;
 }
 
 function PageHeader({ eyebrow, title, description, children }: { eyebrow?: string; title: string; description: string; children?: React.ReactNode }) {

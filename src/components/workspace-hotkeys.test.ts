@@ -10,6 +10,7 @@ describe("workspace hotkeys", () => {
     const body = document.body;
     expect(resolveWorkspaceHotkey(keyEvent("c", body), null, 100)).toMatchObject({ command: "create-issue" });
     expect(resolveWorkspaceHotkey(keyEvent("/", body), null, 100)).toMatchObject({ command: "open-search" });
+    expect(resolveWorkspaceHotkey(keyEvent("?", body), null, 100)).toMatchObject({ command: "open-shortcut-help" });
     expect(resolveWorkspaceHotkey(keyEvent("k", body, { metaKey: true }), null, 100)).toMatchObject({ command: "open-search" });
     const prefix = resolveWorkspaceHotkey(keyEvent("g", body), null, 100).nextSequence;
     expect(resolveWorkspaceHotkey(keyEvent("i", body), prefix, 200)).toMatchObject({ command: "go-to-issues" });

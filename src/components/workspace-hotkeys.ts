@@ -1,4 +1,4 @@
-export type WorkspaceHotkeyCommand = "create-issue" | "open-search" | "go-to-issues" | "go-to-roadmap";
+export type WorkspaceHotkeyCommand = "create-issue" | "open-search" | "go-to-issues" | "go-to-roadmap" | "open-shortcut-help";
 
 export type WorkspaceHotkeySequence = { key: "g"; expiresAt: number } | null;
 
@@ -33,5 +33,6 @@ export function resolveWorkspaceHotkey(event: KeyboardInput, sequence: Workspace
   if (key === "g") return { nextSequence: { key: "g", expiresAt: now + navigationSequenceWindowMs } };
   if (key === "c") return { command: "create-issue", nextSequence: null };
   if (key === "/") return { command: "open-search", nextSequence: null };
+  if (key === "?") return { command: "open-shortcut-help", nextSequence: null };
   return { nextSequence: null };
 }
