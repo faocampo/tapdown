@@ -138,6 +138,11 @@ kbd { border: 1px solid var(--border-strong); background: white; border-radius: 
 .issue-card { background: white; border: 1px solid var(--border); border-radius: 10px; padding: 12px; box-shadow: 0 1px 1px rgba(0,0,0,.025); cursor: pointer; transition: transform .15s, box-shadow .15s, border-color .15s; }
 .issue-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow); transform: translateY(-1px); }
 .issue-card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px #e2e1ff; }
+.context-menu { display: grid; min-width: 190px; gap: 2px; padding: 6px; border: 1px solid var(--border-strong); border-radius: 9px; background: white; box-shadow: 0 12px 30px rgba(30,30,70,.16); }
+.context-menu-label { padding: 6px 8px 5px; color: var(--faint); font-size: 10px; letter-spacing: .03em; text-transform: uppercase; }
+.context-menu button { border: 0; border-radius: 6px; background: transparent; color: var(--text); cursor: pointer; padding: 7px 8px; text-align: left; font-size: 12px; }
+.context-menu button:hover, .context-menu button:focus-visible { background: var(--surface-hover); outline: none; }
+.context-menu button:disabled { cursor: wait; opacity: .55; }
 .issue-card-top { display: flex; align-items: center; gap: 6px; color: var(--faint); font-size: 10px; margin-bottom: 8px; }
 .issue-card-top .priority { margin-left: auto; }
 .issue-card h3 { margin: 0 0 12px; font-size: 12px; line-height: 1.45; font-weight: 550; }
