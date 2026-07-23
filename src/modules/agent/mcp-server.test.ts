@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { assertMcpScope, assertMcpWorkspace, searchWorkToolInputSchema } from "./mcp-server";
+import { createCurveMcpServer } from "./mcp-server";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createView } from "@/modules/work/application/views-runtime";
 
 describe("MCP scope enforcement", () => {
   it("allows read access by default and requires explicit write scope", () => {
@@ -27,5 +31,36 @@ describe("MCP scope enforcement", () => {
       after: "opaque-cursor",
     });
     expect(() => searchWorkToolInputSchema.parse({ workspace: "workspace-1", query: "work", limit: 51 })).toThrow();
+  });
+
+  it("retrieves the same canonical saved-view scope through MCP", async () => {
+    process.env.KANBAN_PERSISTENCE_MODE = "demo";
+    const actor = { userId: "u1", workspaceId: "workspace-curve", role: "manager" as const, teamIds: ["team-web"] };
+    const view = await createView(actor, {
+      name: "MCP scope",
+      entityType: "issue",
+      visibility: "team",
+      teamId: "team-web",
+      definition: {
+        version: 1,
+        entity: "issue",
+        scope: { workspaceId: actor.workspaceId, teamId: "team-web" },
+        predicates: [{ field: "priority", operator: "eq", value: "high" }],
+        sort: [{ field: "title", direction: "asc" }],
+        layout: "list",
+        visibleFields: [],
+        density: "comfortable",
+      },
+    }, crypto.randomUUID());
+    const server = createCurveMcpServer(actor);
+    const client = new Client({ name: "curve-test", version: "1.0.0" }, { capabilities: {} });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const tools = await client.listTools();
+    expect(tools.tools.map(({ name }) => name)).toContain("get_saved_view_scope");
+    const result = await client.callTool({ name: "get_saved_view_scope", arguments: { workspace: actor.workspaceId, viewId: view.id } }) as { content: unknown[] };
+    const block = result.content[0] as { type: "text"; text: string };
+    expect(JSON.parse(block.text)).toMatchObject({ view: { id: view.id }, issueIds: ["issue-6", "issue-12"], total: 2 });
+    await Promise.all([client.close(), server.close()]);
   });
 });

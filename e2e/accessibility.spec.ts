@@ -10,7 +10,10 @@ const primaryRoutes = [
 
 for (const route of primaryRoutes) {
   test(`${route.path} has no serious or critical axe violations`, async ({ page }) => {
+    const bootstrapResponsePromise = page.waitForResponse((response) => response.url().includes("/api/v1/bootstrap?") && response.request().method() === "GET");
     await page.goto(route.path, { waitUntil: "domcontentloaded" });
+    const bootstrapResponse = await bootstrapResponsePromise;
+    expect(bootstrapResponse.ok()).toBe(true);
     await expect(page.getByRole("heading", { name: new RegExp(route.heading, "i") }).first()).toBeVisible();
     const results = await new AxeBuilder({ page })
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
@@ -26,7 +29,10 @@ for (const route of primaryRoutes) {
 }
 
 test("primary task controls expose named keyboard and dialog semantics", async ({ page }) => {
+  const bootstrapResponsePromise = page.waitForResponse((response) => response.url().includes("/api/v1/bootstrap?") && response.request().method() === "GET");
   await page.goto("/w/curve/my-work", { waitUntil: "domcontentloaded" });
+  const bootstrapResponse = await bootstrapResponsePromise;
+  expect(bootstrapResponse.ok()).toBe(true);
   const search = page.getByRole("button", { name: "Search workspace and actions" });
   const create = page.getByRole("button", { name: /New issue/ });
   await expect(search).toHaveAttribute("aria-keyshortcuts", "Meta+K Control+K /");

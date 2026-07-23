@@ -10,7 +10,7 @@ export default defineConfig({
   reporter: process.env.CI ? [["line"], ["json", { outputFile: "test-results/ui-evidence/results.json" }]] : "list",
   use: {
     baseURL: "http://127.0.0.1:3100",
-    trace: "on",
+    trace: "retain-on-failure",
     screenshot: "only-on-failure",
     video: "off",
     ...devices["Desktop Chrome"],

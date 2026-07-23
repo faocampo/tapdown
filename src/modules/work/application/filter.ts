@@ -18,6 +18,7 @@ export function serializeFilterAst(ast: FilterAst) { return encodeURIComponent(J
 export function parseFilterAst(value: string) { return filterAstSchema.parse(JSON.parse(decodeURIComponent(value))); }
 
 export function matchesFilter(record: Record<string, unknown>, ast: FilterAst) {
+  if (ast.scope.teamId && String(record.teamId ?? "") !== ast.scope.teamId) return false;
   return ast.predicates.every((predicate) => {
     const value = record[predicate.field];
     const values = Array.isArray(predicate.value) ? predicate.value.map(String) : [String(predicate.value ?? "")];
@@ -31,4 +32,25 @@ export function matchesFilter(record: Record<string, unknown>, ast: FilterAst) {
     if (predicate.operator === "lte") return String(value ?? "") <= String(predicate.value ?? "");
     return false;
   });
+}
+
+function comparable(value: unknown) {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "number") return value;
+  return String(value ?? "").toLowerCase();
+}
+
+export function compareFilterRecords(
+  left: Record<string, unknown>,
+  right: Record<string, unknown>,
+  ast: FilterAst,
+) {
+  const sort = ast.sort.length ? ast.sort : [{ field: "updatedAt", direction: "desc" as const }];
+  for (const rule of sort) {
+    const leftValue = comparable(left[rule.field]);
+    const rightValue = comparable(right[rule.field]);
+    const comparison = leftValue < rightValue ? -1 : leftValue > rightValue ? 1 : 0;
+    if (comparison) return rule.direction === "asc" ? comparison : -comparison;
+  }
+  return String(left.id ?? "").localeCompare(String(right.id ?? ""));
 }

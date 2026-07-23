@@ -21,7 +21,10 @@ export const issueListQuerySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).default(50),
   after: z.string().trim().min(1).max(1_024).optional(),
   filter: z.string().trim().min(1).optional(),
-});
+  viewId: z.string().uuid().optional(),
+})
+  .refine(({ filter, viewId }) => !(filter && viewId), { message: "Use either filter or viewId, not both." })
+  .refine(({ query, viewId }) => !(query && viewId), { message: "Saved-view scope cannot be combined with an ad hoc search query." });
 
 export type IssueCreateInput = z.infer<typeof issueCreateSchema>;
 

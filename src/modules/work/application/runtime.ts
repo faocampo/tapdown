@@ -6,8 +6,8 @@ import type { TransitionActor } from "@/modules/kanban/domain/types";
 import { consolidateDailyMetrics } from "@/modules/kanban/domain/metrics";
 import type { Initiative, Issue, Person, Project } from "../domain/types";
 import type { InitiativeListQueryInput, IssueCreateInput, ProjectListQueryInput, WorkspaceSearchQueryInput } from "./schemas";
-import { matchesFilter, type FilterAst } from "./filter";
-import { compileInitiativeFilter, compileIssueFilter, compileProjectFilter } from "./query-compiler";
+import { compareFilterRecords, matchesFilter, type FilterAst } from "./filter";
+import { compileInitiativeFilter, compileIssueFilter, compileIssueOrder, compileProjectFilter } from "./query-compiler";
 import { findValidIdempotencyReplay, idempotencyRetentionUntil } from "@/lib/idempotency";
 import {
   createWorkRepository,
@@ -319,7 +319,11 @@ export const workRuntime = {
       const visible = await demoVisibleIssues(actor);
       if (input.filter) compileIssueFilter(actor, input.filter);
       const query = input.query?.toLowerCase();
-      const filtered = (query ? visible.filter((issue) => `${issue.identifier} ${issue.title} ${issue.description}`.toLowerCase().includes(query)) : visible).filter((issue) => !input.filter || matchesFilter(issue as unknown as Record<string, unknown>, input.filter));
+      const filtered = (query ? visible.filter((issue) => `${issue.identifier} ${issue.title} ${issue.description}`.toLowerCase().includes(query)) : visible)
+        .filter((issue) => !input.filter || matchesFilter(issue as unknown as Record<string, unknown>, input.filter))
+        .sort((left, right) => input.filter
+          ? compareFilterRecords(left as unknown as Record<string, unknown>, right as unknown as Record<string, unknown>, input.filter)
+          : 0);
       const start = input.cursor ? Math.max(0, filtered.findIndex((issue) => issue.id === input.cursor) + 1) : 0;
       const page = filtered.slice(start, start + input.size);
       return { records: page, nextCursor: filtered.length > start + input.size ? page.at(-1)?.id ?? null : null };
@@ -328,7 +332,7 @@ export const workRuntime = {
     const repository = createWorkRepository(prisma);
     const where: Prisma.IssueWhereInput = input.filter ? compileIssueFilter(actor, input.filter) : { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) };
     if (input.query) where.OR = [{ identifier: { contains: input.query, mode: "insensitive" } }, { title: { contains: input.query, mode: "insensitive" } }, { searchText: { contains: input.query, mode: "insensitive" } }];
-    const rows = await repository.listIssues({ where, take: input.size, cursor: input.cursor });
+    const rows = await repository.listIssues({ where, orderBy: input.filter ? compileIssueOrder(input.filter) : undefined, take: input.size, cursor: input.cursor });
     const page = rows.slice(0, input.size).map(mapIssue);
     return { records: page, nextCursor: rows.length > input.size ? page.at(-1)?.id ?? null : null };
   },
@@ -540,36 +544,44 @@ export const workRuntime = {
     };
   },
 
-  async dashboard(actor: TransitionActor) {
+  async dashboard(actor: TransitionActor, filter?: FilterAst) {
     if (!isPostgresMode()) {
-      const visible = await demoVisibleIssues(actor);
+      if (filter) compileIssueFilter(actor, filter);
+      const visible = (await demoVisibleIssues(actor))
+        .filter((issue) => !filter || matchesFilter(issue as unknown as Record<string, unknown>, filter))
+        .sort((left, right) => filter
+          ? compareFilterRecords(left as unknown as Record<string, unknown>, right as unknown as Record<string, unknown>, filter)
+          : 0);
       const openByState = visible.reduce<Record<string, number>>((groups, issue) => ({ ...groups, [issue.stateId]: (groups[issue.stateId] ?? 0) + 1 }), {});
       const { projects, initiatives } = await getDemoState();
-      const visibleProjects = projects.filter((project) => isDemoActive(project) && (actor.role === "admin" || actor.teamIds.includes(project.teamId)));
+      const scopedProjectIds = new Set(visible.flatMap((issue) => issue.projectId ? [issue.projectId] : []));
+      const visibleProjects = projects.filter((project) => isDemoActive(project) && (actor.role === "admin" || actor.teamIds.includes(project.teamId)) && (!filter || scopedProjectIds.has(project.id)));
       const visibleProjectIds = new Set(visibleProjects.map((project) => project.id));
       const visibleInitiatives = initiatives.filter((initiative) => isDemoActive(initiative) && (actor.role === "admin" || initiative.projectIds.some((projectId) => visibleProjectIds.has(projectId))));
-      return { openByState, blockedCount: visible.filter((issue) => issue.blockedReason).length, completedCount: visible.filter((issue) => issue.stateId === "dev-done").length, projects: visibleProjects.map(({ id, name, progress, health }) => ({ id, name, progress, health })), initiatives: visibleInitiatives.map(({ id, name, progress }) => ({ id, name, progress })), flow: { wip: 0, throughput: 0, previousThroughput: 0, daily: [], dataQuality: "unavailable" as const } };
+      return { openByState, issueIds: visible.map(({ id }) => id), total: visible.length, blockedCount: visible.filter((issue) => issue.blockedReason).length, completedCount: visible.filter((issue) => issue.stateId === "dev-done").length, projects: visibleProjects.map(({ id, name, progress, health }) => ({ id, name, progress, health })), initiatives: visibleInitiatives.map(({ id, name, progress }) => ({ id, name, progress })), flow: { wip: 0, throughput: 0, previousThroughput: 0, daily: [], dataQuality: "unavailable" as const } };
     }
     const prisma = getPrisma();
-    const where: Prisma.IssueWhereInput = { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) };
+    const where: Prisma.IssueWhereInput = filter ? compileIssueFilter(actor, filter) : { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) };
     const from = new Date(Date.now() - 30 * 86_400_000);
     const previousFrom = new Date(from.getTime() - 30 * 86_400_000);
     const teamRows = await prisma.team.findMany({ where: { workspaceId: actor.workspaceId, isArchived: false, ...visibleTeamWhere(actor) }, select: { id: true, workflowId: true } });
     const teamIds = teamRows.map((team) => team.id);
-    const [groups, blockedCount, completedCount, projects, initiatives, currentWip, throughput, previousThroughput] = await Promise.all([
+    const [groups, issueIdentity, blockedCount, completedCount, projects, currentWip, throughput, previousThroughput] = await Promise.all([
       prisma.issue.groupBy({ by: ["stateId"], where, _count: { _all: true } }),
+      prisma.issue.findMany({ where, orderBy: filter ? compileIssueOrder(filter) : [{ updatedAt: "desc" }, { id: "desc" }], select: { id: true } }),
       prisma.issue.count({ where: { ...where, blockedFromStateId: { not: null } } }),
       prisma.issue.count({ where: { ...where, state: { category: "completed" } } }),
-      prisma.project.findMany({ where: { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) }, select: { id: true, name: true, computedProgress: true, manualProgress: true, health: true, progressMode: true } }),
-      prisma.initiative.findMany({ where: visibleInitiativeWhere(actor), select: { id: true, name: true, computedProgress: true, manualProgress: true, progressMode: true } }),
+      prisma.project.findMany({ where: { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor), ...(filter ? { issues: { some: where } } : {}) }, select: { id: true, initiativeId: true, name: true, computedProgress: true, manualProgress: true, health: true, progressMode: true } }),
       prisma.issue.count({ where: { ...where, committedAt: { not: null }, deliveredAt: null, state: { category: { not: "cancelled" } } } }),
-      prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, teamId: { in: teamIds }, deliveredAt: { gte: from, lte: new Date() }, cancelledAt: null, dataQuality: "exact" } }),
-      prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, teamId: { in: teamIds }, deliveredAt: { gte: previousFrom, lt: from }, cancelledAt: null, dataQuality: "exact" } }),
+      prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, teamId: { in: teamIds }, ...(filter ? { issue: where } : {}), deliveredAt: { gte: from, lte: new Date() }, cancelledAt: null, dataQuality: "exact" } }),
+      prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, teamId: { in: teamIds }, ...(filter ? { issue: where } : {}), deliveredAt: { gte: previousFrom, lt: from }, cancelledAt: null, dataQuality: "exact" } }),
     ]);
-    const dailyRows = await prisma.kanbanMetricDaily.findMany({ where: { workspaceId: actor.workspaceId, teamId: { in: teamIds }, reportingDate: { gte: from } }, select: { teamId: true, workflowId: true, reportingDate: true, stateId: true, classOfService: true, endOfDayWip: true, arrivals: true, commitments: true, deliveries: true, cancellations: true, blockedItems: true, accumulatedBlockedSeconds: true, dataQuality: true, lastObservedAt: true }, orderBy: [{ reportingDate: "asc" }, { teamId: "asc" }, { stateId: "asc" }, { classOfService: "asc" }, { lastObservedAt: "asc" }] });
+    const initiativeIds = projects.flatMap((project) => project.initiativeId ? [project.initiativeId] : []);
+    const initiatives = await prisma.initiative.findMany({ where: filter ? { ...visibleInitiativeWhere(actor), id: { in: initiativeIds } } : visibleInitiativeWhere(actor), select: { id: true, name: true, computedProgress: true, manualProgress: true, progressMode: true } });
+    const dailyRows = filter ? [] : await prisma.kanbanMetricDaily.findMany({ where: { workspaceId: actor.workspaceId, teamId: { in: teamIds }, reportingDate: { gte: from } }, select: { teamId: true, workflowId: true, reportingDate: true, stateId: true, classOfService: true, endOfDayWip: true, arrivals: true, commitments: true, deliveries: true, cancellations: true, blockedItems: true, accumulatedBlockedSeconds: true, dataQuality: true, lastObservedAt: true }, orderBy: [{ reportingDate: "asc" }, { teamId: "asc" }, { stateId: "asc" }, { classOfService: "asc" }, { lastObservedAt: "asc" }] });
     const daily = consolidateDailyMetrics(dailyRows);
     const dataQuality = dailyRows.some((row) => row.dataQuality === "unavailable") ? "unavailable" as const : dailyRows.some((row) => row.dataQuality === "estimated") ? "estimated" as const : dailyRows.length ? "exact" as const : "unavailable" as const;
-    return { openByState: Object.fromEntries(groups.map((group) => [group.stateId, group._count._all])), blockedCount, completedCount, projects: projects.map((project) => ({ id: project.id, name: project.name, progress: project.progressMode === "manual" ? project.manualProgress ?? 0 : project.computedProgress, health: project.health })), initiatives: initiatives.map((initiative) => ({ id: initiative.id, name: initiative.name, progress: initiative.progressMode === "manual" ? initiative.manualProgress ?? 0 : initiative.computedProgress })), flow: { wip: currentWip, throughput, previousThroughput, daily: daily.map((metric) => ({ date: metric.date, wip: metric.wip, arrivals: metric.arrivals, commitments: metric.commitments, deliveries: metric.deliveries, cancellations: metric.cancellations, blockedItems: metric.blockedItems, blockedSeconds: metric.blockedSeconds })), dataQuality } };
+    return { openByState: Object.fromEntries(groups.map((group) => [group.stateId, group._count._all])), issueIds: issueIdentity.map(({ id }) => id), total: issueIdentity.length, blockedCount, completedCount, projects: projects.map((project) => ({ id: project.id, name: project.name, progress: project.progressMode === "manual" ? project.manualProgress ?? 0 : project.computedProgress, health: project.health })), initiatives: initiatives.map((initiative) => ({ id: initiative.id, name: initiative.name, progress: initiative.progressMode === "manual" ? initiative.manualProgress ?? 0 : initiative.computedProgress })), flow: { wip: currentWip, throughput, previousThroughput, daily: daily.map((metric) => ({ date: metric.date, wip: metric.wip, arrivals: metric.arrivals, commitments: metric.commitments, deliveries: metric.deliveries, cancellations: metric.cancellations, blockedItems: metric.blockedItems, blockedSeconds: metric.blockedSeconds })), dataQuality } };
   },
 
   async getProject(actor: TransitionActor, id: string) {

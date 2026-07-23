@@ -24,6 +24,19 @@ describe("Kanban OpenAPI contract", () => {
     expect(document.paths["/api/v1/teams/{teamId}/kanban-board"]).toMatchObject({ get: { parameters: expect.arrayContaining([expect.objectContaining({ name: "filter" })]) } });
   });
 
+  it("publishes canonical saved-view scope consumers and frozen reports", () => {
+    const document = curveOpenApiDocument();
+    expect(document.paths["/api/v1/views/{id}/scope"]).toEqual(expect.objectContaining({ get: expect.any(Object) }));
+    expect(document.paths["/api/v1/views/{id}/export"]).toEqual(expect.objectContaining({ get: expect.any(Object) }));
+    expect(document.paths["/api/v1/dashboard"]).toEqual(expect.objectContaining({ get: expect.any(Object) }));
+    expect(document.components.schemas).toHaveProperty("SavedViewScope");
+    expect(document.components.schemas).toHaveProperty("ReportSnapshotInput");
+    const issueList = document.paths["/api/v1/issues"].get as { parameters?: Array<{ name: string }> };
+    const board = document.paths["/api/v1/teams/{teamId}/kanban-board"].get as { parameters?: Array<{ name: string }> };
+    expect(issueList.parameters).toEqual(expect.arrayContaining([expect.objectContaining({ name: "viewId" })]));
+    expect(board.parameters).toEqual(expect.arrayContaining([expect.objectContaining({ name: "viewId" })]));
+  });
+
   it("publishes customer evidence query and mutation contracts", () => {
     const document = curveOpenApiDocument();
     expect(document.paths["/api/v1/customer-requests"]).toEqual(expect.objectContaining({ get: expect.any(Object), post: expect.any(Object) }));

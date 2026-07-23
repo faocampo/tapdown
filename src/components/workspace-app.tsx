@@ -81,21 +81,33 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
   const [toast, setToast] = useState<string | null>(null);
   const [undoCommand, setUndoCommand] = useState<{ id: string; label: string } | null>(null);
   const issueTriggerRef = useRef<HTMLElement | null>(null);
+  const issueHistoryEntryRef = useRef(false);
   const hotkeySequenceRef = useRef<WorkspaceHotkeySequence>(null);
   const workflowStates = useMemo(() => workspaceWorkflows.flatMap((workflow) => workflow.states), [workspaceWorkflows]);
 
   const selectIssue = useCallback((issue: Issue) => {
     issueTriggerRef.current = document.activeElement as HTMLElement;
     setSelectedIssue(issue);
-    const query = new URLSearchParams(searchParams.toString()); query.set("selected", issue.id);
-    router.replace(`${pathname}?${query.toString()}`, { scroll: false });
+    if (searchParams.get("selected") !== issue.id) {
+      const query = new URLSearchParams(searchParams.toString()); query.set("selected", issue.id);
+      issueHistoryEntryRef.current = true;
+      router.push(`${pathname}?${query.toString()}`, { scroll: false });
+    }
   }, [pathname, router, searchParams]);
   const closeIssue = useCallback(() => {
     setSelectedIssue(null);
-    const query = new URLSearchParams(searchParams.toString()); query.delete("selected");
-    router.replace(`${pathname}${query.toString() ? `?${query.toString()}` : ""}`, { scroll: false });
+    if (issueHistoryEntryRef.current) {
+      issueHistoryEntryRef.current = false;
+      router.back();
+    } else {
+      const query = new URLSearchParams(searchParams.toString()); query.delete("selected");
+      router.replace(`${pathname}${query.toString() ? `?${query.toString()}` : ""}`, { scroll: false });
+    }
     const trigger = issueTriggerRef.current;
-    if (trigger && typeof trigger.focus === "function") { trigger.focus(); issueTriggerRef.current = null; }
+    if (trigger && typeof trigger.focus === "function") {
+      window.requestAnimationFrame(() => { if (trigger.isConnected) trigger.focus(); });
+      issueTriggerRef.current = null;
+    }
   }, [pathname, router, searchParams]);
 
   const announce = useCallback((message: string) => {
@@ -137,7 +149,11 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
 
   useEffect(() => {
     const selected = searchParams.get("selected");
-    const candidate = selected && !selectedIssue ? issues.find((issue) => issue.id === selected) : undefined;
+    if (!selected) {
+      if (selectedIssue) queueMicrotask(() => setSelectedIssue(null));
+      return;
+    }
+    const candidate = selectedIssue?.id !== selected ? issues.find((issue) => issue.id === selected) : undefined;
     if (candidate) queueMicrotask(() => setSelectedIssue(candidate));
   }, [issues, searchParams, selectedIssue]);
 
@@ -479,7 +495,7 @@ function IssueList({ issues, teams, states, group, density, visibleFields, onSel
 function IssueListRow({ issue, states, visibleFields = ["status", "label", "priority", "assignees", "dueDate"], onSelect, selected = false, onToggle, onContextMenu }: { issue: Issue; states: WorkflowState[]; visibleFields?: string[]; onSelect: (issue: Issue) => void; selected?: boolean; onToggle?: () => void; onContextMenu?: (event: React.MouseEvent) => void }) {
   const state = stateFor(issue.stateId, states);
   const overdue = issue.dueDate && new Date(issue.dueDate) < new Date() && state.category !== "completed";
-  return <div className={`issue-row${selected ? " selected" : ""}${onToggle ? " has-checkbox" : ""}`} role="button" tabIndex={0} onClick={() => onSelect(issue)} onContextMenu={onContextMenu} onKeyDown={(event) => { if (event.key === "Enter") onSelect(issue); if (event.key === "F10" && event.shiftKey) { event.preventDefault(); onContextMenu?.(event as unknown as React.MouseEvent); } }}>{onToggle && <input type="checkbox" aria-label={`Select ${issue.identifier}`} checked={selected} onChange={(event) => { event.stopPropagation(); onToggle(); }} onClick={(event) => event.stopPropagation()} />}<WorkflowStateBadge state={state} compact /><span className="issue-id">{issue.identifier}</span><span className="issue-title">{issue.title}</span>{visibleFields.includes("status") && <WorkflowStateBadge state={state} />}{visibleFields.includes("label") && (issue.labels[0] ? <span className="label"><span className="label-dot" style={{ background: issue.labels[0].color }} />{issue.labels[0].name}</span> : <span />)}{visibleFields.includes("priority") && <PriorityIcon priority={issue.priority} />}{visibleFields.includes("assignees") && <AvatarStack people={issue.assignees} />}{visibleFields.includes("dueDate") && <span className={`date-cell ${overdue ? "date-overdue" : ""}`}>{issue.dueDate ? formatDate(issue.dueDate) : "—"}</span>}</div>;
+  return <div className={`issue-row${selected ? " selected" : ""}${onToggle ? " has-checkbox" : ""}`} onClick={() => onSelect(issue)} onContextMenu={onContextMenu}>{onToggle && <input type="checkbox" aria-label={`Select ${issue.identifier}`} checked={selected} onChange={(event) => { event.stopPropagation(); onToggle(); }} onClick={(event) => event.stopPropagation()} />}<WorkflowStateBadge state={state} compact /><span className="issue-id">{issue.identifier}</span><button type="button" className="issue-title issue-title-button" onClick={(event) => { event.stopPropagation(); onSelect(issue); }} onContextMenu={onContextMenu} onKeyDown={(event) => { if (event.key === "F10" && event.shiftKey) { event.preventDefault(); onContextMenu?.(event as unknown as React.MouseEvent); } }} aria-label={`Open ${issue.identifier}: ${issue.title}`}>{issue.title}</button>{visibleFields.includes("status") && <WorkflowStateBadge state={state} />}{visibleFields.includes("label") && (issue.labels[0] ? <span className="label"><span className="label-dot" style={{ background: issue.labels[0].color }} />{issue.labels[0].name}</span> : <span />)}{visibleFields.includes("priority") && <PriorityIcon priority={issue.priority} />}{visibleFields.includes("assignees") && <AvatarStack people={issue.assignees} />}{visibleFields.includes("dueDate") && <span className={`date-cell ${overdue ? "date-overdue" : ""}`}>{issue.dueDate ? formatDate(issue.dueDate) : "—"}</span>}</div>;
 }
 
 function IssueBoard({ issues, states, density, onSelect, selectedIds, onToggle, onContextMenu }: { issues: Issue[]; states: WorkflowState[]; density: FilterAst["density"]; onSelect: (issue: Issue) => void; selectedIds: Set<string>; onToggle: (issueId: string) => void; onContextMenu: (event: React.MouseEvent, issue: Issue) => void }) {
@@ -488,8 +504,8 @@ function IssueBoard({ issues, states, density, onSelect, selectedIds, onToggle, 
 }
 
 function RoadmapView({ initiatives, projects, teams, onProjectSelect }: { initiatives: Initiative[]; projects: Project[]; teams: Team[]; onProjectSelect: (id: string) => void }) {
-  const palette = ["#5c5ce2", "#1586c7", "#a855f7"];
-  return <div className="page page-wide"><PageHeader eyebrow="Q3 · 2026" title="Roadmap" description="See how initiatives and projects connect across the quarter."><Button variant="secondary" size="sm"><Filter size={13} /> Active initiatives</Button><div className="segmented"><button>Month</button><button className="active">Quarter</button><button>Year</button></div></PageHeader><div className="roadmap"><div className="roadmap-head"><div>Initiative / project</div>{["Jul 6", "Jul 20", "Aug 3", "Aug 17", "Aug 31", "Sep 14"].map((date) => <div key={date}>{date}</div>)}</div>{initiatives.map((initiative, index) => <div key={initiative.id}><div className="roadmap-row"><div className="roadmap-name"><AvatarStack people={[initiative.owner]} /><div><strong>{initiative.name}</strong><span>{initiative.progress}% complete · {initiative.projectIds.length} projects</span></div></div><div className="roadmap-timeline"><div className="roadmap-bar" style={{ left: `${4 + index * 7}%`, width: `${49 + index * 6}%`, background: palette[index] }}><strong>{initiative.name}</strong><span>{formatDate(initiative.startDate)} – {formatDate(initiative.targetDate)}</span></div></div></div>{projects.filter((project) => project.initiativeId === initiative.id).map((project, projectIndex) => <button className="roadmap-row" style={{ minHeight: 55, width: "100%", border: 0, textAlign: "left", cursor: "pointer" }} key={project.id} onClick={() => onProjectSelect(project.id)} aria-label={`Open ${project.name} project detail`}><span className="roadmap-name" style={{ paddingLeft: 48 }}><span><strong>{project.name}</strong><span>{teams.find((team) => team.id === project.teamId)?.name} · {project.progress}%</span></span></span><span className="roadmap-timeline"><span className="roadmap-bar" style={{ top: 11, height: 32, left: `${10 + index * 7 + projectIndex * 6}%`, width: `${25 + project.progress / 5}%`, background: `${palette[index]}cc` }}><strong>{project.name}</strong></span></span></button>)}</div>)}</div></div>;
+  const palette = ["#4f46b8", "#075985", "#7e22ce"];
+  return <div className="page page-wide"><PageHeader eyebrow="Q3 · 2026" title="Roadmap" description="See how initiatives and projects connect across the quarter."><Button variant="secondary" size="sm"><Filter size={13} /> Active initiatives</Button><div className="segmented"><button>Month</button><button className="active">Quarter</button><button>Year</button></div></PageHeader><div className="roadmap"><div className="roadmap-head"><div>Initiative / project</div>{["Jul 6", "Jul 20", "Aug 3", "Aug 17", "Aug 31", "Sep 14"].map((date) => <div key={date}>{date}</div>)}</div>{initiatives.map((initiative, index) => <div key={initiative.id}><div className="roadmap-row"><div className="roadmap-name"><AvatarStack people={[initiative.owner]} /><div><strong>{initiative.name}</strong><span>{initiative.progress}% complete · {initiative.projectIds.length} projects</span></div></div><div className="roadmap-timeline"><div className="roadmap-bar" style={{ left: `${4 + index * 7}%`, width: `${49 + index * 6}%`, background: palette[index] }}><strong>{initiative.name}</strong><span>{formatDate(initiative.startDate)} – {formatDate(initiative.targetDate)}</span></div></div></div>{projects.filter((project) => project.initiativeId === initiative.id).map((project, projectIndex) => <button className="roadmap-row" style={{ minHeight: 55, width: "100%", border: 0, textAlign: "left", cursor: "pointer" }} key={project.id} onClick={() => onProjectSelect(project.id)} aria-label={`Open ${project.name} project detail`}><span className="roadmap-name" style={{ paddingLeft: 48 }}><span><strong>{project.name}</strong><span>{teams.find((team) => team.id === project.teamId)?.name} · {project.progress}%</span></span></span><span className="roadmap-timeline"><span className="roadmap-bar" style={{ top: 11, height: 32, left: `${10 + index * 7 + projectIndex * 6}%`, width: `${25 + project.progress / 5}%`, background: palette[index] }}><strong>{project.name}</strong></span></span></button>)}</div>)}</div></div>;
 }
 
 function InitiativesView({ initiatives, currentUser, onInitiativeSelect, onCreate }: { initiatives: Initiative[]; currentUser: CurrentUser; onInitiativeSelect: (id: string) => void; onCreate: (initiative: Initiative) => void }) {

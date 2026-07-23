@@ -403,6 +403,14 @@ Create one permission-aware interaction model and one reusable query/view model 
 
 Every action available to a mouse user has a keyboard and assistive-technology path where applicable, and every saved view is a truthful query scope rather than a client-only preference.
 
+### P1.0 completion evidence
+
+- GitHub issue `#61` completes the remaining saved-view and browser-interaction proof.
+- `src/modules/work/application/views-runtime.ts` resolves one authorized issue scope with deterministic ordering, item IDs, total, filter hash, and dataset version.
+- List, team board, dashboard, CSV export, frozen report snapshots, and MCP retrieval consume that same scope through versioned public contracts.
+- Private, team, workspace, tenant, and team-publication rules are enforced before a view query runs.
+- Browser coverage verifies URL-controlled issue drawers, backward/forward navigation, trigger focus restoration, and a successful compensating undo with visible status feedback.
+
 ## 7. P1.1 — Product operating loop
 
 ### Objective

@@ -9,6 +9,7 @@ import { type ActionContext } from "@/modules/actions/registry";
 import { executeCanonicalAction } from "@/modules/actions/adapters";
 import { assertAuthorized } from "@/lib/auth/authorization";
 import { normalizedPayloadHash, scopedIdempotencyKey } from "@/lib/api";
+import { queryIssueViewScope } from "@/modules/work/application/views-runtime";
 
 const content = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
 export const MCP_SCOPES = ["work:read", "work:write"] as const;
@@ -64,6 +65,12 @@ export function createCurveMcpServer(actor: TransitionActor, scopes: readonly st
     title: "Get Curve dashboard", description: "Read permitted workspace delivery metrics. This tool is read-only.",
     inputSchema: z.object({ workspace: z.string().min(1) }), annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ workspace }) => { assertWorkspace(workspace); return content(await workRuntime.dashboard(actor)); });
+
+  server.registerTool("get_saved_view_scope", {
+    title: "Get Curve saved-view scope", description: "Read the canonical, authorized issue IDs, total, ordering, filter hash, and dataset version for a saved view.",
+    inputSchema: z.object({ workspace: z.string().min(1), viewId: z.string().uuid() }),
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  }, async ({ workspace, viewId }) => { assertWorkspace(workspace); return content(await queryIssueViewScope(actor, viewId)); });
 
   server.registerTool("get_workflow_policy", {
     title: "Get Kanban workflow policy", description: "Read the active Definition of Workflow, WIP controls, state policies, service levels, and classes of service.",

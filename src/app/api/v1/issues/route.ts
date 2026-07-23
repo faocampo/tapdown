@@ -5,14 +5,16 @@ import { issueCreateRequestSchema } from "@/modules/work/application/schemas";
 import { issueListQuerySchema } from "@/modules/work/application/schemas";
 import { workRuntime } from "@/modules/work/application/runtime";
 import { parseFilterAst } from "@/modules/work/application/filter";
+import { queryIssueViewScope } from "@/modules/work/application/views-runtime";
 
 export async function GET(request: NextRequest) {
   const id = requestId(request.headers);
   return withApiErrorBoundary(async () => {
     const actor = await resolveActor();
-    const input = issueListQuerySchema.parse({ query: request.nextUrl.searchParams.get("q") ?? undefined, pageSize: request.nextUrl.searchParams.get("page[size]") ?? undefined, after: request.nextUrl.searchParams.get("after") ?? undefined, filter: request.nextUrl.searchParams.get("filter") ?? undefined });
-    const page = await workRuntime.listIssues(actor, { size: input.pageSize, query: input.query, cursor: input.after, filter: input.filter ? parseFilterAst(input.filter) : undefined });
-    return NextResponse.json({ data: page.records, meta: { nextCursor: page.nextCursor }, requestId: id }, { headers: { "x-request-id": id, "cache-control": "private, no-store" } });
+    const input = issueListQuerySchema.parse({ query: request.nextUrl.searchParams.get("q") ?? undefined, pageSize: request.nextUrl.searchParams.get("page[size]") ?? undefined, after: request.nextUrl.searchParams.get("after") ?? undefined, filter: request.nextUrl.searchParams.get("filter") ?? undefined, viewId: request.nextUrl.searchParams.get("viewId") ?? undefined });
+    const scope = input.viewId ? await queryIssueViewScope(actor, input.viewId) : null;
+    const page = await workRuntime.listIssues(actor, { size: input.pageSize, query: input.query, cursor: input.after, filter: scope?.view.definition ?? (input.filter ? parseFilterAst(input.filter) : undefined) });
+    return NextResponse.json({ data: page.records, meta: { nextCursor: page.nextCursor, ...(scope ? { scope } : {}) }, requestId: id }, { headers: { "x-request-id": id, "cache-control": "private, no-store" } });
   }, id);
 }
 

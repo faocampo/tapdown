@@ -51,6 +51,7 @@ export type InitiativeSummaryRow = Prisma.InitiativeGetPayload<{ select: typeof 
 
 export type IssueListQuery = {
   where: Prisma.IssueWhereInput;
+  orderBy?: Prisma.IssueOrderByWithRelationInput[];
   take: number;
   cursor?: string;
 };
@@ -88,11 +89,11 @@ export type SearchRow = SearchCursor & {
 
 export function createWorkRepository(prisma: PrismaClient) {
   return {
-    listIssues({ where, take, cursor }: IssueListQuery) {
+    listIssues({ where, orderBy, take, cursor }: IssueListQuery) {
       return prisma.issue.findMany({
         where,
         include: issueInclude,
-        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+        orderBy: orderBy ?? [{ updatedAt: "desc" }, { id: "desc" }],
         take: take + 1,
         ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
       });

@@ -169,7 +169,9 @@ kbd { border: 1px solid var(--border-strong); background: white; border-radius: 
 .roadmap-name strong { font-size: 11px; display: block; }.roadmap-name span { font-size: 10px; color: var(--faint); }
 .roadmap-timeline { position: relative; background: repeating-linear-gradient(to right, transparent 0, transparent calc(16.666% - 1px), #eeeeF2 calc(16.666% - 1px), #eeeef2 16.666%); }
 .roadmap-bar { position: absolute; top: 15px; height: 38px; border-radius: 8px; color: white; padding: 6px 10px; font-size: 10px; box-shadow: 0 2px 7px rgba(72,72,160,.18); overflow: hidden; }
-.roadmap-bar strong { display: block; font-size: 10px; white-space: nowrap; }.roadmap-bar span { opacity: .75; }
+.roadmap-bar strong { display: block; font-size: 10px; white-space: nowrap; }.roadmap-bar span { color: #fff; opacity: 1; }
+.issue-title-button { width: 100%; border: 0; background: transparent; color: inherit; cursor: pointer; padding: 0; text-align: left; }
+.issue-title-button:focus-visible { border-radius: 4px; outline: 2px solid var(--focus); outline-offset: 2px; }
 
 .initiative-grid { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 13px; }
 .initiative-card { border: 1px solid var(--border); background: white; border-radius: 12px; padding: 17px; min-height: 186px; display: flex; flex-direction: column; }

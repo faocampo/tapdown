@@ -39,6 +39,17 @@ export function compileIssueFilter(actor: TransitionActor, ast: FilterAst): Pris
   return combine(base, ast.predicates.map((predicate) => scalar("issue", predicate.field, predicate.value, predicate.operator))) as Prisma.IssueWhereInput;
 }
 
+export function compileIssueOrder(ast: FilterAst): Prisma.IssueOrderByWithRelationInput[] {
+  if (ast.entity !== "issue") throw Object.assign(new Error("The selected view is not an issue view."), { code: "VALIDATION_FAILED" });
+  const sort = ast.sort.length ? ast.sort : [{ field: "updatedAt", direction: "desc" as const }];
+  const order = sort.map(({ field, direction }) => {
+    if (!fields.issue.has(field)) throw Object.assign(new Error(`Sort field is not allowed for issue: ${field}`), { code: "VALIDATION_FAILED" });
+    return { [field]: direction } as Prisma.IssueOrderByWithRelationInput;
+  });
+  if (!sort.some(({ field }) => field === "id")) order.push({ id: "asc" });
+  return order;
+}
+
 export function compileProjectFilter(actor: TransitionActor, ast: FilterAst): Prisma.ProjectWhereInput {
   if (ast.entity !== "project") throw Object.assign(new Error("The selected view is not a project view."), { code: "VALIDATION_FAILED" });
   scope(actor, ast, "team.read");
