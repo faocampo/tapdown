@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity, Blocks, Bot, CalendarDays, Check, ChevronDown, ChevronRight, CircleDot,
+  Activity, AlertTriangle, Blocks, Bot, CalendarDays, Check, ChevronDown, ChevronRight, CircleDot,
   Command, Filter, GitBranch, Inbox, LayoutDashboard, LayoutGrid, List, MessageSquare,
   MoreHorizontal, Plus, Road, Search, Settings, Sparkles, Target, Users, FileText, X,
 } from "lucide-react";
@@ -361,7 +361,7 @@ function DashboardView({ issues, teams, projects, states, personal, dashboard, c
       <div className="metric-grid">
         <Metric icon={CircleDot} label={personal ? "Assigned to me" : "Open work"} value={personal ? mine.length : open.length} foot="Live workspace query" onClick={() => router.push(personal ? dashboardQuickFilterUrl(workspaceSlug, "assignee") : `/w/${workspaceSlug}/issues`)} />
         <Metric icon={Activity} label="Completed in loaded window" value={dashboard?.completedCount ?? completed.length} foot={dashboard ? "Authoritative workspace query" : "Loading workspace query"} positive />
-        <Metric icon={CircleDot} label="Blocked" value={dashboard?.blockedCount ?? blocked.length} foot={(dashboard?.blockedCount ?? blocked.length) ? "Needs attention" : "No blockers"} onClick={() => router.push(dashboardQuickFilterUrl(workspaceSlug, "blocked"))} />
+        <Metric icon={AlertTriangle} label="Blocked" value={dashboard?.blockedCount ?? blocked.length} foot={(dashboard?.blockedCount ?? blocked.length) ? "Needs attention" : "No blockers"} onClick={() => router.push(dashboardQuickFilterUrl(workspaceSlug, "blocked"))} />
         <Metric icon={CalendarDays} label="Overdue" value={overdue.length} foot={`Across ${workspaceTeamCount} team${workspaceTeamCount === 1 ? "" : "s"}`} onClick={() => router.push(dashboardQuickFilterUrl(workspaceSlug, "overdue"))} />
       </div>
       <div className="dashboard-grid">
@@ -375,7 +375,7 @@ function DashboardView({ issues, teams, projects, states, personal, dashboard, c
 }
 
 function Metric({ icon: Icon, label, value, foot, positive, onClick }: { icon: typeof Activity; label: string; value: string | number; foot: string; positive?: boolean; onClick?: () => void }) {
-  return <button className="metric-card" style={{ textAlign: "left" }} onClick={onClick}><div className="metric-label"><Icon size={14} />{label}</div><div className="metric-value">{value}</div><div className={`metric-foot ${positive ? "positive" : ""}`}>{foot}</div></button>;
+  return <button className="metric-card" style={{ textAlign: "left" }} onClick={onClick} aria-label={onClick ? `${label}: ${value}` : undefined}><div className="metric-label"><Icon size={14} aria-hidden="true" />{label}</div><div className="metric-value">{value}</div><div className={`metric-foot ${positive ? "positive" : ""}`}>{foot}</div></button>;
 }
 
 function IssuesView({ issues, teams, states, workspaceId, workspaceSlug, currentUserId, announce, onSelect, onBulkUpdate, hasMoreIssues, loadingMoreIssues, onLoadMoreIssues }: { issues: Issue[]; teams: Team[]; states: WorkflowState[]; workspaceId: string; workspaceSlug: string; currentUserId: string; announce: (message: string) => void; onSelect: (issue: Issue) => void; onBulkUpdate: (issueIds: string[], patch: { priority?: Priority; dueDate?: string | null }) => Promise<void>; hasMoreIssues: boolean; loadingMoreIssues: boolean; onLoadMoreIssues: () => Promise<void> }) {
