@@ -1530,6 +1530,7 @@ model DemandItem {
   projectId          String?          @map("project_id") @db.Uuid
   issueId            String?          @map("issue_id") @db.Uuid
   canonicalDemandId  String?          @map("canonical_demand_id") @db.Uuid
+  snoozeUntil        DateTime?        @map("snooze_until")
   rank               Int?
   metadata           Json             @default("{}")
   createdBy          String           @map("created_by") @db.Uuid
@@ -1539,6 +1540,7 @@ model DemandItem {
   @@index([workspaceId, status, classOfService, rank])
   @@index([workspaceId, teamId])
   @@index([workspaceId, createdAt])
+  @@index([workspaceId, status, snoozeUntil])
   @@map("demand_items")
 }
 
@@ -1550,6 +1552,7 @@ model TriageDecision {
   reason         String
   canonicalId    String?            @map("canonical_id") @db.Uuid
   targetIssueId  String?            @map("target_issue_id") @db.Uuid
+  snoozeUntil    DateTime?          @map("snooze_until")
   actorId        String             @map("actor_id") @db.Uuid
   decidedAt      DateTime           @default(now()) @map("decided_at")
 

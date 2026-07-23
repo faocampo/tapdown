@@ -50,14 +50,15 @@ export async function triageDemand(actor: TransitionActor, id: string, raw: Dema
     const item = await tx.demandItem.findFirst({ where: { id, workspaceId: actor.workspaceId } }); if (!item) notFound("Demand item was not found."); managerForTeam(actor, item.teamId ?? undefined);
     const payloadHash = createHash("sha256").update(JSON.stringify({ id, input })).digest("hex");
     if (idempotencyKey) { const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey }); if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); } }
-    if (input.decision === "duplicate" && !input.canonicalId) throw Object.assign(new Error("A canonical demand is required when marking an item as duplicate."), { code: "VALIDATION_FAILED" });
-    if (input.canonicalId) { const canonical = await tx.demandItem.findFirst({ where: { id: input.canonicalId, workspaceId: actor.workspaceId }, select: { id: true } }); if (!canonical) forbidden("The canonical demand is not visible in this workspace."); }
+    if (input.canonicalId === id) throw Object.assign(new Error("A demand item cannot be its own canonical item."), { code: "VALIDATION_FAILED" });
+    if (input.canonicalId) { const canonical = await tx.demandItem.findFirst({ where: { id: input.canonicalId, ...visibleWhere(actor, item.teamId ?? undefined) }, select: { id: true } }); if (!canonical) forbidden("The canonical demand is not visible in this demand scope."); }
     if (input.targetIssueId) { const target = await tx.issue.findFirst({ where: { id: input.targetIssueId, workspaceId: actor.workspaceId, teamId: item.teamId ?? undefined }, select: { id: true } }); if (!target) forbidden("The target issue is not visible in the demand scope."); }
     const rank = input.decision === "accepted" ? ((await tx.demandItem.aggregate({ where: { workspaceId: actor.workspaceId, teamId: item.teamId, status: "accepted" }, _max: { rank: true } }))._max.rank ?? 0) + 1 : item.rank;
-    const updated = await tx.demandItem.update({ where: { id }, data: { status: input.decision, canonicalDemandId: input.canonicalId, issueId: input.targetIssueId, rank } });
-    const decision = await tx.triageDecision.create({ data: { workspaceId: actor.workspaceId, demandItemId: id, decision: input.decision, reason: input.reason, canonicalId: input.canonicalId, targetIssueId: input.targetIssueId, actorId: actor.userId } });
-    await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: `demand.triage.${input.decision}`, newValue: { demandId: id, decisionId: decision.id, reason: input.reason }, requestId } });
-    await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "demand.triaged", aggregateType: "demand_item", aggregateId: id, payload: { demandId: id, decision: input.decision }, deduplicationKey: `demand-triage:${decision.id}` } });
+    const updated = await tx.demandItem.update({ where: { id }, data: { status: input.decision, canonicalDemandId: input.canonicalId, issueId: input.targetIssueId, snoozeUntil: input.decision === "snoozed" ? new Date(input.snoozeUntil!) : null, rank } });
+    const decision = await tx.triageDecision.create({ data: { workspaceId: actor.workspaceId, demandItemId: id, decision: input.decision, reason: input.reason, canonicalId: input.canonicalId, targetIssueId: input.targetIssueId, snoozeUntil: input.decision === "snoozed" ? new Date(input.snoozeUntil!) : null, actorId: actor.userId } });
+    const decisionContext = { demandId: id, decisionId: decision.id, reason: input.reason, canonicalId: input.canonicalId ?? null, snoozeUntil: input.snoozeUntil ?? null };
+    await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: `demand.triage.${input.decision}`, newValue: decisionContext, requestId } });
+    await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "demand.triaged", aggregateType: "demand_item", aggregateId: id, payload: decisionContext, deduplicationKey: `demand-triage:${decision.id}` } });
     const result = { item: updated, decision };
     if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(result)) as Prisma.InputJsonValue, expiresAt: idempotencyRetentionUntil() } });
     return result;
@@ -67,6 +68,6 @@ export async function triageDemand(actor: TransitionActor, id: string, raw: Dema
 export async function bulkTriageDemand(actor: TransitionActor, raw: BulkDemandTriageInput, requestId: string, idempotencyKey?: string) {
   const input = bulkDemandTriageSchema.parse(raw);
   const uniqueIds = [...new Set(input.demandIds)];
-  const results = await Promise.all(uniqueIds.map((id) => triageDemand(actor, id, { decision: input.decision, reason: input.reason }, requestId, idempotencyKey ? `${idempotencyKey}:${id}` : undefined)));
+  const results = await Promise.all(uniqueIds.map((id) => triageDemand(actor, id, { decision: input.decision, reason: input.reason, snoozeUntil: input.snoozeUntil }, requestId, idempotencyKey ? `${idempotencyKey}:${id}` : undefined)));
   return { items: results, count: results.length };
 }

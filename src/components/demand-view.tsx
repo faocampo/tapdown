@@ -6,62 +6,315 @@ import { Button } from "@/components/ui/button";
 import { formatDate } from "@/lib/utils";
 import type { Team } from "@/modules/work/domain/types";
 
-type DemandItem = { id: string; title: string; description?: string | null; status: string; teamId?: string | null; classOfService: string; expectedValue?: number | null; risk?: number | null; dueDate?: string | null; createdAt: string; rank: number; issueId?: string | null };
-type Decision = "accepted" | "declined" | "deferred" | "snoozed";
+type DemandItem = {
+  id: string;
+  title: string;
+  description?: string | null;
+  status: string;
+  teamId?: string | null;
+  classOfService: string;
+  expectedValue?: number | null;
+  risk?: number | null;
+  dueDate?: string | null;
+  snoozeUntil?: string | null;
+  canonicalDemandId?: string | null;
+  createdAt: string;
+  rank: number;
+  issueId?: string | null;
+};
+
+type Decision = "accepted" | "duplicate" | "declined" | "deferred" | "snoozed";
+
+const statuses = ["new", "accepted", "deferred", "snoozed", "duplicate", "declined"] as const;
+
+function dateTimeLocalValue(date: Date) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
 
 export function DemandView({ teams, announce }: { teams: Team[]; announce: (message: string) => void }) {
   const [items, setItems] = useState<DemandItem[]>([]);
+  const [canonicalItems, setCanonicalItems] = useState<DemandItem[]>([]);
+  const [canonicalLoading, setCanonicalLoading] = useState(false);
   const [status, setStatus] = useState("new");
   const [busy, setBusy] = useState<string | null>(null);
   const [selected, setSelected] = useState<DemandItem | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [reason, setReason] = useState("");
   const [bulkDecision, setBulkDecision] = useState<Decision | null>(null);
+  const [selectedDecision, setSelectedDecision] = useState<Decision | null>(null);
+  const [canonicalId, setCanonicalId] = useState("");
+  const [snoozeUntil, setSnoozeUntil] = useState("");
 
   useEffect(() => {
     let active = true;
-    void fetch(`/api/v1/demand?status=${status}`, { cache: "no-store" }).then(async (response) => {
-      if (!response.ok) throw new Error("Demand could not be loaded.");
-      const body = await response.json() as { data?: DemandItem[] };
-      if (active) setItems(body.data ?? []);
-    }).catch((error) => { if (active) announce(error instanceof Error ? error.message : "Demand could not be loaded."); });
+    void fetch(`/api/v1/demand?status=${encodeURIComponent(status)}`, { cache: "no-store" }).then(async (response) => {
+      const body = await response.json() as { data?: DemandItem[]; error?: { message?: string } };
+      if (!response.ok) throw new Error(body.error?.message ?? "Demand could not be loaded.");
+      if (active) {
+        setItems(body.data ?? []);
+        setSelectedIds(new Set());
+      }
+    }).catch((error) => {
+      if (active) announce(error instanceof Error ? error.message : "Demand could not be loaded.");
+    });
     return () => { active = false; };
   }, [announce, status]);
 
+  useEffect(() => {
+    if (selectedDecision !== "duplicate" || !selected) return;
+    let active = true;
+    void fetch("/api/v1/demand?status=accepted", { cache: "no-store" }).then(async (response) => {
+      const body = await response.json() as { data?: DemandItem[]; error?: { message?: string } };
+      if (!response.ok) throw new Error(body.error?.message ?? "Canonical demand could not be loaded.");
+      if (active) {
+        setCanonicalItems((body.data ?? []).filter((candidate) =>
+          candidate.id !== selected.id
+          && (!selected.teamId || !candidate.teamId || candidate.teamId === selected.teamId)
+        ));
+      }
+    }).catch((error) => {
+      if (active) {
+        setCanonicalItems([]);
+        announce(error instanceof Error ? error.message : "Canonical demand could not be loaded.");
+      }
+    }).finally(() => {
+      if (active) setCanonicalLoading(false);
+    });
+    return () => { active = false; };
+  }, [announce, selected, selectedDecision]);
+
   const selectedItems = useMemo(() => items.filter((item) => selectedIds.has(item.id)), [items, selectedIds]);
-  const toggle = (id: string) => setSelectedIds((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
-  const toggleAll = () => setSelectedIds((current) => current.size === items.length ? new Set() : new Set(items.map((item) => item.id)));
+
+  const toggle = (id: string) => setSelectedIds((current) => {
+    const next = new Set(current);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
+
+  const toggleAll = () => setSelectedIds((current) =>
+    current.size === items.length ? new Set() : new Set(items.map((item) => item.id))
+  );
+
+  const closeTriage = () => {
+    setSelected(null);
+    setSelectedDecision(null);
+    setBulkDecision(null);
+    setReason("");
+    setCanonicalId("");
+    setCanonicalItems([]);
+    setCanonicalLoading(false);
+    setSnoozeUntil("");
+  };
+
+  const openTriage = (item: DemandItem, decision: Decision) => {
+    closeTriage();
+    if (decision === "duplicate") setCanonicalLoading(true);
+    setSelected(item);
+    setSelectedDecision(decision);
+  };
+
+  const openBulkTriage = (decision: Exclude<Decision, "duplicate">) => {
+    closeTriage();
+    setBulkDecision(decision);
+  };
 
   const triage = async (item: DemandItem, decision: Decision) => {
     const explanation = reason.trim();
-    if (!explanation) { setSelected(item); announce("Add a reason before recording a triage decision."); return; }
+    if (!explanation) { announce("Add a reason before recording a triage decision."); return; }
+    if (decision === "duplicate" && !canonicalId) { announce("Select the canonical demand item."); return; }
+    if (decision === "snoozed" && !snoozeUntil) { announce("Select when this demand should return."); return; }
     setBusy(item.id);
     try {
-      const response = await fetch(`/api/v1/demand/${item.id}`, { method: "POST", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ decision, reason: explanation }) });
+      const response = await fetch(`/api/v1/demand/${item.id}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() },
+        body: JSON.stringify({
+          decision,
+          reason: explanation,
+          canonicalId: decision === "duplicate" ? canonicalId : undefined,
+          snoozeUntil: decision === "snoozed" ? new Date(snoozeUntil).toISOString() : undefined,
+        }),
+      });
       const body = await response.json() as { error?: { message?: string } };
       if (!response.ok) throw new Error(body.error?.message ?? "Demand triage failed.");
       setItems((current) => current.filter((candidate) => candidate.id !== item.id));
-      setSelected(null); setReason(""); setSelectedIds((current) => { const next = new Set(current); next.delete(item.id); return next; });
+      setSelectedIds((current) => {
+        const next = new Set(current);
+        next.delete(item.id);
+        return next;
+      });
+      closeTriage();
       announce(`Demand ${decision}.`);
-    } catch (error) { announce(error instanceof Error ? error.message : "Demand triage failed."); } finally { setBusy(null); }
+    } catch (error) {
+      announce(error instanceof Error ? error.message : "Demand triage failed.");
+    } finally {
+      setBusy(null);
+    }
   };
 
   const bulkTriage = async () => {
     const explanation = reason.trim();
     if (!bulkDecision || !explanation || !selectedItems.length) return;
+    if (bulkDecision === "snoozed" && !snoozeUntil) {
+      announce("Select when the demand should return.");
+      return;
+    }
     setBusy("bulk");
     try {
-      const response = await fetch("/api/v1/demand/bulk-triage", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ demandIds: selectedItems.map((item) => item.id), decision: bulkDecision, reason: explanation }) });
+      const response = await fetch("/api/v1/demand/bulk-triage", {
+        method: "POST",
+        headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() },
+        body: JSON.stringify({
+          demandIds: selectedItems.map((item) => item.id),
+          decision: bulkDecision,
+          reason: explanation,
+          snoozeUntil: bulkDecision === "snoozed" ? new Date(snoozeUntil).toISOString() : undefined,
+        }),
+      });
       const body = await response.json() as { data?: { count: number }; error?: { message?: string } };
       if (!response.ok) throw new Error(body.error?.message ?? "Bulk triage failed.");
-      const ids = new Set(selectedItems.map((item) => item.id)); setItems((current) => current.filter((item) => !ids.has(item.id))); setSelectedIds(new Set()); setBulkDecision(null); setReason("");
+      const ids = new Set(selectedItems.map((item) => item.id));
+      setItems((current) => current.filter((item) => !ids.has(item.id)));
+      setSelectedIds(new Set());
+      closeTriage();
       announce(`${body.data?.count ?? ids.size} demand items ${bulkDecision}.`);
-    } catch (error) { announce(error instanceof Error ? error.message : "Bulk triage failed."); } finally { setBusy(null); }
+    } catch (error) {
+      announce(error instanceof Error ? error.message : "Bulk triage failed.");
+    } finally {
+      setBusy(null);
+    }
   };
 
-  return <div className="page page-wide"><PageHeader title="Demand inbox" description="Review incoming work before it enters replenishment and consumes team capacity."><div className="segmented">{["new", "accepted", "deferred", "declined"].map((candidate) => <button className={status === candidate ? "active" : ""} onClick={() => setStatus(candidate)} key={candidate}>{candidate[0].toUpperCase() + candidate.slice(1)}</button>)}</div></PageHeader><section className="panel"><div className="panel-header"><div style={{ display: "flex", alignItems: "center", gap: 9 }}><input type="checkbox" aria-label="Select all demand" checked={items.length > 0 && selectedItems.length === items.length} onChange={toggleAll} /><h2>{status[0].toUpperCase() + status.slice(1)} demand</h2></div><span>{items.length} items · governed triage</span></div>{selectedItems.length > 0 && <div className="toolbar" role="toolbar" aria-label="Bulk demand actions"><strong>{selectedItems.length} selected</strong><Button size="sm" onClick={() => setBulkDecision("accepted")} disabled={busy !== null}>Accept</Button><Button variant="secondary" size="sm" onClick={() => setBulkDecision("deferred")} disabled={busy !== null}>Defer</Button><Button variant="ghost" size="sm" onClick={() => setBulkDecision("declined")} disabled={busy !== null}>Decline</Button><Button variant="ghost" size="sm" onClick={() => setSelectedIds(new Set())}>Clear</Button></div>}{items.length ? <div className="demand-list">{items.map((item) => <article className="demand-row" key={item.id}><input type="checkbox" aria-label={`Select ${item.title}`} checked={selectedIds.has(item.id)} onChange={() => toggle(item.id)} /><div className="demand-rank">#{item.rank}</div><div className="demand-copy"><strong>{item.title}</strong><span>{item.description || "No description provided."}</span><small>{teams.find((team) => team.id === item.teamId)?.name ?? "Workspace"} · {item.classOfService.replace("_", " ")}{item.dueDate ? ` · Due ${formatDate(item.dueDate)}` : ""}</small></div><div className="demand-signals"><span>Value {item.expectedValue ?? "—"}</span><span>Risk {item.risk ?? "—"}</span></div>{status === "new" && <div className="demand-actions"><Button size="sm" disabled={busy === item.id} onClick={() => void triage(item, "accepted")}>Accept</Button><Button variant="secondary" size="sm" disabled={busy === item.id} onClick={() => void triage(item, "deferred")}>Defer</Button><Button variant="ghost" size="sm" disabled={busy === item.id} onClick={() => void triage(item, "declined")}>Decline</Button></div>}</article>)}</div> : <div className="empty-settings"><Inbox size={24} /><strong>No {status} demand</strong><p>Incoming requests become replenishment candidates only after an explicit triage decision.</p></div>}</section>{(selected || bulkDecision) && <div className="overlay" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && (setSelected(null), setBulkDecision(null))}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="demand-triage-title"><header className="modal-header"><Inbox size={17} /><h2 id="demand-triage-title">{bulkDecision ? `Triage ${selectedItems.length} demand items` : "Triage demand"}<button type="button" className="icon-button" onClick={() => { setSelected(null); setBulkDecision(null); }} aria-label="Close"><X size={16} /></button></h2></header><div className="modal-body">{selected ? <strong>{selected.title}</strong> : <strong>{selectedItems.length} selected items</strong>}<p>Record the decision rationale in the audit trail.</p><textarea className="field" rows={4} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Explain the customer or delivery reasoning…" autoFocus /></div><footer className="modal-footer"><Button variant="ghost" onClick={() => { setSelected(null); setBulkDecision(null); }}>Cancel</Button>{selected ? <><Button onClick={() => void triage(selected, "accepted")} disabled={!reason.trim() || busy !== null}>Accept demand</Button><Button variant="secondary" onClick={() => void triage(selected, "deferred")} disabled={!reason.trim() || busy !== null}>Defer</Button><Button variant="ghost" onClick={() => void triage(selected, "declined")} disabled={!reason.trim() || busy !== null}>Decline</Button></> : <Button onClick={() => void bulkTriage()} disabled={!reason.trim() || busy !== null}>Apply to {selectedItems.length}</Button>}</footer></section></div>}</div>;
+  const requiresSnooze = selectedDecision === "snoozed" || bulkDecision === "snoozed";
+  const singleDecisionReady = Boolean(
+    reason.trim()
+    && selectedDecision
+    && (!requiresSnooze || snoozeUntil)
+    && (selectedDecision !== "duplicate" || canonicalId)
+  );
+  const bulkDecisionReady = Boolean(reason.trim() && bulkDecision && (!requiresSnooze || snoozeUntil));
+
+  return (
+    <div className="page page-wide">
+      <PageHeader title="Demand inbox" description="Review incoming work before it enters replenishment and consumes team capacity.">
+        <div className="segmented">
+          {statuses.map((candidate) => (
+            <button className={status === candidate ? "active" : ""} onClick={() => setStatus(candidate)} key={candidate}>
+              {candidate[0].toUpperCase() + candidate.slice(1)}
+            </button>
+          ))}
+        </div>
+      </PageHeader>
+      <section className="panel">
+        <div className="panel-header">
+          <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
+            <input type="checkbox" aria-label="Select all demand" checked={items.length > 0 && selectedItems.length === items.length} onChange={toggleAll} />
+            <h2>{status[0].toUpperCase() + status.slice(1)} demand</h2>
+          </div>
+          <span>{items.length} items · governed triage</span>
+        </div>
+        {selectedItems.length > 0 && (
+          <div className="toolbar" role="toolbar" aria-label="Bulk demand actions">
+            <strong>{selectedItems.length} selected</strong>
+            <Button size="sm" onClick={() => openBulkTriage("accepted")} disabled={busy !== null}>Accept</Button>
+            <Button variant="secondary" size="sm" onClick={() => openBulkTriage("deferred")} disabled={busy !== null}>Defer</Button>
+            <Button variant="ghost" size="sm" onClick={() => openBulkTriage("snoozed")} disabled={busy !== null}>Snooze</Button>
+            <Button variant="ghost" size="sm" onClick={() => openBulkTriage("declined")} disabled={busy !== null}>Decline</Button>
+            <Button variant="ghost" size="sm" onClick={() => setSelectedIds(new Set())}>Clear</Button>
+          </div>
+        )}
+        {items.length ? (
+          <div className="demand-list">
+            {items.map((item) => (
+              <article className="demand-row" key={item.id}>
+                <input type="checkbox" aria-label={`Select ${item.title}`} checked={selectedIds.has(item.id)} onChange={() => toggle(item.id)} />
+                <div className="demand-rank">#{item.rank}</div>
+                <div className="demand-copy">
+                  <strong>{item.title}</strong>
+                  <span>{item.description || "No description provided."}</span>
+                  <small>
+                    {teams.find((team) => team.id === item.teamId)?.name ?? "Workspace"} · {item.classOfService.replace("_", " ")}
+                    {item.dueDate ? ` · Due ${formatDate(item.dueDate)}` : ""}
+                    {item.snoozeUntil ? ` · Returns ${formatDate(item.snoozeUntil)}` : ""}
+                    {item.canonicalDemandId ? ` · Canonical ${item.canonicalDemandId}` : ""}
+                  </small>
+                </div>
+                <div className="demand-signals">
+                  <span>Value {item.expectedValue ?? "—"}</span>
+                  <span>Risk {item.risk ?? "—"}</span>
+                </div>
+                {status === "new" && (
+                  <div className="demand-actions">
+                    <Button size="sm" disabled={busy === item.id} onClick={() => openTriage(item, "accepted")}>Accept</Button>
+                    <Button variant="secondary" size="sm" disabled={busy === item.id} onClick={() => openTriage(item, "deferred")}>Defer</Button>
+                    <Button variant="ghost" size="sm" disabled={busy === item.id} onClick={() => openTriage(item, "snoozed")}>Snooze</Button>
+                    <Button variant="ghost" size="sm" disabled={busy === item.id} onClick={() => openTriage(item, "duplicate")}>Duplicate</Button>
+                    <Button variant="ghost" size="sm" disabled={busy === item.id} onClick={() => openTriage(item, "declined")}>Decline</Button>
+                  </div>
+                )}
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="empty-settings">
+            <Inbox size={24} />
+            <strong>No {status} demand</strong>
+            <p>Incoming requests become replenishment candidates only after an explicit triage decision.</p>
+          </div>
+        )}
+      </section>
+      {(selected || bulkDecision) && (
+        <div className="overlay" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && closeTriage()}>
+          <section className="modal" role="dialog" aria-modal="true" aria-labelledby="demand-triage-title">
+            <header className="modal-header">
+              <Inbox size={17} />
+              <h2 id="demand-triage-title">{bulkDecision ? `Triage ${selectedItems.length} demand items` : `${selectedDecision ?? "Triage"} demand`}</h2>
+              <button type="button" className="icon-button" onClick={closeTriage} aria-label="Close"><X size={16} /></button>
+            </header>
+            <div className="modal-body">
+              {selected ? <strong>{selected.title}</strong> : <strong>{selectedItems.length} selected items</strong>}
+              <p>Record the decision rationale in the audit trail.</p>
+              {requiresSnooze && (
+                <label>
+                  Return at
+                  <input className="field" type="datetime-local" value={snoozeUntil} min={dateTimeLocalValue(new Date())} onChange={(event) => setSnoozeUntil(event.target.value)} />
+                </label>
+              )}
+              {selectedDecision === "duplicate" && (
+                <label>
+                  Canonical demand
+                  <select className="field" value={canonicalId} onChange={(event) => setCanonicalId(event.target.value)} disabled={canonicalLoading}>
+                    <option value="">{canonicalLoading ? "Loading accepted demand…" : "Select canonical item"}</option>
+                    {canonicalItems.map((item) => <option value={item.id} key={item.id}>{item.title}</option>)}
+                  </select>
+                  {!canonicalLoading && canonicalItems.length === 0 && <small>No accepted demand is available in this scope.</small>}
+                </label>
+              )}
+              <textarea className="field" rows={4} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Explain the customer or delivery reasoning…" autoFocus />
+            </div>
+            <footer className="modal-footer">
+              <Button variant="ghost" onClick={closeTriage}>Cancel</Button>
+              {selected && selectedDecision
+                ? <Button onClick={() => void triage(selected, selectedDecision)} disabled={!singleDecisionReady || busy !== null}>Apply {selectedDecision}</Button>
+                : <Button onClick={() => void bulkTriage()} disabled={!bulkDecisionReady || busy !== null}>Apply to {selectedItems.length}</Button>}
+            </footer>
+          </section>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function PageHeader({ title, description, children }: { title: string; description: string; children?: React.ReactNode }) {
-  return <div className="page-header"><div className="page-heading"><div className="eyebrow">Product operating loop</div><h1>{title}</h1><p>{description}</p></div>{children && <div className="header-actions">{children}</div>}</div>;
+  return (
+    <div className="page-header">
+      <div className="page-heading">
+        <div className="eyebrow">Product operating loop</div>
+        <h1>{title}</h1>
+        <p>{description}</p>
+      </div>
+      {children && <div className="header-actions">{children}</div>}
+    </div>
+  );
 }
