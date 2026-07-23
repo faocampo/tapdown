@@ -1,4 +1,5 @@
 import { Prisma } from "@/generated/prisma/client";
+import { evaluateAdditionalFlowSignals } from "@/modules/kanban/domain/signals";
 
 export interface Job<T = unknown> { id: string; type: string; attempt: number; workspaceId: string; payload: T }
 export interface JobContext { log: (event: Record<string, unknown>) => void; markCompleted: (id: string) => Promise<void>; markFailed: (id: string, error: string, retryAt?: Date) => Promise<void>; enqueue?: (job: Omit<Job, "attempt">) => Promise<void> }
@@ -33,8 +34,11 @@ async function evaluateKanbanAlerts(workspaceId: string) {
     return eligible;
   };
   const issues = await prisma.issue.findMany({ where: { workspaceId, archivedAt: null, committedAt: { not: null }, deliveredAt: null }, include: { team: { select: { id: true, workflowId: true } }, blocks: { where: { resolvedAt: null }, select: { id: true, escalationAt: true } } }, take: 2_000 });
+  const issuesByTeam = new Map<string, typeof issues>();
+  for (const issue of issues) issuesByTeam.set(issue.teamId, [...(issuesByTeam.get(issue.teamId) ?? []), issue]);
+  const additionalSignalsEmitted = new Set<string>();
   let created = 0;
-  const emit = async (input: { teamId: string; issueId: string; outcome: string; type: string; title: string; body: string; actionUrl: string; deduplicationKey: string }) => {
+  const emit = async (input: { teamId: string; issueId?: string; outcome: string; type: string; title: string; body: string; actionUrl: string; deduplicationKey: string }) => {
     const recipients = await recipientsFor(input.teamId, input.outcome);
     for (const recipientId of recipients) {
       const deduplicationKey = `${input.deduplicationKey}:${recipientId}`;
@@ -43,7 +47,7 @@ async function evaluateKanbanAlerts(workspaceId: string) {
     }
   };
   for (const issue of issues) {
-    const policy = issue.team.workflowId ? await prisma.kanbanPolicy.findFirst({ where: { workspaceId, workflowId: issue.team.workflowId, status: { in: ["observing", "enforced"] } }, include: { sles: true, classPolicies: true }, orderBy: { version: "desc" } }) : null;
+    const policy = issue.team.workflowId ? await prisma.kanbanPolicy.findFirst({ where: { workspaceId, workflowId: issue.team.workflowId, status: { in: ["observing", "enforced"] } }, include: { sles: true, classPolicies: true, limits: { include: { states: { select: { stateId: true } } } }, workflow: { select: { states: { select: { id: true, position: true } } } } }, orderBy: { version: "desc" } }) : null;
     if (!policy || !issue.committedAt) continue;
     const sle = policy.sles.find((candidate) => candidate.classOfService === issue.classOfService) ?? policy.sles.find((candidate) => candidate.classOfService === null);
     if (sle) {
@@ -55,6 +59,24 @@ async function evaluateKanbanAlerts(workspaceId: string) {
     const classPolicy = policy.classPolicies.find((candidate) => candidate.key === issue.classOfService);
     const threshold = classPolicy?.inactivityThresholdSeconds;
     if (threshold && issue.currentStateEnteredAt && now.getTime() - issue.currentStateEnteredAt.getTime() >= threshold * 1000) await emit({ teamId: issue.teamId, issueId: issue.id, outcome: "stale_work", type: "stale_work", title: `${issue.identifier} may be stale`, body: `No state change for ${Math.round((now.getTime() - issue.currentStateEnteredAt.getTime()) / 86_400_000)} days.`, actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `hourly:stale:${issue.id}:${policy.version}` });
+    const signalCacheKey = `${issue.teamId}:${policy.id}`;
+    if (!additionalSignalsEmitted.has(signalCacheKey)) {
+      const signals = evaluateAdditionalFlowSignals({
+        policy: {
+          id: policy.id,
+          version: policy.version,
+          commitmentStateId: policy.commitmentStateId ?? "",
+          deliveryStateId: policy.deliveryStateId ?? "",
+          states: policy.workflow.states,
+          limits: policy.limits.map((limit) => ({ id: limit.id, name: limit.name, scope: limit.scope, maxItems: limit.maxItems, classOfService: limit.classOfService, stateIds: limit.states.map((state) => state.stateId) })),
+          serviceLevels: policy.sles.map((sle) => ({ targetSeconds: sle.targetSeconds, classOfService: sle.classOfService })),
+        },
+        issues: issuesByTeam.get(issue.teamId) ?? [],
+        now,
+      });
+      for (const signal of signals) await emit(signal);
+      additionalSignalsEmitted.add(signalCacheKey);
+    }
   }
   return created;
 }
