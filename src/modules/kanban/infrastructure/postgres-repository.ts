@@ -220,7 +220,7 @@ export class PostgresKanbanRepository {
     ]);
     const dailyRows = projectId ? [] : await prisma.kanbanMetricDaily.findMany({
       where: { teamId, workflowId: team.workflowId, classOfService, reportingDate: { gte: dailyFrom, ...(range?.to ? { lte: range.to } : {}) } },
-      select: { reportingDate: true, stateId: true, classOfService: true, endOfDayWip: true, arrivals: true, commitments: true, deliveries: true, cancellations: true, blockedItems: true, accumulatedBlockedSeconds: true, lastObservedAt: true },
+      select: { reportingDate: true, stateId: true, classOfService: true, endOfDayWip: true, arrivals: true, commitments: true, deliveries: true, cancellations: true, blockedItems: true, accumulatedBlockedSeconds: true, dataQuality: true, lastObservedAt: true },
       orderBy: [{ reportingDate: "asc" }, { lastObservedAt: "asc" }],
     });
     const [transitions, statePolicies] = await Promise.all([

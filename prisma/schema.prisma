@@ -783,6 +783,7 @@ model KanbanMetricDaily {
   cancellations             Int             @default(0)
   blockedItems              Int             @default(0) @map("blocked_items")
   accumulatedBlockedSeconds Int             @default(0) @map("accumulated_blocked_seconds")
+  dataQuality               FlowDataQuality @default(exact) @map("data_quality")
   lastObservedAt            DateTime        @default(now()) @map("last_observed_at")
   team                      Team            @relation(fields: [teamId], references: [id], onDelete: Cascade)
 
