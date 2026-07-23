@@ -68,7 +68,7 @@ export function createCurveMcpServer(actor: TransitionActor, scopes: readonly st
   server.registerTool("get_flow_forecast", {
     title: "Get flow forecast", description: "Run a deterministic throughput forecast with visible history and simulation assumptions.",
     inputSchema: z.object({ workspace: z.string().min(1), teamId: z.string().min(1), workflowId: z.string().min(1), classOfService: z.enum(["standard", "fixed_date", "expedite", "intangible"]).optional(), mode: z.enum(["items_by_date", "date_for_items"]), horizonDays: z.number().int().positive().optional(), itemCount: z.number().int().positive().optional(), seed: z.number().int().default(42) }), annotations: { readOnlyHint: true, openWorldHint: false },
-  }, async ({ workspace, teamId, workflowId, classOfService, mode, horizonDays, itemCount, seed }) => { assertWorkspace(workspace); return content(await kanbanRuntime.forecast({ teamId, workflowId, classOfService, mode, horizonDays, itemCount, seed, historyDays: 90, simulations: 10_000 }, actor)); });
+  }, async ({ workspace, teamId, workflowId, classOfService, mode, horizonDays, itemCount, seed }) => { assertWorkspace(workspace); return content(await kanbanRuntime.requestForecast({ teamId, workflowId, classOfService, mode, horizonDays, itemCount, seed, historyDays: 90, simulations: 10_000 }, actor)); });
 
   server.registerTool("get_demand_capability", {
     title: "Get demand and capability", description: "Read arrival, delivery, cancellation, and capability signals.",
