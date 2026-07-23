@@ -64,10 +64,23 @@ describe("work runtime", () => {
     });
   });
 
+  describe("createInitiative", () => {
+    it("creates an initiative for an admin", async () => {
+      const before = await workRuntime.listInitiatives(actor);
+      const created = await workRuntime.createInitiative(actor, { name: "New initiative", description: "Desc", state: "planned", targetDate: "2026-12-31" }, "key");
+      expect(created.name).toBe("New initiative");
+      const after = await workRuntime.listInitiatives(actor);
+      expect(after.length).toBe(before.length + 1);
+    });
+
+    it("rejects initiative creation for a member", async () => {
+      await expect(workRuntime.createInitiative({ ...actor, role: "member" }, { name: "New" }, "key")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    });
+  });
+
   describe("updateInitiative", () => {
     it("updates an initiative for an admin", async () => {
-      const before = await workRuntime.getInitiative(actor, "i1");
-      const updated = await workRuntime.updateInitiative(actor, "i1", before.version ?? 1, { name: "Renamed initiative", description: "Updated description", state: "active", targetDate: "2026-12-31", manualProgress: 75 }, "key");
+      const updated = await workRuntime.updateInitiative(actor, "i1", 1, { name: "Renamed initiative", description: "Updated description", state: "active", targetDate: "2026-12-31", manualProgress: 75 }, "key");
       expect(updated.name).toBe("Renamed initiative");
       expect(updated.state).toBe("active");
       expect(updated.progress).toBe(75);
