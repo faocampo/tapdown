@@ -10,8 +10,6 @@ import {
   customerSchema,
   evidenceReviewSchema,
   evidenceSchema,
-  type CustomerInput,
-  type CustomerRequestInput,
   type EvidenceInput,
   type OpportunityReviewInput,
 } from "./customer-schemas";
@@ -116,7 +114,15 @@ export type DemoOpportunityRecord = {
   updatedAt: string;
 };
 
-export const demoCustomerEvidenceStore = {
+type DemoCustomerEvidenceStore = {
+  customers: DemoCustomerRecord[];
+  requests: DemoCustomerRequestRecord[];
+  evidence: DemoEvidenceRecord[];
+  links: DemoEvidenceLinkRecord[];
+  opportunities: DemoOpportunityRecord[];
+};
+
+export const demoCustomerEvidenceStore: DemoCustomerEvidenceStore = {
   customers: [{
     id: DEMO_CUSTOMER_ID,
     workspaceId: "workspace-curve",
@@ -128,7 +134,7 @@ export const demoCustomerEvidenceStore = {
     createdBy: "u1",
     createdAt: demoTimestamp,
     updatedAt: demoTimestamp,
-  }] satisfies DemoCustomerRecord[],
+  }],
   requests: [{
     id: DEMO_REQUEST_ID,
     workspaceId: "workspace-curve",
@@ -146,7 +152,7 @@ export const demoCustomerEvidenceStore = {
     createdBy: "u1",
     createdAt: demoTimestamp,
     updatedAt: demoTimestamp,
-  }] satisfies DemoCustomerRequestRecord[],
+  }],
   evidence: [{
     id: DEMO_EVIDENCE_ID,
     workspaceId: "workspace-curve",
@@ -188,7 +194,7 @@ export const demoCustomerEvidenceStore = {
     createdBy: "u1",
     createdAt: demoTimestamp,
     updatedAt: demoTimestamp,
-  }] satisfies DemoEvidenceRecord[],
+  }],
   links: [{
     id: "a4000000-0000-4000-8000-000000000001",
     workspaceId: "workspace-curve",
@@ -205,8 +211,8 @@ export const demoCustomerEvidenceStore = {
     targetId: "p1",
     createdBy: "u1",
     createdAt: demoTimestamp,
-  }] satisfies DemoEvidenceLinkRecord[],
-  opportunities: [] as DemoOpportunityRecord[],
+  }],
+  opportunities: [],
 };
 
 export function isCustomerEvidencePostgresMode() {
@@ -336,13 +342,59 @@ async function validateEvidenceLink(
     if (!visible) throw Object.assign(new Error("Linked saved view was not found."), { code: "NOT_FOUND" });
     return;
   }
-  const model = targetType === "customer"
-    ? tx.customer
+  const target = targetType === "customer"
+    ? await tx.customer.findFirst({ where: { id: targetId, workspaceId: actor.workspaceId }, select: { id: true } })
     : targetType === "customer_request"
-      ? tx.customerRequest
-      : tx.opportunity;
-  const target = await model.findFirst({ where: { id: targetId, workspaceId: actor.workspaceId }, select: { id: true } });
+      ? await tx.customerRequest.findFirst({ where: { id: targetId, workspaceId: actor.workspaceId }, select: { id: true } })
+      : await tx.opportunity.findFirst({ where: { id: targetId, workspaceId: actor.workspaceId }, select: { id: true } });
   if (!target) throw Object.assign(new Error(`Linked ${targetType.replace("_", " ")} was not found.`), { code: "NOT_FOUND" });
+}
+
+async function validateDemoEvidenceLink(
+  actor: TransitionActor,
+  targetType: EvidenceInput["links"][number]["targetType"],
+  targetId: string,
+) {
+  if (targetType === "issue" || targetType === "project") {
+    const { demoState } = await import("@/modules/work/application/demo-runtime");
+    const target = targetType === "issue"
+      ? demoState.issues.find((candidate) => candidate.id === targetId)
+      : demoState.projects.find((candidate) => candidate.id === targetId);
+    if (!target) throw Object.assign(new Error(`Linked ${targetType} was not found.`), { code: "NOT_FOUND" });
+    assertTeamAccess(actor, actor.workspaceId, target.teamId, "team.read");
+    return;
+  }
+  if (targetType === "saved_view") {
+    const { getView } = await import("@/modules/work/application/views-runtime");
+    await getView(actor, targetId);
+    return;
+  }
+  const found = targetType === "customer"
+    ? demoCustomerEvidenceStore.customers.some((candidate) => candidate.id === targetId && candidate.workspaceId === actor.workspaceId)
+    : targetType === "customer_request"
+      ? demoCustomerEvidenceStore.requests.some((candidate) => candidate.id === targetId && candidate.workspaceId === actor.workspaceId)
+      : demoCustomerEvidenceStore.opportunities.some((candidate) => candidate.id === targetId && candidate.workspaceId === actor.workspaceId);
+  if (!found) throw Object.assign(new Error(`Linked ${targetType.replace("_", " ")} was not found.`), { code: "NOT_FOUND" });
+}
+
+async function auditCustomerEvidenceRead(
+  actor: TransitionActor,
+  action: string,
+  resourceType: string,
+  resourceId: string,
+  metadata: Record<string, unknown>,
+) {
+  await getPrisma().auditEvent.create({
+    data: {
+      workspaceId: actor.workspaceId,
+      actorId: actor.userId,
+      action,
+      resourceType,
+      resourceId,
+      requestId: crypto.randomUUID(),
+      metadata: metadata as Prisma.InputJsonValue,
+    },
+  });
 }
 
 export async function createCustomer(
@@ -400,7 +452,7 @@ export async function listCustomers(actor: TransitionActor) {
   if (!isCustomerEvidencePostgresMode()) {
     return demoCustomerEvidenceStore.customers.filter((customer) => customer.workspaceId === actor.workspaceId);
   }
-  return getPrisma().customer.findMany({
+  const rows = await getPrisma().customer.findMany({
     where: { workspaceId: actor.workspaceId },
     orderBy: { updatedAt: "desc" },
     take: 200,
@@ -415,6 +467,8 @@ export async function listCustomers(actor: TransitionActor) {
       updatedAt: true,
     },
   });
+  await auditCustomerEvidenceRead(actor, "customer.ledger.read", "workspace", actor.workspaceId, { customerCount: rows.length });
+  return rows;
 }
 
 function redactRequest<T extends {
@@ -444,7 +498,17 @@ export async function listCustomerRequests(actor: TransitionActor, customerId?: 
     const customers = new Map(demoCustomerEvidenceStore.customers.map((customer) => [customer.id, customer]));
     return demoCustomerEvidenceStore.requests
       .filter((request) => request.workspaceId === actor.workspaceId && (!customerId || request.customerId === customerId))
-      .map((request) => redactRequest({ ...request, quote: request.quote ?? null, retentionUntil: request.retentionUntil ?? null, customer: customers.get(request.customerId)! }));
+      .map((request) => {
+        const customer = customers.get(request.customerId);
+        return redactRequest({
+          ...request,
+          quote: request.quote ?? null,
+          retentionUntil: request.retentionUntil ?? null,
+          customer: customer
+            ? { retentionUntil: customer.retentionUntil ?? null, retentionClass: customer.retentionClass }
+            : { retentionUntil: null, retentionClass: "standard" },
+        });
+      });
   }
   const prisma = getPrisma();
   const rows = await prisma.customerRequest.findMany({
@@ -474,7 +538,12 @@ export async function listCustomerRequests(actor: TransitionActor, customerId?: 
     select: { id: true, retentionUntil: true, retentionClass: true },
   });
   const customersById = new Map(customers.map((customer) => [customer.id, customer]));
-  return rows.map((row) => redactRequest({ ...row, customer: customersById.get(row.customerId) ?? { retentionUntil: null, retentionClass: "standard" } }));
+  const redacted = rows.map((row) => redactRequest({ ...row, customer: customersById.get(row.customerId) ?? { retentionUntil: null, retentionClass: "standard" } }));
+  await auditCustomerEvidenceRead(actor, "customer.requests.read", customerId ? "customer" : "workspace", customerId ?? actor.workspaceId, {
+    requestCount: redacted.length,
+    redactedCount: redacted.filter((row) => row.redacted).length,
+  });
+  return redacted;
 }
 
 export async function createCustomerRequest(
@@ -577,6 +646,7 @@ export async function createEvidence(
     if (input.requestId && !demoCustomerEvidenceStore.requests.some((request) => request.id === input.requestId && request.workspaceId === actor.workspaceId)) {
       throw Object.assign(new Error("Customer request was not found."), { code: "NOT_FOUND" });
     }
+    for (const link of input.links) await validateDemoEvidenceLink(actor, link.targetType, link.targetId);
     const now = new Date().toISOString();
     const { links, ...record } = input;
     const row: DemoEvidenceRecord = {
@@ -671,7 +741,12 @@ export async function listEvidence(actor: TransitionActor, customerId?: string) 
       .map((evidence) => redactEvidence({
         ...evidence,
         retentionUntil: evidence.retentionUntil ?? null,
-        customer: evidence.customerId ? customers.get(evidence.customerId) ?? null : null,
+        customer: evidence.customerId
+          ? (() => {
+              const customer = customers.get(evidence.customerId!);
+              return customer ? { retentionUntil: customer.retentionUntil ?? null, retentionClass: customer.retentionClass } : null;
+            })()
+          : null,
         links: demoCustomerEvidenceStore.links.filter((link) => link.evidenceId === evidence.id),
       }));
   }
@@ -691,11 +766,16 @@ export async function listEvidence(actor: TransitionActor, customerId?: string) 
       : [],
   ]);
   const customersById = new Map(customers.map((customer) => [customer.id, customer]));
-  return rows.map((row) => redactEvidence({
+  const redacted = rows.map((row) => redactEvidence({
     ...row,
     customer: row.customerId ? customersById.get(row.customerId) ?? null : null,
     links: links.filter((link) => link.evidenceId === row.id),
   }));
+  await auditCustomerEvidenceRead(actor, "customer.evidence.read", customerId ? "customer" : "workspace", customerId ?? actor.workspaceId, {
+    evidenceCount: redacted.length,
+    redactedCount: redacted.filter((row) => row.redacted).length,
+  });
+  return redacted;
 }
 
 export async function reviewEvidence(

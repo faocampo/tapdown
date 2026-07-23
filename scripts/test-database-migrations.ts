@@ -33,20 +33,101 @@ async function main() {
       create or replace function auth.jwt() returns jsonb language sql stable as $$ select '{}'::jsonb $$;
     `);
     const npm = process.platform === "win32" ? "npm.cmd" : "npm";
-    run(npm, ["run", "db:migrations:apply", "--", "--confirm-host=127.0.0.1", "--through=prisma:20260721000000_baseline"]);
+    run(npm, ["run", "db:migrations:apply", "--", "--confirm-host=127.0.0.1", "--through=supabase:20260722220000_customer_evidence"]);
     const retainedId = "11111111-1111-4111-8111-111111111111";
+    const actorId = "22222222-2222-4222-8222-222222222222";
+    const legacyCustomerId = "55555555-5555-4555-8555-555555555555";
+    const legacyEvidenceId = "66666666-6666-4666-8666-666666666666";
+    const legacyOpportunityId = "77777777-7777-4777-8777-777777777777";
     await pool.query(
       "insert into public.workspaces (id, slug, name, timezone, updated_at) values ($1, 'upgrade-fixture', 'Upgrade fixture', 'UTC', now())",
       [retainedId],
     );
-    run(npm, ["run", "db:migrations:apply", "--", "--confirm-host=127.0.0.1"]);
-    run(npm, ["run", "db:migrations:apply", "--", "--confirm-host=127.0.0.1"]);
-    run(npm, ["run", "db:migrations:audit"]);
-    const actorId = "22222222-2222-4222-8222-222222222222";
     await pool.query(
       "insert into public.users (id, email, display_name, updated_at) values ($1, 'migration-test@curve.local', 'Migration Test', now())",
       [actorId],
     );
+    await pool.query(
+      "insert into public.customers (id, workspace_id, name, consent_class, created_by) values ($1, $2, 'Legacy customer', 'customer_approved', $3)",
+      [legacyCustomerId, retainedId, actorId],
+    );
+    await pool.query(
+      "insert into public.evidence (id, workspace_id, customer_id, kind, quote, sensitivity, review_status, created_by) values ($1, $2, $3, 'legacy_quote', 'Preserve this exact quote', 'customer_approved', 'accepted', $4)",
+      [legacyEvidenceId, retainedId, legacyCustomerId, actorId],
+    );
+    await pool.query(
+      "insert into public.opportunities (id, workspace_id, title, description, evidence_ids, status, created_by) values ($1, $2, 'Legacy theme', 'Preserve this populated theme', $3::jsonb, 'proposed', $4)",
+      [legacyOpportunityId, retainedId, JSON.stringify([legacyEvidenceId]), actorId],
+    );
+    run(npm, ["run", "db:migrations:apply", "--", "--confirm-host=127.0.0.1"]);
+    run(npm, ["run", "db:migrations:apply", "--", "--confirm-host=127.0.0.1"]);
+    run(npm, ["run", "db:migrations:audit"]);
+
+    const migratedCustomerEvidence = await pool.query<{
+      retention_class: string;
+      source_system: string;
+      quote: string;
+      theme_key: string;
+      dataset_version: string;
+      model_version: string;
+    }>(`
+      select
+        c.retention_class,
+        e.source_system,
+        e.quote,
+        o.theme_key,
+        o.dataset_version,
+        o.model_version
+      from public.customers c
+      join public.evidence e on e.customer_id = c.id
+      join public.opportunities o on o.id = $3
+      where c.id = $1 and e.id = $2
+    `, [legacyCustomerId, legacyEvidenceId, legacyOpportunityId]);
+    const migrated = migratedCustomerEvidence.rows[0];
+    if (
+      migrated?.retention_class !== "standard"
+      || migrated.source_system !== "manual"
+      || migrated.quote !== "Preserve this exact quote"
+      || migrated.theme_key !== `legacy-${legacyOpportunityId}`
+      || migrated.dataset_version !== `legacy-${legacyOpportunityId}`
+      || migrated.model_version !== "legacy"
+    ) {
+      throw new Error("The populated customer-evidence fixture was not preserved and backfilled.");
+    }
+
+    await pool.query(
+      "insert into public.memberships (workspace_id, user_id, role, status) values ($1, $2, 'manager', 'active')",
+      [retainedId, actorId],
+    );
+    await pool.query("select set_config('request.jwt.claim.sub', $1, false)", [actorId]);
+    const managerAccess = await pool.query<{ allowed: boolean }>(
+      "select public.curve_can_manage_customer_evidence($1) as allowed",
+      [retainedId],
+    );
+    await pool.query("update public.memberships set role = 'member' where workspace_id = $1 and user_id = $2", [retainedId, actorId]);
+    const memberAccess = await pool.query<{ allowed: boolean }>(
+      "select public.curve_can_manage_customer_evidence($1) as allowed",
+      [retainedId],
+    );
+    const evidencePolicies = await pool.query<{ policy_count: string; forced_count: string }>(`
+      select
+        count(*)::text as policy_count,
+        count(*) filter (where c.relforcerowsecurity)::text as forced_count
+      from pg_policy p
+      join pg_class c on c.oid = p.polrelid
+      join pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'public'
+        and c.relname in ('customers', 'customer_requests', 'evidence', 'opportunities', 'evidence_links')
+        and p.polname like '%_manager_access'
+    `);
+    if (
+      managerAccess.rows[0]?.allowed !== true
+      || memberAccess.rows[0]?.allowed !== false
+      || evidencePolicies.rows[0]?.policy_count !== "5"
+      || evidencePolicies.rows[0]?.forced_count !== "5"
+    ) {
+      throw new Error("Customer-evidence manager authorization or forced RLS policies are incomplete.");
+    }
 
     // Business state and its audit evidence must share one database transaction.
     await pool.query("begin");

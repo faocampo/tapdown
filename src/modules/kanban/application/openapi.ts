@@ -23,7 +23,21 @@ import {
   projectUpdateStalenessSchema,
 } from "@/modules/work/application/rollup-schemas";
 import { demandCreateSchema, demandTriageSchema } from "@/modules/demand/application/schemas";
-import { customerRequestSchema, customerSchema, evidenceSchema } from "@/modules/evidence/application/customer-schemas";
+import {
+  customerInsightAggregationSchema,
+  customerInsightQuerySchema,
+  customerRequestSchema,
+  customerSchema,
+  evidenceLinkInputSchema,
+  evidenceReviewSchema,
+  evidenceSchema,
+  opportunityReviewSchema,
+} from "@/modules/evidence/application/customer-schemas";
+import {
+  customerInsightResponseSchema,
+  customerThemeAggregationResponseSchema,
+  customerThemeReviewResponseSchema,
+} from "@/modules/evidence/application/customer-insight-schemas";
 import { threatFindingReviewSchema } from "@/modules/architecture/application/schemas";
 import { uiEvidenceReviewSchema, visualComparisonReviewSchema } from "@/modules/evidence/application/advanced-schemas";
 import { uiEvidenceSchema } from "@/modules/evidence/application/schemas";
@@ -142,9 +156,33 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       "/api/v1/ui-evidence/{id}/issue-draft": { post: { operationId: "draftIssueFromUIEvidence", summary: "Draft or confirm an issue from approved UI evidence" } },
       "/api/v1/demand": { get: { operationId: "listDemand", summary: "List authorized demand inbox items" }, post: { operationId: "createDemand", summary: "Capture an append-only demand item" } },
       "/api/v1/demand/{id}": { get: { operationId: "getDemand", summary: "Read demand source and triage history" }, post: { operationId: "triageDemand", summary: "Record a governed demand triage decision" } },
-      "/api/v1/customers": { get: { operationId: "listCustomers", summary: "List authorized customer records" }, post: { operationId: "createCustomer", summary: "Create a consent-scoped customer record" } },
-      "/api/v1/customer-requests": { get: { operationId: "listCustomerRequests", summary: "List authorized customer requests", parameters: [{ name: "customerId", in: "query", schema: { type: "string", format: "uuid" } }] }, post: { operationId: "createCustomerRequest", summary: "Capture a customer request with source provenance", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/CustomerRequestInput" } } } } } },
-      "/api/v1/customer-evidence": { get: { operationId: "listCustomerEvidence", summary: "List authorized customer evidence" }, post: { operationId: "createCustomerEvidence", summary: "Capture reviewable customer evidence" } },
+      "/api/v1/customers": {
+        get: { operationId: "listCustomers", summary: "List audited manager-scoped customer records" },
+        post: { operationId: "createCustomer", summary: "Create a consent and retention-scoped customer record", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/CustomerInput" } } } } },
+      },
+      "/api/v1/customer-requests": {
+        get: { operationId: "listCustomerRequests", summary: "List audited manager-scoped customer requests", parameters: [{ name: "customerId", in: "query", schema: { type: "string" } }] },
+        post: { operationId: "createCustomerRequest", summary: "Capture a customer request with source, sensitivity, value, risk, and work links", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/CustomerRequestInput" } } } } },
+      },
+      "/api/v1/customer-evidence": {
+        get: { operationId: "listCustomerEvidence", summary: "List audited manager-scoped evidence with retention redaction and typed links", parameters: [{ name: "customerId", in: "query", schema: { type: "string" } }] },
+        post: { operationId: "createCustomerEvidence", summary: "Capture reviewable customer evidence with immutable provenance and typed links", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/CustomerEvidenceInput" } } } } },
+      },
+      "/api/v1/customer-evidence/{id}": {
+        patch: { operationId: "reviewCustomerEvidence", summary: "Accept or reject a customer evidence record with a reason", parameters: [idempotencyParameter, { name: "id", in: "path", required: true, schema: { type: "string" } }], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/CustomerEvidenceReviewInput" } } } } },
+      },
+      "/api/v1/customer-insights": {
+        get: { operationId: "getCustomerInsights", summary: "Read privacy-filtered contextual evidence and accepted themes for one authorized target", parameters: [{ name: "projectId", in: "query", schema: { type: "string" } }, { name: "viewId", in: "query", schema: { type: "string" } }, { name: "issueId", in: "query", schema: { type: "string" } }, { name: "customerId", in: "query", schema: { type: "string" } }, { name: "theme", in: "query", schema: { type: "string", maxLength: 120 } }, { name: "segment", in: "query", schema: { type: "string", maxLength: 120 } }, { name: "includeInternal", in: "query", schema: { type: "boolean", default: false } }, { name: "pageSize", in: "query", schema: { type: "integer", minimum: 1, maximum: 500, default: 50 } }], responses: { "200": { description: "Privacy-safe contextual customer insight dataset", content: { "application/json": { schema: { type: "object", properties: { data: { $ref: "#/components/schemas/CustomerInsightResponse" } } } } } }, "403": { description: "Manager or administrator access is required" } } },
+      },
+      "/api/v1/customer-insights/export": {
+        get: { operationId: "exportCustomerInsights", summary: "Export the same contextual customer insight scope as a privacy-safe CSV", responses: { "200": { description: "CSV excluding internal, restricted, expired, and unaccepted quotes", content: { "text/csv": { schema: { type: "string" } } } } } },
+      },
+      "/api/v1/customer-insights/aggregate": {
+        post: { operationId: "aggregateCustomerThemes", summary: "Create deterministic reviewable theme candidates from eligible evidence", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/CustomerInsightAggregationInput" } } } }, responses: { "201": { description: "Deterministic theme candidates and frozen provenance", content: { "application/json": { schema: { type: "object", properties: { data: { $ref: "#/components/schemas/CustomerThemeAggregationResponse" } } } } } }, "422": { description: "No eligible evidence or invalid target scope" } } },
+      },
+      "/api/v1/customer-insights/{id}": {
+        patch: { operationId: "reviewCustomerTheme", summary: "Accept or reject a generated customer theme with a human reason", parameters: [idempotencyParameter, { name: "id", in: "path", required: true, schema: { type: "string" } }], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/CustomerThemeReviewInput" } } } }, responses: { "200": { description: "Reviewed theme", content: { "application/json": { schema: { type: "object", properties: { data: { $ref: "#/components/schemas/CustomerThemeReviewResponse" } } } } } } } },
+      },
       "/api/v1/bootstrap": { get: { operationId: "getWorkspaceBootstrap", summary: "Read the authorized workspace context and role capabilities" } },
       "/api/v1/integrations": { get: { operationId: "getIntegrationHealth", summary: "Read authorized integration and webhook health" } },
       "/api/v1/integrations/{id}/webhooks": { get: { operationId: "listIntegrationWebhooks", summary: "List authorized webhook receipts and processing status" } },
@@ -190,6 +228,14 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       CustomerInput: z.toJSONSchema(customerSchema, { unrepresentable: "any" }),
       CustomerRequestInput: z.toJSONSchema(customerRequestSchema, { unrepresentable: "any" }),
       CustomerEvidenceInput: z.toJSONSchema(evidenceSchema, { unrepresentable: "any" }),
+      CustomerEvidenceLinkInput: z.toJSONSchema(evidenceLinkInputSchema, { unrepresentable: "any" }),
+      CustomerEvidenceReviewInput: z.toJSONSchema(evidenceReviewSchema, { unrepresentable: "any" }),
+      CustomerInsightQuery: z.toJSONSchema(customerInsightQuerySchema, { unrepresentable: "any" }),
+      CustomerInsightAggregationInput: z.toJSONSchema(customerInsightAggregationSchema, { unrepresentable: "any" }),
+      CustomerInsightResponse: z.toJSONSchema(customerInsightResponseSchema, { unrepresentable: "any" }),
+      CustomerThemeAggregationResponse: z.toJSONSchema(customerThemeAggregationResponseSchema, { unrepresentable: "any" }),
+      CustomerThemeReviewInput: z.toJSONSchema(opportunityReviewSchema, { unrepresentable: "any" }),
+      CustomerThemeReviewResponse: z.toJSONSchema(customerThemeReviewResponseSchema, { unrepresentable: "any" }),
       ThreatFindingReviewInput: z.toJSONSchema(threatFindingReviewSchema, { unrepresentable: "any" }),
       UIEvidenceReviewInput: z.toJSONSchema(uiEvidenceReviewSchema, { unrepresentable: "any" }),
       UIEvidenceInput: z.toJSONSchema(uiEvidenceSchema, { unrepresentable: "any" }),

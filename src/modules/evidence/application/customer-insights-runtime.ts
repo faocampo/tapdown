@@ -10,8 +10,6 @@ import { clusterCustomerEvidence, customerEvidenceDatasetVersion, type ThemeEvid
 import {
   demoCustomerEvidenceStore,
   isCustomerEvidencePostgresMode,
-  type DemoEvidenceLinkRecord,
-  type DemoEvidenceRecord,
   type DemoOpportunityRecord,
 } from "./customer-runtime";
 import {
@@ -93,6 +91,8 @@ type OpportunityRow = {
   updatedAt: Date | string;
 };
 
+type OpportunityRecord = OpportunityRow | DemoOpportunityRecord;
+
 function arrayOfStrings(value: unknown) {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
@@ -105,7 +105,7 @@ function asOptionalIso(value: Date | string | null | undefined) {
   return value ? asIso(value) : null;
 }
 
-function themeRecord(row: OpportunityRow): CustomerTheme {
+function themeRecord(row: OpportunityRecord): CustomerTheme {
   return customerThemeReviewResponseSchema.parse({
     id: row.id,
     themeKey: row.themeKey,
@@ -114,14 +114,14 @@ function themeRecord(row: OpportunityRow): CustomerTheme {
     evidenceIds: arrayOfStrings(row.evidenceIds),
     datasetVersion: row.datasetVersion,
     modelVersion: row.modelVersion,
-    extractorVersion: row.extractorVersion,
-    promptReference: row.promptReference,
+    extractorVersion: row.extractorVersion ?? null,
+    promptReference: row.promptReference ?? null,
     inputReferences: arrayOfStrings(row.inputReferences),
-    confidence: row.confidence,
+    confidence: row.confidence ?? null,
     reviewStatus: row.reviewStatus,
-    reviewedBy: row.reviewedBy,
+    reviewedBy: row.reviewedBy ?? null,
     reviewedAt: asOptionalIso(row.reviewedAt),
-    reviewReason: row.reviewReason,
+    reviewReason: row.reviewReason ?? null,
     createdAt: asIso(row.createdAt),
     updatedAt: asIso(row.updatedAt),
   });
@@ -136,7 +136,21 @@ function targetFor(query: CustomerInsightQuery) {
 }
 
 async function authorizeTarget(actor: TransitionActor, query: CustomerInsightQuery) {
-  if (!isCustomerEvidencePostgresMode()) return;
+  if (!isCustomerEvidencePostgresMode()) {
+    if (query.projectId || query.issueId) {
+      const { demoState } = await import("@/modules/work/application/demo-runtime");
+      const target = query.projectId
+        ? demoState.projects.find((candidate) => candidate.id === query.projectId)
+        : demoState.issues.find((candidate) => candidate.id === query.issueId);
+      if (!target) throw Object.assign(new Error(`${query.projectId ? "Project" : "Issue"} was not found.`), { code: "NOT_FOUND" });
+      assertTeamAccess(actor, actor.workspaceId, target.teamId, "team.read");
+    }
+    if (query.viewId) await getView(actor, query.viewId);
+    if (query.customerId && !demoCustomerEvidenceStore.customers.some((candidate) => candidate.id === query.customerId && candidate.workspaceId === actor.workspaceId)) {
+      throw Object.assign(new Error("Customer was not found."), { code: "NOT_FOUND" });
+    }
+    return;
+  }
   const prisma = getPrisma();
   if (query.projectId) {
     const project = await prisma.project.findFirst({ where: { id: query.projectId, workspaceId: actor.workspaceId, archivedAt: null }, select: { teamId: true } });
@@ -390,7 +404,7 @@ function aggregationQuery(input: CustomerInsightAggregationInput): CustomerInsig
     viewId: input.viewId,
     includeInternal: true,
     reviewStatus: "accepted",
-    pageSize: 200,
+    pageSize: 500,
   });
 }
 

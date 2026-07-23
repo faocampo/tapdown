@@ -40,7 +40,17 @@ describe("Kanban OpenAPI contract", () => {
   it("publishes customer evidence query and mutation contracts", () => {
     const document = curveOpenApiDocument();
     expect(document.paths["/api/v1/customer-requests"]).toEqual(expect.objectContaining({ get: expect.any(Object), post: expect.any(Object) }));
+    expect(document.paths["/api/v1/customer-insights"]).toEqual(expect.objectContaining({ get: expect.any(Object) }));
+    expect(document.paths["/api/v1/customer-insights/export"]).toEqual(expect.objectContaining({ get: expect.any(Object) }));
+    expect(document.paths["/api/v1/customer-insights/aggregate"]).toEqual(expect.objectContaining({ post: expect.any(Object) }));
+    expect(document.paths["/api/v1/customer-insights/{id}"]).toEqual(expect.objectContaining({ patch: expect.any(Object) }));
     expect(document.components.schemas).toEqual(expect.objectContaining({ CustomerInput: expect.any(Object), CustomerRequestInput: expect.any(Object), CustomerEvidenceInput: expect.any(Object) }));
+    expect(document.components.schemas).toEqual(expect.objectContaining({
+      CustomerInsightQuery: expect.any(Object),
+      CustomerInsightResponse: expect.any(Object),
+      CustomerThemeAggregationResponse: expect.any(Object),
+      CustomerThemeReviewInput: expect.any(Object),
+    }));
   });
 
   it("publishes the annotation read contract", () => {

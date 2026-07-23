@@ -68,7 +68,7 @@ export const customerInsightQuerySchema = z.object({
   reviewStatus: evidenceReviewStatusSchema.optional(),
   opportunityReviewStatus: evidenceReviewStatusSchema.optional(),
   includeInternal: z.boolean().default(false),
-  pageSize: z.number().int().min(1).max(200).default(50),
+  pageSize: z.number().int().min(1).max(500).default(50),
 }).strict().superRefine((value, context) => {
   const contexts = [value.projectId, value.viewId, value.issueId].filter(Boolean);
   if (contexts.length > 1) context.addIssue({ code: "custom", message: "Only one contextual target may be queried at a time." });

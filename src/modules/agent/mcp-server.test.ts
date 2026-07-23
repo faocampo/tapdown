@@ -63,4 +63,20 @@ describe("MCP scope enforcement", () => {
     expect(JSON.parse(block.text)).toMatchObject({ view: { id: view.id }, issueIds: ["issue-6", "issue-12"], total: 2 });
     await Promise.all([client.close(), server.close()]);
   });
+
+  it("does not expose customer evidence through broad MCP tools", async () => {
+    process.env.KANBAN_PERSISTENCE_MODE = "demo";
+    const actor = { userId: "u1", workspaceId: "workspace-curve", role: "manager" as const, teamIds: ["team-web"] };
+    const server = createCurveMcpServer(actor);
+    const client = new Client({ name: "curve-privacy-test", version: "1.0.0" }, { capabilities: {} });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const tools = await client.listTools();
+    const names = tools.tools.map(({ name }) => name);
+    expect(names.some((name) => name.includes("customer") || name.includes("evidence"))).toBe(false);
+    const result = await client.callTool({ name: "search_work", arguments: { workspace: actor.workspaceId, query: "Restricted commercial terms", limit: 20 } }) as { content: unknown[] };
+    const block = result.content[0] as { type: "text"; text: string };
+    expect(block.text).not.toContain("Restricted commercial terms must stay in the evidence ledger.");
+    await Promise.all([client.close(), server.close()]);
+  });
 });
