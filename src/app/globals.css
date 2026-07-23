@@ -207,23 +207,23 @@ kbd { border: 1px solid var(--border-strong); background: white; border-radius: 
 
 .sr-only { position:absolute!important; width:1px!important; height:1px!important; padding:0!important; margin:-1px!important; overflow:hidden!important; clip:rect(0,0,0,0)!important; white-space:nowrap!important; border:0!important; }
 .kanban-flow-page { max-width:none; }
-.flow-hero { display:flex; align-items:flex-end; gap:24px; margin-bottom:18px; }
+.flow-hero { display:flex; align-items:center; gap:16px; margin-bottom:10px; }
 .flow-hero > div:first-child { flex:1; }
-.flow-hero h1 { margin:4px 0 5px; font-size:27px; letter-spacing:-.04em; }
-.flow-hero p { margin:0; color:var(--muted); font-size:12px; }
+.flow-hero h1 { margin:0; font-size:20px; letter-spacing:-.03em; }
+.flow-hero p { display:none; }
 .flow-actions { display:flex; align-items:center; gap:8px; }
 .flow-team { width:170px; height:32px; padding:0 9px; font-size:11px; }
-.flow-tabs { display:flex; align-items:center; gap:3px; border-bottom:1px solid var(--border); margin-bottom:16px; }
-.flow-tabs button { border:0; border-bottom:2px solid transparent; background:transparent; padding:10px 12px; color:var(--muted); text-transform:capitalize; font-size:11px; }
+.flow-tabs { display:flex; align-items:center; gap:3px; border-bottom:1px solid var(--border); margin-bottom:10px; }
+.flow-tabs button { border:0; border-bottom:2px solid transparent; background:transparent; padding:6px 10px; color:var(--muted); text-transform:capitalize; font-size:11px; }
 .flow-tabs button.active { color:var(--accent); border-bottom-color:var(--accent); font-weight:650; }
 .flow-error { display:flex; align-items:center; gap:8px; color:#b42318; background:#fff3f2; border:1px solid #ffd5d2; padding:10px 12px; border-radius:9px; margin-bottom:12px; font-size:11px; }
 .flow-loading { min-height:340px; display:grid; place-content:center; justify-items:center; gap:10px; color:var(--muted); font-size:12px; }
-.capacity-strip { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); border:1px solid var(--border); border-radius:11px; background:white; margin-bottom:10px; }
-.capacity-strip > div { padding:12px 14px; display:grid; grid-template-columns:auto 1fr; gap:2px 8px; align-items:center; border-left:1px solid var(--border); }
+.capacity-strip { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); border:1px solid var(--border); border-radius:9px; background:white; margin-bottom:8px; }
+.capacity-strip > div { padding:8px 12px; display:grid; grid-template-columns:auto 1fr; gap:2px 8px; align-items:center; border-left:1px solid var(--border); }
 .capacity-strip > div:first-child { border-left:0; }.capacity-strip svg{grid-row:1/3;color:var(--accent)}.capacity-strip strong{font-size:11px}.capacity-strip span{font-size:9px;color:var(--faint)}
 .policy-mode { display:inline-flex; align-items:center; width:max-content; padding:2px 7px; border-radius:999px; text-transform:uppercase; letter-spacing:.06em; font-size:8px!important; font-weight:700; }
 .policy-mode.observing { background:#fff7df;color:#946200 }.policy-mode.enforced{background:#e9f8f1;color:#08754d}
-.limit-banners { display:flex; gap:7px; overflow:auto; padding-bottom:9px; }
+.limit-banners { display:flex; gap:7px; overflow:auto; padding-bottom:5px; }
 .limit-banner { min-width:170px; display:grid; grid-template-columns:1fr auto; gap:3px 8px; border:1px solid var(--border); border-radius:8px; padding:8px 10px; background:#fbfbfd; font-size:10px; }.limit-banner span{font-weight:650}.limit-banner small{grid-column:1/-1;color:var(--faint)}.limit-banner.full{border-color:#f5c451;background:#fffaf0}.limit-banner.violated{border-color:#ffb1a9;background:#fff4f3;color:#9d1c12}
 .flow-board { display:grid; grid-auto-flow:column; grid-auto-columns:282px; gap:10px; min-height:500px; overflow-x:auto; align-items:start; padding-bottom:14px; }
 .flow-column { background:#f4f4f7; border:1px solid #ececf0; border-radius:10px; min-height:460px; transition:border-color .15s,background .15s; }.flow-column.drop-target{border-color:var(--accent);background:#f1f1ff}.flow-column.at-limit>header{background:#fff9e8}
