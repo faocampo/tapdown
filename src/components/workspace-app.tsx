@@ -211,6 +211,15 @@ export function WorkspaceApp() {
     announce("Issue updated");
   };
 
+  const bulkUpdateIssues = async (issueIds: string[], patch: { priority?: Priority; dueDate?: string | null }) => {
+    const data = await executeWorkspaceAction("issue.bulk-update", { issueIds, patch }) as Issue[];
+    if (!Array.isArray(data)) throw new Error("Bulk update returned no issues.");
+    const byId = new Map(data.map((issue) => [issue.id, issue]));
+    setIssues((current) => current.map((issue) => byId.get(issue.id) ?? issue));
+    setSelectedIssue((current) => current && byId.has(current.id) ? byId.get(current.id)! : current);
+    announce(`${data.length} issue${data.length === 1 ? "" : "s"} updated`);
+  };
+
   const undoLatestAction = async () => {
     const command = undoCommand;
     if (!command) return;
@@ -266,7 +275,7 @@ export function WorkspaceApp() {
           <Button size="sm" onClick={() => setCreateOpen(true)}><Plus size={14} /> New issue <kbd style={{ background: "transparent", borderColor: "rgba(255,255,255,.3)", color: "white", boxShadow: "none" }}>C</kbd></Button>
         </header>
         <main className="content">
-          {section === "issues" && <IssuesView issues={issues} teams={workspaceTeams} states={workflowStates} workspaceId={workspace.id} workspaceSlug={workspace.slug} announce={announce} onSelect={selectIssue} />}
+          {section === "issues" && <IssuesView issues={issues} teams={workspaceTeams} states={workflowStates} workspaceId={workspace.id} workspaceSlug={workspace.slug} announce={announce} onSelect={selectIssue} onBulkUpdate={bulkUpdateIssues} />}
           {section === "roadmap" && (projectDetail ? <ProjectDetailView detail={projectDetail} workspaceSlug={workspace.slug} announce={announce} onBack={() => router.replace(`/w/${workspace.slug}/roadmap`)} onSelect={selectIssue} /> : <RoadmapView initiatives={workspaceInitiatives} projects={workspaceProjects} teams={workspaceTeams} onProjectSelect={(id) => router.replace(`/w/${workspace.slug}/roadmap?project=${id}`)} />)}
           {section === "initiatives" && (initiativeDetail ? <InitiativeDetailView detail={initiativeDetail} workspaceSlug={workspace.slug} onBack={() => router.replace(`/w/${workspace.slug}/initiatives`)} onSelect={selectIssue} /> : <InitiativesView initiatives={workspaceInitiatives} onInitiativeSelect={(id) => router.replace(`/w/${workspace.slug}/initiatives?initiative=${id}`)} />)}
           {section === "demand" && <PersistedDemandView teams={workspaceTeams} announce={announce} />}
@@ -344,13 +353,21 @@ function Metric({ icon: Icon, label, value, foot, positive, onClick }: { icon: t
   return <button className="metric-card" style={{ textAlign: "left" }} onClick={onClick}><div className="metric-label"><Icon size={14} />{label}</div><div className="metric-value">{value}</div><div className={`metric-foot ${positive ? "positive" : ""}`}>{foot}</div></button>;
 }
 
-function IssuesView({ issues, teams, states, workspaceId, workspaceSlug, announce, onSelect }: { issues: Issue[]; teams: Team[]; states: WorkflowState[]; workspaceId: string; workspaceSlug: string; announce: (message: string) => void; onSelect: (issue: Issue) => void }) {
+function IssuesView({ issues, teams, states, workspaceId, workspaceSlug, announce, onSelect, onBulkUpdate }: { issues: Issue[]; teams: Team[]; states: WorkflowState[]; workspaceId: string; workspaceSlug: string; announce: (message: string) => void; onSelect: (issue: Issue) => void; onBulkUpdate: (issueIds: string[], patch: { priority?: Priority; dueDate?: string | null }) => Promise<void> }) {
   const router = useRouter(); const params = useSearchParams();
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkPriority, setBulkPriority] = useState<Priority>("medium");
+  const [bulkBusy, setBulkBusy] = useState(false);
   const query = params.get("q") ?? ""; const teamFilter = params.get("team");
   const filter = useMemo<FilterAst | null>(() => { const value = params.get("filter"); if (!value) return null; try { return parseFilterAst(value); } catch { return null; } }, [params]);
   const view: "list" | "board" = params.get("layout") === "board" || filter?.layout === "board" ? "board" : "list";
   const group = params.get("group") ?? filter?.group ?? "team";
   const filtered = issues.filter((issue) => (!teamFilter || issue.teamId === teamFilter || teams.find((team) => team.id === issue.teamId)?.key === teamFilter) && (!filter || issueMatchesFilter(issue as unknown as Record<string, unknown>, filter)) && `${issue.identifier} ${issue.title}`.toLowerCase().includes(query.toLowerCase()));
+  const visibleIds = useMemo(() => new Set(filtered.map((issue) => issue.id)), [filtered]);
+  const selectedVisibleCount = filtered.filter((issue) => selectedIds.has(issue.id)).length;
+  const toggleSelected = (issueId: string) => setSelectedIds((current) => { const next = new Set(current); if (next.has(issueId)) next.delete(issueId); else next.add(issueId); return next; });
+  const toggleAllVisible = () => setSelectedIds((current) => { const next = new Set(current); if (selectedVisibleCount === filtered.length && filtered.length > 0) filtered.forEach((issue) => next.delete(issue.id)); else filtered.forEach((issue) => next.add(issue.id)); return next; });
+  const applyBulkUpdate = async () => { const ids = [...selectedIds].filter((id) => visibleIds.has(id)); if (!ids.length) return; setBulkBusy(true); try { await onBulkUpdate(ids, { priority: bulkPriority }); setSelectedIds(new Set()); } catch (error) { announce(error instanceof Error ? error.message : "Bulk update failed."); } finally { setBulkBusy(false); } };
   const updateQuery = (value: string) => { const next = new URLSearchParams(params.toString()); if (value.trim()) next.set("q", value); else next.delete("q"); router.replace(`/w/${workspaceSlug}/issues${next.toString() ? `?${next.toString()}` : ""}`, { scroll: false }); };
   const updateLayout = (value: "list" | "board") => { const next = new URLSearchParams(params.toString()); if (value === "list") next.delete("layout"); else next.set("layout", value); if (filter) next.set("filter", serializeFilterAst({ ...filter, layout: value })); router.replace(`/w/${workspaceSlug}/issues?${next.toString()}`, { scroll: false }); };
   return (
@@ -360,25 +377,26 @@ function IssuesView({ issues, teams, states, workspaceId, workspaceSlug, announc
       </PageHeader>
       <IssueViewControls key={params.get("filter") ?? "no-filter"} workspaceId={workspaceId} teams={teams} states={states} announce={announce} />
       <div className="toolbar"><span className="toolbar-divider" /><div style={{ position: "relative" }}><Search size={13} style={{ position: "absolute", left: 9, top: 8, color: "var(--faint)" }} /><input aria-label="Search issues" value={query} onChange={(event) => updateQuery(event.target.value)} className="field" placeholder="Search issues…" style={{ height: 30, width: 190, padding: "0 8px 0 28px", fontSize: 11 }} /></div>{teamFilter && <button className="filter-chip" onClick={() => { const next = new URLSearchParams(params.toString()); next.delete("team"); router.replace(`/w/${workspaceSlug}/issues${next.toString() ? `?${next.toString()}` : ""}`, { scroll: false }); }}>Team filter <X size={11} /></button>}<span className="toolbar-count">{filtered.length} issues</span></div>
-      {view === "list" ? <IssueList issues={filtered} teams={teams} states={states} group={group} onSelect={onSelect} /> : <IssueBoard issues={filtered} states={states} onSelect={onSelect} />}
+      {selectedVisibleCount > 0 && <div className="toolbar" role="toolbar" aria-label="Bulk issue actions"><strong>{selectedVisibleCount} selected</strong><label className="property-hint" htmlFor="bulk-priority">Priority</label><select id="bulk-priority" className="field" value={bulkPriority} onChange={(event) => setBulkPriority(event.target.value as Priority)} style={{ height: 30, width: 120 }}><option value="urgent">Urgent</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="none">No priority</option></select><Button size="sm" onClick={() => void applyBulkUpdate()} disabled={bulkBusy}>{bulkBusy ? "Updating…" : "Update priority"}</Button><Button variant="ghost" size="sm" onClick={() => setSelectedIds(new Set())} disabled={bulkBusy}>Clear</Button></div>}
+      {view === "list" ? <IssueList issues={filtered} teams={teams} states={states} group={group} onSelect={onSelect} selectedIds={selectedIds} onToggle={toggleSelected} allSelected={selectedVisibleCount === filtered.length && filtered.length > 0} onToggleAll={toggleAllVisible} /> : <IssueBoard issues={filtered} states={states} onSelect={onSelect} selectedIds={selectedIds} onToggle={toggleSelected} />}
     </div>
   );
 }
 
-function IssueList({ issues, teams, states, group, onSelect }: { issues: Issue[]; teams: Team[]; states: WorkflowState[]; group: string; onSelect: (issue: Issue) => void }) {
+function IssueList({ issues, teams, states, group, onSelect, selectedIds, onToggle, allSelected, onToggleAll }: { issues: Issue[]; teams: Team[]; states: WorkflowState[]; group: string; onSelect: (issue: Issue) => void; selectedIds: Set<string>; onToggle: (issueId: string) => void; allSelected: boolean; onToggleAll: () => void }) {
   const groups = group === "status" ? states.map((state) => ({ id: state.id, name: state.name, color: state.color, issues: issues.filter((issue) => issue.stateId === state.id) })) : teams.map((team) => ({ id: team.id, name: team.name, color: team.color, issues: issues.filter((issue) => issue.teamId === team.id) }));
-  return <div className="issue-table">{groups.filter((candidate) => candidate.issues.length).map(({ id, name, color, issues: groupIssues }) => <div key={id}><div className="issue-group-header"><ChevronDown size={13} /><span className="team-dot" style={{ background: color }} />{name}<span>{groupIssues.length}</span></div>{groupIssues.map((issue) => <IssueListRow issue={issue} states={states} onSelect={onSelect} key={issue.id} />)}</div>)}</div>;
+  return <div className="issue-table"><div className="issue-group-header"><input type="checkbox" aria-label="Select all visible issues" checked={allSelected} onChange={onToggleAll} /><span>Select visible issues</span><span>{issues.length}</span></div>{groups.filter((candidate) => candidate.issues.length).map(({ id, name, color, issues: groupIssues }) => <div key={id}><div className="issue-group-header"><ChevronDown size={13} /><span className="team-dot" style={{ background: color }} />{name}<span>{groupIssues.length}</span></div>{groupIssues.map((issue) => <IssueListRow issue={issue} states={states} onSelect={onSelect} key={issue.id} selected={selectedIds.has(issue.id)} onToggle={() => onToggle(issue.id)} />)}</div>)}</div>;
 }
 
-function IssueListRow({ issue, states, onSelect }: { issue: Issue; states: WorkflowState[]; onSelect: (issue: Issue) => void }) {
+function IssueListRow({ issue, states, onSelect, selected = false, onToggle }: { issue: Issue; states: WorkflowState[]; onSelect: (issue: Issue) => void; selected?: boolean; onToggle?: () => void }) {
   const state = stateFor(issue.stateId, states);
   const overdue = issue.dueDate && new Date(issue.dueDate) < new Date() && state.category !== "completed";
-  return <div className="issue-row" role="button" tabIndex={0} onClick={() => onSelect(issue)} onKeyDown={(event) => event.key === "Enter" && onSelect(issue)}><WorkflowStateBadge state={state} compact /><span className="issue-id">{issue.identifier}</span><span className="issue-title">{issue.title}</span><WorkflowStateBadge state={state} />{issue.labels[0] ? <span className="label"><span className="label-dot" style={{ background: issue.labels[0].color }} />{issue.labels[0].name}</span> : <span /> }<PriorityIcon priority={issue.priority} /><AvatarStack people={issue.assignees} /><span className={`date-cell ${overdue ? "date-overdue" : ""}`}>{issue.dueDate ? formatDate(issue.dueDate) : "—"}</span></div>;
+  return <div className={`issue-row${selected ? " selected" : ""}`} role="button" tabIndex={0} onClick={() => onSelect(issue)} onKeyDown={(event) => event.key === "Enter" && onSelect(issue)}>{onToggle && <input type="checkbox" aria-label={`Select ${issue.identifier}`} checked={selected} onChange={(event) => { event.stopPropagation(); onToggle(); }} onClick={(event) => event.stopPropagation()} />}<WorkflowStateBadge state={state} compact /><span className="issue-id">{issue.identifier}</span><span className="issue-title">{issue.title}</span><WorkflowStateBadge state={state} />{issue.labels[0] ? <span className="label"><span className="label-dot" style={{ background: issue.labels[0].color }} />{issue.labels[0].name}</span> : <span /> }<PriorityIcon priority={issue.priority} /><AvatarStack people={issue.assignees} /><span className={`date-cell ${overdue ? "date-overdue" : ""}`}>{issue.dueDate ? formatDate(issue.dueDate) : "—"}</span></div>;
 }
 
-function IssueBoard({ issues, states, onSelect }: { issues: Issue[]; states: WorkflowState[]; onSelect: (issue: Issue) => void }) {
+function IssueBoard({ issues, states, onSelect, selectedIds, onToggle }: { issues: Issue[]; states: WorkflowState[]; onSelect: (issue: Issue) => void; selectedIds: Set<string>; onToggle: (issueId: string) => void }) {
   const visibleBoardStates = states.filter((state) => !["completed", "cancelled"].includes(state.category));
-  return <div className="issue-table" style={{ padding: 13, borderRadius: "0 0 10px 10px", background: "#f4f4f7" }}><div className="board-scroll"><div className="board">{visibleBoardStates.map((state) => { const columnIssues = issues.filter((issue) => issue.stateId === state.id); return <div className="board-column" key={state.id}><div className="board-column-header"><WorkflowStateBadge state={state} compact />{state.name}<span className="count">{columnIssues.length}</span><MoreHorizontal size={14} style={{ marginLeft: "auto", color: "var(--faint)" }} /></div><div className="board-cards">{columnIssues.map((issue) => <button className="issue-card" style={{ textAlign: "left" }} onClick={() => onSelect(issue)} key={issue.id}><div className="issue-card-top"><span>{issue.identifier}</span><PriorityIcon priority={issue.priority} /></div><h3>{issue.title}</h3><div className="issue-card-bottom">{issue.labels[0] && <span className="label"><span className="label-dot" style={{ background: issue.labels[0].color }} />{issue.labels[0].name}</span>}<AvatarStack people={issue.assignees} /></div></button>)}</div></div>; })}</div></div></div>;
+  return <div className="issue-table" style={{ padding: 13, borderRadius: "0 0 10px 10px", background: "#f4f4f7" }}><div className="board-scroll"><div className="board">{visibleBoardStates.map((state) => { const columnIssues = issues.filter((issue) => issue.stateId === state.id); return <div className="board-column" key={state.id}><div className="board-column-header"><WorkflowStateBadge state={state} compact />{state.name}<span className="count">{columnIssues.length}</span><MoreHorizontal size={14} style={{ marginLeft: "auto", color: "var(--faint)" }} /></div><div className="board-cards">{columnIssues.map((issue) => <div className={`issue-card${selectedIds.has(issue.id) ? " selected" : ""}`} role="button" tabIndex={0} style={{ textAlign: "left" }} onClick={() => onSelect(issue)} onKeyDown={(event) => event.key === "Enter" && onSelect(issue)} key={issue.id}><div className="issue-card-top"><span><input type="checkbox" aria-label={`Select ${issue.identifier}`} checked={selectedIds.has(issue.id)} onChange={(event) => { event.stopPropagation(); onToggle(issue.id); }} onClick={(event) => event.stopPropagation()} /> {issue.identifier}</span><PriorityIcon priority={issue.priority} /></div><h3>{issue.title}</h3><div className="issue-card-bottom">{issue.labels[0] && <span className="label"><span className="label-dot" style={{ background: issue.labels[0].color }} />{issue.labels[0].name}</span>}<AvatarStack people={issue.assignees} /></div></div>)}</div></div>; })}</div></div></div>;
 }
 
 function RoadmapView({ initiatives, projects, teams, onProjectSelect }: { initiatives: Initiative[]; projects: Project[]; teams: Team[]; onProjectSelect: (id: string) => void }) {

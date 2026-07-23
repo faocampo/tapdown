@@ -205,6 +205,7 @@ export const workRuntime = {
       if (patch.description !== undefined) issue.description = patch.description;
       if (patch.priority !== undefined) issue.priority = patch.priority;
       if (patch.dueDate !== undefined) issue.dueDate = patch.dueDate ?? undefined;
+      issue.version = (issue.version ?? 1) + 1;
       issue.updatedAt = new Date().toISOString();
       return issue;
     }
