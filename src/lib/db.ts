@@ -1,19 +1,22 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { Pool } from "pg";
 import { PrismaClient } from "@/generated/prisma/client";
-import { getRuntimeEnvironment } from "@/lib/env";
+import { databaseUrlForRole, getRuntimeEnvironment } from "@/lib/env";
 import { queryHash, recordDbPoolError, recordDbQuery, recordPoolSnapshot } from "@/lib/observability";
 
 declare global { var __curvePrisma: PrismaClient | undefined }
 declare global { var __curvePool: Pool | undefined }
 
-export function hasPostgresConfiguration() { return Boolean(process.env.DATABASE_URL); }
+export function hasPostgresConfiguration() {
+  const role = (process.env.CURVE_RUNTIME_ROLE ?? "web").toUpperCase();
+  return Boolean(process.env[`DATABASE_URL_${role}`] ?? process.env.DATABASE_URL);
+}
 
 export function getPrisma() {
   if (globalThis.__curvePrisma) return globalThis.__curvePrisma;
   const environment = getRuntimeEnvironment();
-  const connectionString = environment.DATABASE_URL;
-  if (!connectionString) throw new Error("DATABASE_URL is required for Postgres persistence.");
+  const connectionString = databaseUrlForRole(environment);
+  if (!connectionString) throw new Error(`DATABASE_URL_${environment.CURVE_RUNTIME_ROLE.toUpperCase()} is required for Postgres persistence.`);
   const pool = globalThis.__curvePool ??= new Pool({
     connectionString,
     max: environment.DB_POOL_MAX,

@@ -8,6 +8,7 @@ const validProduction: NodeJS.ProcessEnv = {
   NEXT_PUBLIC_SUPABASE_URL: "https://curve.supabase.co",
   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "publishable-key",
   DATABASE_URL: "postgresql://curve-runtime:password@db.example/curve",
+  DATABASE_URL_WEB: "postgresql://curve-web:password@db.example/curve",
   APP_ENCRYPTION_KEY: "a-32-byte-key-managed-by-kms",
 };
 
@@ -26,7 +27,12 @@ describe("runtime environment", () => {
   });
 
   it("requires a database URL for Postgres persistence", () => {
-    expect(() => getRuntimeEnvironment({ ...validProduction, DATABASE_URL: undefined })).toThrowError(RuntimeConfigurationError);
+    expect(() => getRuntimeEnvironment({ ...validProduction, DATABASE_URL: undefined, DATABASE_URL_WEB: undefined })).toThrowError(RuntimeConfigurationError);
+  });
+
+  it("requires a role-specific least-privileged database URL in production", () => {
+    expect(() => getRuntimeEnvironment({ ...validProduction, DATABASE_URL_WEB: undefined })).toThrowError(RuntimeConfigurationError);
+    expect(() => getRuntimeEnvironment({ ...validProduction, DATABASE_URL_WEB: "postgresql://postgres:password@db.example/curve" })).toThrowError(RuntimeConfigurationError);
   });
 
   it("allows explicit demo mode in test", () => {

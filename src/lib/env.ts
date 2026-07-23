@@ -12,6 +12,9 @@ const runtimeEnvironmentSchema = z.object({
   NEXT_PUBLIC_SUPABASE_URL: optionalUrl,
   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: optionalString,
   DATABASE_URL: optionalString,
+  DATABASE_URL_WEB: optionalString,
+  DATABASE_URL_WORKER: optionalString,
+  DATABASE_URL_MIGRATION: optionalString,
   DIRECT_URL: optionalString,
   APP_ENCRYPTION_KEY: optionalString,
   NEXT_PUBLIC_APP_URL: optionalUrl,
@@ -60,12 +63,25 @@ export function getRuntimeEnvironment(source: NodeJS.ProcessEnv = process.env): 
   if (environment.NODE_ENV === "production" && environment.KANBAN_PERSISTENCE_MODE !== "postgres") issues.push("KANBAN_PERSISTENCE_MODE=postgres");
   if (environment.NODE_ENV === "production" && !supabaseConfigured) issues.push("NEXT_PUBLIC_SUPABASE_URL/NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY");
   if (environment.NODE_ENV === "production" && !environment.APP_ENCRYPTION_KEY) issues.push("APP_ENCRYPTION_KEY");
-  if (environment.KANBAN_PERSISTENCE_MODE === "postgres" && !environment.DATABASE_URL) issues.push("DATABASE_URL");
+  const selectedDatabaseUrl = databaseUrlForRole(environment);
+  const roleDatabaseUrl = environment[`DATABASE_URL_${environment.CURVE_RUNTIME_ROLE.toUpperCase()}` as "DATABASE_URL_WEB" | "DATABASE_URL_WORKER" | "DATABASE_URL_MIGRATION"];
+  if (environment.KANBAN_PERSISTENCE_MODE === "postgres" && !selectedDatabaseUrl) issues.push(`DATABASE_URL_${environment.CURVE_RUNTIME_ROLE.toUpperCase()}`);
+  if (environment.NODE_ENV === "production" && environment.KANBAN_PERSISTENCE_MODE === "postgres" && !roleDatabaseUrl) issues.push(`DATABASE_URL_${environment.CURVE_RUNTIME_ROLE.toUpperCase()}`);
+  if (environment.NODE_ENV === "production" && roleDatabaseUrl) {
+    try {
+      const username = decodeURIComponent(new URL(roleDatabaseUrl).username).toLowerCase();
+      if (["postgres", "supabase_admin", "supabase_storage_admin"].includes(username)) issues.push(`DATABASE_URL_${environment.CURVE_RUNTIME_ROLE.toUpperCase()}_LEAST_PRIVILEGE`);
+    } catch { issues.push(`DATABASE_URL_${environment.CURVE_RUNTIME_ROLE.toUpperCase()}_FORMAT`); }
+  }
   const agentConfiguration = [environment.CURVE_AGENT_EXECUTABLE, environment.CURVE_AGENT_ALLOWED_ROOT, environment.CURVE_AGENT_ARTIFACT_ROOT];
   if (agentConfiguration.some(Boolean) && !agentConfiguration.every(Boolean)) issues.push("CURVE_AGENT_EXECUTABLE/CURVE_AGENT_ALLOWED_ROOT/CURVE_AGENT_ARTIFACT_ROOT");
 
   if (issues.length > 0) throw new RuntimeConfigurationError(issues);
   return environment;
+}
+
+export function databaseUrlForRole(environment: RuntimeEnvironment) {
+  return environment[`DATABASE_URL_${environment.CURVE_RUNTIME_ROLE.toUpperCase()}` as "DATABASE_URL_WEB" | "DATABASE_URL_WORKER" | "DATABASE_URL_MIGRATION"] ?? environment.DATABASE_URL;
 }
 
 export function isExplicitDemoMode(source: NodeJS.ProcessEnv = process.env) {
