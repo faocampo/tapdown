@@ -45,4 +45,22 @@ describe("work runtime", () => {
     expect(issue.identifier).toMatch(/^WEB-/);
     expect((await workRuntime.findIssue(actor, issue.identifier))?.title).toBe("New");
   });
+
+  describe("editComment", () => {
+    it("updates a comment by its author", async () => {
+      const comment = await workRuntime.editComment(actor, "issue-1", "c2", "Updated body", "key-1");
+      expect(comment.body).toBe("Updated body");
+      expect(comment.editedAt).toBeTruthy();
+      const issue = await workRuntime.findIssue(actor, "issue-1");
+      expect(issue?.comments.find((candidate) => candidate.id === "c2")?.body).toBe("Updated body");
+    });
+
+    it("rejects editing a comment by another user", async () => {
+      await expect(workRuntime.editComment(actor, "issue-1", "c1", "Updated body", "key-2")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    });
+
+    it("rejects an empty edited body", async () => {
+      await expect(workRuntime.editComment(actor, "issue-1", "c2", "   ", "key-3")).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    });
+  });
 });

@@ -56,6 +56,10 @@ function mapIssue(row: IssueRow): Issue {
   };
 }
 
+function mapComment(comment: { id: string; author: { id: string; displayName: string; email: string; avatarUrl: string | null }; plaintext: string; createdAt: Date; editedAt: Date | null }): { id: string; author: Person; body: string; createdAt: string; editedAt?: string } {
+  return { id: comment.id, author: person(comment.author), body: comment.plaintext, createdAt: comment.createdAt.toISOString(), editedAt: comment.editedAt?.toISOString() };
+}
+
 function visibleTeamWhere(actor: TransitionActor) {
   return actor.role === "admin" ? {} : { teamId: { in: actor.teamIds } };
 }
@@ -253,6 +257,42 @@ export const workRuntime = {
       await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "comment.created", aggregateType: "issue", aggregateId: issue.id, payload: { issueId: issue.id, commentId: comment.id }, deduplicationKey: `comment-created:${comment.id}` } });
       await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: requestId, payloadHash, response: JSON.parse(JSON.stringify(comment)) as Prisma.InputJsonValue, expiresAt: idempotencyRetentionUntil() } });
       return comment;
+    });
+  },
+
+  async editComment(actor: TransitionActor, issueIdentifier: string, commentId: string, body: string, requestId: string) {
+    const trimmed = body.trim();
+    if (!trimmed) throw Object.assign(new Error("Comment body cannot be empty."), { code: "VALIDATION_FAILED" });
+    if (!isPostgresMode()) {
+      const issue = (await demoVisibleIssues(actor)).find((candidate) => candidate.id === issueIdentifier || candidate.identifier === issueIdentifier);
+      if (!issue) throw Object.assign(new Error("The issue was not found."), { code: "NOT_FOUND" });
+      const comment = issue.comments.find((candidate) => candidate.id === commentId);
+      if (!comment) throw Object.assign(new Error("The comment was not found."), { code: "NOT_FOUND" });
+      if (comment.author.id !== actor.userId) throw Object.assign(new Error("You can only edit your own comments."), { code: "FORBIDDEN" });
+      comment.body = trimmed;
+      comment.editedAt = new Date().toISOString();
+      return comment;
+    }
+    const prisma = getPrisma();
+    const payloadHash = createHash("sha256").update(JSON.stringify({ issueIdentifier, commentId, body })).digest("hex");
+    return prisma.$transaction(async (tx) => {
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: requestId });
+      if (replay) {
+        if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" });
+        return JSON.parse(JSON.stringify(replay.response));
+      }
+      const where: Prisma.IssueWhereInput = { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor), OR: [{ identifier: issueIdentifier }, ...(isUuid(issueIdentifier) ? [{ id: issueIdentifier }] : [])] };
+      const issue = await tx.issue.findFirst({ where, select: { id: true, teamId: true } });
+      if (!issue) throw Object.assign(new Error("The issue was not found."), { code: "NOT_FOUND" });
+      assertTeamAccess(actor, actor.workspaceId, issue.teamId, "issue.write");
+      const existing = await tx.comment.findFirst({ where: { id: commentId, workspaceId: actor.workspaceId, issueId: issue.id }, select: { id: true, authorId: true } });
+      if (!existing) throw Object.assign(new Error("The comment was not found."), { code: "NOT_FOUND" });
+      if (existing.authorId !== actor.userId) throw Object.assign(new Error("You can only edit your own comments."), { code: "FORBIDDEN" });
+      const comment = await tx.comment.update({ where: { id: commentId }, data: { body: { text: trimmed }, plaintext: trimmed, editedAt: new Date() }, include: { author: true } });
+      await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId: issue.id, actorId: actor.userId, eventType: "comment.updated", oldValue: { commentId }, newValue: { commentId }, requestId } });
+      await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "comment.updated", aggregateType: "issue", aggregateId: issue.id, payload: { issueId: issue.id, commentId: comment.id }, deduplicationKey: `comment-updated:${comment.id}` } });
+      await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: requestId, payloadHash, response: JSON.parse(JSON.stringify(comment)) as Prisma.InputJsonValue, expiresAt: idempotencyRetentionUntil() } });
+      return mapComment(comment);
     });
   },
 
