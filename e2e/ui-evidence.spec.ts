@@ -23,3 +23,43 @@ test("captures a reproducible workspace UI evidence packet", async ({ page }, te
   await testInfo.attach("ui-evidence-accessibility", { path: accessibilityPath, contentType: "text/yaml" });
   expect(manifest.route).toBe("/w/curve/issues");
 });
+
+test("reconciles a canonical initiative across refresh and a second session", async ({ browser, page }) => {
+  const name = `Persistent initiative ${Date.now()}`;
+  await page.goto("/w/curve/initiatives", { waitUntil: "domcontentloaded" });
+  await expect(page.getByRole("heading", { name: "Initiatives" })).toBeVisible();
+  await page.getByRole("button", { name: "New initiative" }).click();
+  const createDialog = page.getByRole("dialog", { name: "Create a new initiative" });
+  await createDialog.getByLabel("Name").fill(name);
+  await createDialog.getByLabel("Description").fill("Created through the canonical initiative service.");
+  const createResponsePromise = page.waitForResponse((response) => response.url().endsWith("/api/v1/initiatives") && response.request().method() === "POST");
+  await createDialog.getByRole("button", { name: "Create initiative", exact: true }).click();
+  const createResponse = await createResponsePromise;
+  expect(createResponse.status(), await createResponse.text()).toBe(201);
+  await expect(createDialog).toBeHidden();
+  await expect(page.getByRole("button", { name: `Open ${name} initiative detail` })).toBeVisible();
+
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.getByRole("button", { name: `Open ${name} initiative detail` })).toBeVisible();
+
+  const secondContext = await browser.newContext({ baseURL: new URL(page.url()).origin });
+  const secondPage = await secondContext.newPage();
+  await secondPage.goto("/w/curve/initiatives", { waitUntil: "domcontentloaded" });
+  await expect(secondPage.getByRole("button", { name: `Open ${name} initiative detail` })).toBeVisible();
+
+  await secondPage.goto("/w/curve/roadmap", { waitUntil: "domcontentloaded" });
+  await secondPage.getByRole("button", { name: "Open Next-generation navigation project detail" }).click();
+  await expect(secondPage.getByRole("heading", { name: "Next-generation navigation" })).toBeVisible();
+  await secondPage.reload({ waitUntil: "domcontentloaded" });
+  await expect(secondPage.getByRole("heading", { name: "Next-generation navigation" })).toBeVisible();
+
+  const searchResponse = await secondPage.request.get("/api/v1/search?q=navigation&page%5Bsize%5D=10");
+  expect(searchResponse.ok()).toBe(true);
+  const search = await searchResponse.json() as { data: Array<{ type: string; title: string }>; meta: { nextCursor: string | null } };
+  expect(search.data).toEqual(expect.arrayContaining([
+    expect.objectContaining({ type: "issue" }),
+    expect.objectContaining({ type: "project", title: "Next-generation navigation" }),
+  ]));
+  expect(search.meta).toHaveProperty("nextCursor");
+  await secondContext.close();
+});

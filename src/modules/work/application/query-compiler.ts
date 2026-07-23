@@ -49,7 +49,18 @@ export function compileProjectFilter(actor: TransitionActor, ast: FilterAst): Pr
 export function compileInitiativeFilter(actor: TransitionActor, ast: FilterAst): Prisma.InitiativeWhereInput {
   if (ast.entity !== "initiative") throw Object.assign(new Error("The selected view is not an initiative view."), { code: "VALIDATION_FAILED" });
   scope(actor, ast, "team.read");
-  const base: Where = { workspaceId: actor.workspaceId, archivedAt: null, ...(ast.scope.teamId ? { projects: { some: { teamId: ast.scope.teamId } } } : {}) };
-  const visible = actor.role === "admin" ? base : { AND: [base, { projects: { some: { teamId: { in: actor.teamIds } } } }] };
+  const projectScope = (teamId: string | { in: string[] }): Where => ({
+    workspaceId: actor.workspaceId,
+    archivedAt: null,
+    teamId,
+  });
+  const base: Where = {
+    workspaceId: actor.workspaceId,
+    archivedAt: null,
+    ...(ast.scope.teamId ? { projects: { some: projectScope(ast.scope.teamId) } } : {}),
+  };
+  const visible = actor.role === "admin"
+    ? base
+    : { AND: [base, { projects: { some: projectScope({ in: actor.teamIds }) } }] };
   return combine(visible, ast.predicates.map((predicate) => scalar("initiative", predicate.field, predicate.value, predicate.operator))) as Prisma.InitiativeWhereInput;
 }

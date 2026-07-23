@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 import { workRuntime } from "./runtime";
 
@@ -8,6 +8,7 @@ describe("work runtime", () => {
   beforeEach(() => {
     process.env.KANBAN_PERSISTENCE_MODE = "demo";
   });
+  afterEach(() => vi.unstubAllEnvs());
 
   it("filters demo work by the actor's team scope", async () => {
     const page = await workRuntime.listIssues({ ...actor, role: "member" }, { size: 100 });
@@ -31,13 +32,26 @@ describe("work runtime", () => {
   });
 
   it("keeps search and dashboard scoped to the same visible dataset", async () => {
-    const search = await workRuntime.search({ ...actor, role: "member" }, "web");
+    const search = await workRuntime.search({ ...actor, role: "member" }, { query: "navigation", pageSize: 20 });
     const dashboard = await workRuntime.dashboard({ ...actor, role: "member" });
-    expect(search.every((result) => result.type === "issue")).toBe(true);
+    expect(search.records.some((result) => result.type === "issue")).toBe(true);
+    expect(search.records.some((result) => result.type === "project")).toBe(true);
+    expect(search.records.every((result) => result.id !== "p4" && result.id !== "p5")).toBe(true);
+    expect(dashboard.projects.every((project) => !["p4", "p5"].includes(project.id))).toBe(true);
+    expect(dashboard.initiatives.map((initiative) => initiative.id)).toEqual(["i1"]);
     expect(dashboard.blockedCount).toBe(0);
     expect(dashboard.completedCount).toBeGreaterThanOrEqual(0);
     expect(dashboard.flow.dataQuality).toBe("unavailable");
     expect(dashboard.flow.daily).toEqual([]);
+  });
+
+  it("uses an opaque bounded search cursor without repeating results", async () => {
+    const first = await workRuntime.search(actor, { query: "navigation", pageSize: 1 });
+    expect(first.records).toHaveLength(1);
+    expect(first.nextCursor).toBeTruthy();
+    const second = await workRuntime.search(actor, { query: "navigation", pageSize: 1, after: first.nextCursor ?? undefined });
+    expect(second.records[0]?.id).not.toBe(first.records[0]?.id);
+    await expect(workRuntime.search(actor, { query: "navigation", pageSize: 1, after: "invalid" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
   });
 
   it("keeps explicit fixture-mode creation in the in-memory demo boundary", async () => {
@@ -70,11 +84,15 @@ describe("work runtime", () => {
       const created = await workRuntime.createInitiative(actor, { name: "New initiative", description: "Desc", state: "planned", targetDate: "2026-12-31" }, "key");
       expect(created.name).toBe("New initiative");
       const after = await workRuntime.listInitiatives(actor);
-      expect(after.length).toBe(before.length + 1);
+      expect(after.records.length).toBe(before.records.length + 1);
     });
 
     it("rejects initiative creation for a member", async () => {
       await expect(workRuntime.createInitiative({ ...actor, role: "member" }, { name: "New" }, "key")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    });
+
+    it("rejects workspace-wide initiative creation for a team manager", async () => {
+      await expect(workRuntime.createInitiative({ ...actor, role: "manager" }, { name: "New" }, "key")).rejects.toMatchObject({ code: "FORBIDDEN" });
     });
   });
 
@@ -89,5 +107,54 @@ describe("work runtime", () => {
     it("rejects initiative updates for a member", async () => {
       await expect(workRuntime.updateInitiative({ ...actor, role: "member" }, "i1", 1, { name: "Renamed" }, "key")).rejects.toMatchObject({ code: "FORBIDDEN" });
     });
+  });
+
+  it("archives and restores projects with optimistic versions", async () => {
+    const created = await workRuntime.createProject(actor, {
+      teamId: "team-web",
+      workflowId: "wf-development",
+      name: "Lifecycle project",
+    }, "project-lifecycle-create");
+
+    await expect(workRuntime.updateProject(actor, created.id, 99, { name: "Stale change" }, "project-lifecycle-stale")).rejects.toMatchObject({ code: "CONFLICT" });
+    const archived = await workRuntime.updateProject(actor, created.id, 1, { archived: true }, "project-lifecycle-archive");
+    expect(archived.version).toBe(2);
+    expect((await workRuntime.listProjects(actor)).records.some((project) => project.id === created.id)).toBe(false);
+    await expect(workRuntime.getProject(actor, created.id)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(workRuntime.updateProject(actor, created.id, 2, { name: "Hidden change" }, "project-lifecycle-hidden")).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+    const restored = await workRuntime.updateProject(actor, created.id, 2, { archived: false }, "project-lifecycle-restore");
+    expect(restored.version).toBe(3);
+    expect((await workRuntime.getProject(actor, created.id)).id).toBe(created.id);
+  });
+
+  it("archives and restores workspace initiatives with optimistic versions", async () => {
+    const created = await workRuntime.createInitiative(actor, { name: "Lifecycle initiative" }, "initiative-lifecycle-create");
+    const archived = await workRuntime.updateInitiative(actor, created.id, 1, { archived: true }, "initiative-lifecycle-archive");
+    expect(archived.version).toBe(2);
+    expect((await workRuntime.listInitiatives(actor)).records.some((initiative) => initiative.id === created.id)).toBe(false);
+    await expect(workRuntime.getInitiative(actor, created.id)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(workRuntime.updateInitiative(actor, created.id, 2, { name: "Hidden change" }, "initiative-lifecycle-hidden")).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+    const restored = await workRuntime.updateInitiative(actor, created.id, 2, { archived: false }, "initiative-lifecycle-restore");
+    expect(restored.version).toBe(3);
+    expect((await workRuntime.getInitiative(actor, created.id)).id).toBe(created.id);
+  });
+
+  it("paginates projects and hides initiatives with no project in the actor's teams", async () => {
+    const projects = await workRuntime.listProjects({ ...actor, role: "member" }, { pageSize: 1 });
+    expect(projects.records).toHaveLength(1);
+    expect(projects.nextCursor).toBeTruthy();
+    const nextProjects = await workRuntime.listProjects({ ...actor, role: "member" }, { pageSize: 1, after: projects.nextCursor ?? undefined });
+    expect(nextProjects.records[0]?.id).not.toBe(projects.records[0]?.id);
+    const initiatives = await workRuntime.listInitiatives({ ...actor, role: "member" }, { pageSize: 100 });
+    expect(initiatives.records.map((initiative) => initiative.id)).toEqual(["i1"]);
+    await expect(workRuntime.listProjects(actor, { pageSize: 1, after: "invalid" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    await expect(workRuntime.listInitiatives(actor, { pageSize: 1, after: projects.nextCursor ?? undefined })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  });
+
+  it("rejects implicit fixture mode in production", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    await expect(workRuntime.listProjects(actor)).rejects.toMatchObject({ code: "CONFIGURATION_INVALID" });
   });
 });

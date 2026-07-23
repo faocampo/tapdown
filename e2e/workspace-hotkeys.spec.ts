@@ -1,7 +1,10 @@
 import { expect, test } from "@playwright/test";
 
 test("runs primary workspace hotkeys outside text entry and suppresses them while typing", async ({ page }) => {
+  const bootstrapResponsePromise = page.waitForResponse((response) => response.url().includes("/api/v1/bootstrap?") && response.request().method() === "GET");
   await page.goto("/w/curve/roadmap", { waitUntil: "domcontentloaded" });
+  const bootstrapResponse = await bootstrapResponsePromise;
+  expect(bootstrapResponse.ok()).toBe(true);
   await expect(page.getByRole("heading", { name: "Roadmap" })).toBeVisible();
 
   await page.keyboard.press("c");

@@ -2,7 +2,16 @@ import { z } from "zod";
 import { flowMetricsResponseSchema, forecastSchema, kanbanBoardQuerySchema, kanbanPolicyInputSchema, notificationPreferenceSchema, transitionIssueSchema } from "./schemas";
 import { agentConfigurationMutationSchema, agentRunCreateSchema, approvalDecisionSchema } from "@/modules/agent/application/schemas";
 import { filterAstSchema } from "@/modules/work/application/filter";
-import { issueListQuerySchema } from "@/modules/work/application/schemas";
+import {
+  initiativeCreateSchema,
+  initiativeListQuerySchema,
+  initiativePatchSchema,
+  issueListQuerySchema,
+  projectCreateSchema,
+  projectListQuerySchema,
+  projectPatchSchema,
+  workspaceSearchQuerySchema,
+} from "@/modules/work/application/schemas";
 import { demandCreateSchema, demandTriageSchema } from "@/modules/demand/application/schemas";
 import { customerRequestSchema, customerSchema, evidenceSchema } from "@/modules/evidence/application/customer-schemas";
 import { threatFindingReviewSchema } from "@/modules/architecture/application/schemas";
@@ -60,11 +69,24 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       "/api/v1/reports/{id}/preview": { get: { operationId: "previewReport", summary: "Render a deterministic, source-constrained HTML or PDF report preview", parameters: [{ name: "format", in: "query", schema: { type: "string", enum: ["html", "pdf"], default: "html" } }] } },
       "/api/v1/actions": { get: { operationId: "listActions", summary: "List actions available to the authenticated actor", parameters: [{ name: "teamId", in: "query", schema: { type: "string" } }, { name: "resourceId", in: "query", schema: { type: "string" } }] }, post: { operationId: "executeAction", summary: "Execute an authorized, idempotent workspace action" } },
       "/api/v1/actions/undo": { post: { operationId: "undoAction", summary: "Execute a single-use, optimistic-concurrency-protected compensation command" } },
-      "/api/v1/projects": { get: { operationId: "listProjects", summary: "List authorized projects using the canonical filter query" }, post: { operationId: "createProject", summary: "Create a project in an authorized team" } },
-      "/api/v1/projects/{id}": { get: { operationId: "getProject", summary: "Read a project and its operating records" }, patch: { operationId: "updateProject", summary: "Update a project with optimistic concurrency" } },
+      "/api/v1/projects": {
+        get: { operationId: "listProjects", summary: "List authorized projects using bounded cursor pagination and the canonical filter query", parameters: [{ name: "page[size]", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 50 } }, { name: "after", in: "query", schema: { type: "string", maxLength: 1024 } }, { name: "filter", in: "query", schema: { type: "string" } }] },
+        post: { operationId: "createProject", summary: "Create a project in an authorized team", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ProjectCreateInput" } } } }, responses: { "201": { description: "Canonical persisted project" } } },
+      },
+      "/api/v1/projects/{id}": {
+        get: { operationId: "getProject", summary: "Read a project and its operating records" },
+        patch: { operationId: "updateProject", summary: "Update a project with optimistic concurrency", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ProjectPatchInput" } } } } },
+      },
       "/api/v1/projects/{id}/updates": { post: { operationId: "createProjectUpdate", summary: "Freeze a structured project update" } },
-      "/api/v1/initiatives": { get: { operationId: "listInitiatives", summary: "List authorized initiatives using the canonical filter query" }, post: { operationId: "createInitiative", summary: "Create an initiative" } },
-      "/api/v1/initiatives/{id}": { get: { operationId: "getInitiative", summary: "Read an initiative" }, patch: { operationId: "updateInitiative", summary: "Update an initiative with optimistic concurrency" } },
+      "/api/v1/initiatives": {
+        get: { operationId: "listInitiatives", summary: "List team-visible initiatives using bounded cursor pagination and the canonical filter query", parameters: [{ name: "page[size]", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 50 } }, { name: "after", in: "query", schema: { type: "string", maxLength: 1024 } }, { name: "filter", in: "query", schema: { type: "string" } }] },
+        post: { operationId: "createInitiative", summary: "Create a workspace initiative", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/InitiativeCreateInput" } } } }, responses: { "201": { description: "Canonical persisted initiative" } } },
+      },
+      "/api/v1/initiatives/{id}": {
+        get: { operationId: "getInitiative", summary: "Read a team-visible initiative" },
+        patch: { operationId: "updateInitiative", summary: "Update an initiative with optimistic concurrency", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/InitiativePatchInput" } } } } },
+      },
+      "/api/v1/search": { get: { operationId: "searchWork", summary: "Search authorized persisted issues, projects, and initiatives with deterministic ranking and cursor pagination", parameters: [{ name: "q", in: "query", required: true, schema: { type: "string", minLength: 1, maxLength: 200 } }, { name: "page[size]", in: "query", schema: { type: "integer", minimum: 1, maximum: 50, default: 20 } }, { name: "after", in: "query", schema: { type: "string", maxLength: 1024 } }] } },
       "/api/v1/issues/{id}/architecture-links": { get: { operationId: "listIssueArchitectureLinks", summary: "List architecture components associated with an issue" }, post: { operationId: "linkIssueArchitecture", summary: "Associate an issue with an architecture component" } },
       "/api/v1/ui-evidence/{id}/annotations": { get: { operationId: "listUIEvidenceAnnotations", summary: "List authorized UI evidence annotations" }, post: { operationId: "annotateUIEvidence", summary: "Add a scoped UI evidence annotation" } },
       "/api/v1/ui-evidence/comparisons": { get: { operationId: "listUIComparisons", summary: "List authorized visual and accessibility comparisons", parameters: [{ name: "evidenceId", in: "query", schema: { type: "string", format: "uuid" } }] }, post: { operationId: "compareUIEvidence", summary: "Record a visual and accessibility comparison" } },
@@ -95,6 +117,13 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       NotificationPreferenceInput: z.toJSONSchema(notificationPreferenceSchema, { unrepresentable: "any" }),
       SavedViewFilter: z.toJSONSchema(filterAstSchema, { unrepresentable: "any" }),
       IssueListQuery: z.toJSONSchema(issueListQuerySchema, { unrepresentable: "any" }),
+      ProjectListQuery: z.toJSONSchema(projectListQuerySchema, { unrepresentable: "any" }),
+      InitiativeListQuery: z.toJSONSchema(initiativeListQuerySchema, { unrepresentable: "any" }),
+      WorkspaceSearchQuery: z.toJSONSchema(workspaceSearchQuerySchema, { unrepresentable: "any" }),
+      ProjectCreateInput: z.toJSONSchema(projectCreateSchema, { unrepresentable: "any" }),
+      ProjectPatchInput: z.toJSONSchema(projectPatchSchema, { unrepresentable: "any" }),
+      InitiativeCreateInput: z.toJSONSchema(initiativeCreateSchema, { unrepresentable: "any" }),
+      InitiativePatchInput: z.toJSONSchema(initiativePatchSchema, { unrepresentable: "any" }),
       AgentRunInput: z.toJSONSchema(agentRunCreateSchema, { unrepresentable: "any" }),
       AgentConfigurationMutation: z.toJSONSchema(agentConfigurationMutationSchema, { unrepresentable: "any" }),
       AgentApprovalDecision: z.toJSONSchema(approvalDecisionSchema, { unrepresentable: "any" }),

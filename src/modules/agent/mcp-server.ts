@@ -3,6 +3,7 @@ import { z } from "zod";
 import { kanbanRuntime } from "@/modules/kanban/application/runtime";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 import { workRuntime } from "@/modules/work/application/runtime";
+import { workspaceSearchQuerySchema } from "@/modules/work/application/schemas";
 import { getDemand, listDemand } from "@/modules/demand/application/runtime";
 import { type ActionContext } from "@/modules/actions/registry";
 import { executeCanonicalAction } from "@/modules/actions/adapters";
@@ -27,17 +28,25 @@ export function assertMcpWorkspace(actor: TransitionActor, workspace: string) {
   assertAuthorized(actor, "workspace.read", { workspaceId });
 }
 
+export const searchWorkToolInputSchema = z.object({
+  workspace: z.string().min(1),
+  query: workspaceSearchQuerySchema.shape.query,
+  limit: workspaceSearchQuerySchema.shape.pageSize,
+  after: workspaceSearchQuerySchema.shape.after,
+});
+
 export function createCurveMcpServer(actor: TransitionActor, scopes: readonly string[] = ["work:read"]) {
   const server = new McpServer({ name: "curve", version: "1.0.0" });
   const assertWorkspace = (workspace: string) => assertMcpWorkspace(actor, workspace);
 
   server.registerTool("search_work", {
     title: "Search Curve work", description: "Search permitted workspace issues, projects, and initiatives. This tool is read-only.",
-    inputSchema: z.object({ workspace: z.string().min(1), query: z.string().min(1), limit: z.number().int().min(1).max(50).default(20) }),
+    inputSchema: searchWorkToolInputSchema,
     annotations: { readOnlyHint: true, openWorldHint: false },
-  }, async ({ workspace, query, limit }) => {
+  }, async ({ workspace, query, limit, after }) => {
     assertWorkspace(workspace);
-    return content({ results: (await workRuntime.search(actor, query)).slice(0, limit) });
+    const page = await workRuntime.search(actor, { query, pageSize: limit, after });
+    return content({ results: page.records, nextCursor: page.nextCursor });
   });
 
   server.registerTool("get_issue", {

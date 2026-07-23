@@ -18,7 +18,7 @@ export default defineConfig({
     launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH },
   },
   webServer: {
-    command: "CURVE_DEMO_MODE=true KANBAN_PERSISTENCE_MODE=demo CURVE_DEMO_USER_ID=u1 CURVE_DEMO_WORKSPACE_ID=workspace-curve CURVE_DEMO_ROLE=admin npm run dev -- --hostname 127.0.0.1 --port 3100",
+    command: "NEXT_PUBLIC_APP_URL=http://127.0.0.1:3100 CURVE_DEMO_MODE=true KANBAN_PERSISTENCE_MODE=demo CURVE_DEMO_USER_ID=u1 CURVE_DEMO_WORKSPACE_ID=workspace-curve CURVE_DEMO_ROLE=admin npm run dev -- --hostname 127.0.0.1 --port 3100",
     url: "http://127.0.0.1:3100/api/health",
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,

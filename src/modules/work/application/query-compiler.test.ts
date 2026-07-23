@@ -9,6 +9,28 @@ describe("canonical issue query compiler", () => {
     const project = compileProjectFilter(actor, filterAstSchema.parse({ version: 1, entity: "project", scope: { workspaceId: "w", teamId: "t" }, predicates: [{ field: "health", operator: "eq", value: "at_risk" }] }));
     const initiative = compileInitiativeFilter(actor, filterAstSchema.parse({ version: 1, entity: "initiative", scope: { workspaceId: "w", teamId: "t" }, predicates: [{ field: "state", operator: "eq", value: "active" }] }));
     expect(project).toMatchObject({ AND: expect.arrayContaining([expect.objectContaining({ workspaceId: "w", teamId: "t" })]) });
-    expect(JSON.stringify(initiative)).toContain('"workspaceId":"w"');
+    expect(initiative).toEqual({
+      AND: [
+        {
+          AND: [
+            {
+              workspaceId: "w",
+              archivedAt: null,
+              projects: { some: { workspaceId: "w", archivedAt: null, teamId: "t" } },
+            },
+            {
+              projects: {
+                some: {
+                  workspaceId: "w",
+                  archivedAt: null,
+                  teamId: { in: ["t"] },
+                },
+              },
+            },
+          ],
+        },
+        { state: "active" },
+      ],
+    });
   });
 });

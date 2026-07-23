@@ -494,7 +494,7 @@ function RoadmapView({ initiatives, projects, teams, onProjectSelect }: { initia
 
 function InitiativesView({ initiatives, currentUser, onInitiativeSelect, onCreate }: { initiatives: Initiative[]; currentUser: CurrentUser; onInitiativeSelect: (id: string) => void; onCreate: (initiative: Initiative) => void }) {
   const [createOpen, setCreateOpen] = useState(false);
-  const canCreate = currentUser.role === "admin" || currentUser.role === "manager";
+  const canCreate = currentUser.role === "admin";
   return <div className="page"><PageHeader title="Initiatives" description="Connect projects to the strategic outcomes your teams are driving."><Button size="sm" onClick={() => setCreateOpen(true)} disabled={!canCreate}><Plus size={14} /> New initiative</Button></PageHeader><div className="initiative-grid">{initiatives.map((initiative, index) => <button className="initiative-card" style={{ border: 0, textAlign: "left", cursor: "pointer" }} key={initiative.id} onClick={() => onInitiativeSelect(initiative.id)} aria-label={`Open ${initiative.name} initiative detail`}><div style={{ display: "flex", alignItems: "center" }}><span className="label" style={{ color: "#16845b", background: "#edfbf5", borderColor: "#d6f3e6" }}><span className="label-dot" style={{ background: "#22b573" }} />{initiative.state}</span><MoreHorizontal size={14} style={{ marginLeft: "auto", color: "var(--faint)" }} /></div><h2>{initiative.name}</h2><p>{initiative.summary}</p><div className="initiative-meta"><AvatarStack people={[initiative.owner]} /><div className="progress-cell"><ProgressBar value={initiative.progress} color={["#5c5ce2", "#8b5cf6", "#ec4899"][index]} /><span>{initiative.progress}%</span></div><span className="date-cell">{formatDate(initiative.targetDate)}</span></div></button>)}</div>{createOpen && <CreateInitiativeDialog onClose={() => setCreateOpen(false)} onCreate={(initiative) => { onCreate(initiative); setCreateOpen(false); }} />}</div>;
 }
 
@@ -541,7 +541,7 @@ function InitiativeDetailView({ detail, onBack, onSelect, currentUser, announce 
   const [editState, setEditState] = useState(detail.state);
   const [editTargetDate, setEditTargetDate] = useState(detail.targetDate ?? "");
   const [editProgress, setEditProgress] = useState(detail.progress ?? 0);
-  const canEdit = currentUser.role === "admin" || currentUser.role === "manager";
+  const canEdit = currentUser.role === "admin";
   const save = async () => {
     const name = editName.trim(); if (!name) { announce("Initiative name is required."); return; }
     setSaving(true);
