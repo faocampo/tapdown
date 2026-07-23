@@ -389,6 +389,7 @@ model Issue {
   estimate              Int?
   dueDate               DateTime?              @map("due_date") @db.Date
   classOfService        ClassOfService         @default(standard) @map("class_of_service")
+  replenishmentRank     Int?                   @map("replenishment_rank")
   currentStateEnteredAt DateTime?              @map("current_state_entered_at")
   activeFlowRunId       String?                @map("active_flow_run_id") @db.Uuid
   blockedFromStateId    String?                @map("blocked_from_state_id") @db.Uuid
@@ -419,6 +420,7 @@ model Issue {
   @@unique([teamId, number])
   @@index([workspaceId, stateId])
   @@index([teamId, stateId, updatedAt(sort: Desc)])
+  @@index([teamId, archivedAt, replenishmentRank])
   @@index([teamId, archivedAt, committedAt, deliveredAt, stateId, classOfService])
   @@index([projectId, stateId])
   @@index([workspaceId, dueDate])

@@ -90,4 +90,43 @@ describe("DemandView", () => {
       snoozeUntil: new Date("2030-07-23T12:30").toISOString(),
     }));
   });
+
+  it("shows the replenishment candidate and auditable source decision history", async () => {
+    const accepted = {
+      ...incoming,
+      status: "accepted",
+      issueId: "55555555-5555-4555-8555-555555555555",
+      linkedIssue: { id: "55555555-5555-4555-8555-555555555555", identifier: "APP-42", stateId: "queue", committedAt: null },
+    };
+    const detail = {
+      ...accepted,
+      source: { provider: "slack", externalId: "thread-42", sourceUrl: "https://slack.example/thread-42", capturedAt: "2026-07-23T10:00:00.000Z" },
+      decisions: [{
+        id: "66666666-6666-4666-8666-666666666666",
+        decision: "accepted",
+        reason: "Matches the product objective",
+        targetIssueId: accepted.issueId,
+        decidedAt: "2026-07-23T11:00:00.000Z",
+        actor: { displayName: "Product Lead", email: "lead@example.com" },
+      }],
+    };
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes("status=new")) return json({ data: [] });
+      if (url.includes("status=accepted")) return json({ data: [accepted] });
+      if (url.endsWith(`/demand/${accepted.id}`)) return json({ data: detail });
+      return json({ error: { message: "Unexpected request" } }, 500);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const view = render(<DemandView teams={[team]} announce={vi.fn()} />);
+
+    fireEvent.click(view.getByRole("button", { name: "Accepted" }));
+    const issueLink = await view.findByRole("link", { name: "Replenishment candidate APP-42" });
+    expect(issueLink).toHaveAttribute("href", `issues?selected=${accepted.issueId}`);
+    fireEvent.click(view.getByRole("button", { name: "History" }));
+
+    expect(await view.findByRole("heading", { name: "Demand history" })).toBeInTheDocument();
+    expect(view.getByText(/Matches the product objective/)).toBeInTheDocument();
+    expect(view.getByRole("link", { name: "slack" })).toHaveAttribute("href", "https://slack.example/thread-42");
+  });
 });

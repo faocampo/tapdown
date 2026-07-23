@@ -269,11 +269,11 @@ export class PostgresKanbanRepository {
     assertTeamAccess(actor, actor.workspaceId, teamId, "issue.transition");
     const policy = await this.getPolicy(team.workflowId, actor); if (!policy) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "The workflow has no active Kanban policy.");
     const commitment = policy.states.find((state) => state.id === policy.commitmentStateId)!;
-    const rows = await prisma.issue.findMany({ where: { teamId, archivedAt: null }, include: { team: { select: { workflowId: true } } } });
-    const candidates = rankReplenishment(rows.map(mapIssue).filter((issue) => {
+    const rows = await prisma.issue.findMany({ where: { teamId, archivedAt: null }, include: { team: { select: { workflowId: true } } }, orderBy: [{ replenishmentRank: "asc" }, { currentStateEnteredAt: "asc" }, { id: "asc" }] });
+    const candidates = rankReplenishment(rows.map((row, index) => ({ issue: mapIssue(row), replenishmentRank: row.replenishmentRank ?? index + 1 })).filter(({ issue }) => {
       const state = policy.states.find((candidate) => candidate.id === issue.stateId);
       return Boolean(state && state.position < commitment.position && (issue.classOfService !== "fixed_date" || issue.dueDate) && (issue.classOfService !== "expedite" || actor.role !== "member"));
-    }).map((issue, index) => ({ ...issue, replenishmentRank: index + 1, dependencyReady: true })));
+    }).map(({ issue, replenishmentRank }) => ({ ...issue, replenishmentRank, dependencyReady: true })));
     const candidate = candidates[0]; if (!candidate) return null;
     const result = await this.transition({ issueId: candidate.id, toStateId: policy.commitmentStateId, expectedVersion: candidate.version, reason: "Pulled from replenishment queue." }, actor, crypto.randomUUID());
     await prisma.replenishmentDecision.create({ data: { workspaceId: actor.workspaceId, teamId, workflowId: team.workflowId, issueId: candidate.id, decision: "selected", rank: candidate.replenishmentRank, reason: "Selected by governed pull ordering.", actorId: actor.userId } });

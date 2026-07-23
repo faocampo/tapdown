@@ -21,6 +21,21 @@ type DemandItem = {
   createdAt: string;
   rank: number;
   issueId?: string | null;
+  linkedIssue?: { id: string; identifier: string; stateId: string; committedAt?: string | null } | null;
+};
+
+type DemandDetail = DemandItem & {
+  source?: { provider: string; sourceUrl?: string | null; externalId?: string | null; capturedAt: string } | null;
+  decisions: Array<{
+    id: string;
+    decision: Decision;
+    reason: string;
+    canonicalId?: string | null;
+    targetIssueId?: string | null;
+    snoozeUntil?: string | null;
+    decidedAt: string;
+    actor?: { displayName: string; email: string } | null;
+  }>;
 };
 
 type Decision = "accepted" | "duplicate" | "declined" | "deferred" | "snoozed";
@@ -44,6 +59,8 @@ export function DemandView({ teams, announce }: { teams: Team[]; announce: (mess
   const [selectedDecision, setSelectedDecision] = useState<Decision | null>(null);
   const [canonicalId, setCanonicalId] = useState("");
   const [snoozeUntil, setSnoozeUntil] = useState("");
+  const [historyItem, setHistoryItem] = useState<DemandDetail | null>(null);
+  const [historyLoadingId, setHistoryLoadingId] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -117,6 +134,21 @@ export function DemandView({ teams, announce }: { teams: Team[]; announce: (mess
   const openBulkTriage = (decision: Exclude<Decision, "duplicate">) => {
     closeTriage();
     setBulkDecision(decision);
+  };
+
+  const openHistory = async (item: DemandItem) => {
+    closeTriage();
+    setHistoryLoadingId(item.id);
+    try {
+      const response = await fetch(`/api/v1/demand/${item.id}`, { cache: "no-store" });
+      const body = await response.json() as { data?: DemandDetail; error?: { message?: string } };
+      if (!response.ok || !body.data) throw new Error(body.error?.message ?? "Demand history could not be loaded.");
+      setHistoryItem(body.data);
+    } catch (error) {
+      announce(error instanceof Error ? error.message : "Demand history could not be loaded.");
+    } finally {
+      setHistoryLoadingId(null);
+    }
   };
 
   const triage = async (item: DemandItem, decision: Decision) => {
@@ -239,20 +271,24 @@ export function DemandView({ teams, announce }: { teams: Team[]; announce: (mess
                     {item.snoozeUntil ? ` · Returns ${formatDate(item.snoozeUntil)}` : ""}
                     {item.canonicalDemandId ? ` · Canonical ${item.canonicalDemandId}` : ""}
                   </small>
+                  {item.linkedIssue && <a className="issue-id" href={`issues?selected=${item.linkedIssue.id}`}>Replenishment candidate {item.linkedIssue.identifier}</a>}
                 </div>
                 <div className="demand-signals">
                   <span>Value {item.expectedValue ?? "—"}</span>
                   <span>Risk {item.risk ?? "—"}</span>
                 </div>
-                {status === "new" && (
-                  <div className="demand-actions">
+                <div className="demand-actions">
+                  {status === "new" && (
+                    <>
                     <Button size="sm" disabled={busy === item.id} onClick={() => openTriage(item, "accepted")}>Accept</Button>
                     <Button variant="secondary" size="sm" disabled={busy === item.id} onClick={() => openTriage(item, "deferred")}>Defer</Button>
                     <Button variant="ghost" size="sm" disabled={busy === item.id} onClick={() => openTriage(item, "snoozed")}>Snooze</Button>
                     <Button variant="ghost" size="sm" disabled={busy === item.id} onClick={() => openTriage(item, "duplicate")}>Duplicate</Button>
                     <Button variant="ghost" size="sm" disabled={busy === item.id} onClick={() => openTriage(item, "declined")}>Decline</Button>
-                  </div>
-                )}
+                    </>
+                  )}
+                  <Button variant="ghost" size="sm" disabled={historyLoadingId === item.id} onClick={() => void openHistory(item)}>{historyLoadingId === item.id ? "Loading…" : "History"}</Button>
+                </div>
               </article>
             ))}
           </div>
@@ -299,6 +335,46 @@ export function DemandView({ teams, announce }: { teams: Team[]; announce: (mess
                 ? <Button onClick={() => void triage(selected, selectedDecision)} disabled={!singleDecisionReady || busy !== null}>Apply {selectedDecision}</Button>
                 : <Button onClick={() => void bulkTriage()} disabled={!bulkDecisionReady || busy !== null}>Apply to {selectedItems.length}</Button>}
             </footer>
+          </section>
+        </div>
+      )}
+      {historyItem && (
+        <div className="overlay" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setHistoryItem(null)}>
+          <section className="modal" role="dialog" aria-modal="true" aria-labelledby="demand-history-title">
+            <header className="modal-header">
+              <Inbox size={17} />
+              <h2 id="demand-history-title">Demand history</h2>
+              <button type="button" className="icon-button" onClick={() => setHistoryItem(null)} aria-label="Close"><X size={16} /></button>
+            </header>
+            <div className="modal-body">
+              <strong>{historyItem.title}</strong>
+              {historyItem.linkedIssue && <a className="issue-id" href={`issues?selected=${historyItem.linkedIssue.id}`}>Open {historyItem.linkedIssue.identifier}</a>}
+              {historyItem.source ? (
+                <p>
+                  Source: {historyItem.source.sourceUrl
+                    ? <a href={historyItem.source.sourceUrl} target="_blank" rel="noreferrer">{historyItem.source.provider}</a>
+                    : historyItem.source.provider}
+                  {historyItem.source.externalId ? ` · ${historyItem.source.externalId}` : ""} · captured {formatDate(historyItem.source.capturedAt)}
+                </p>
+              ) : <p>Source: manual entry</p>}
+              <div className="activity-list" aria-label="Triage decision history">
+                {historyItem.decisions.length ? historyItem.decisions.map((decision) => (
+                  <div className="activity-row" key={decision.id}>
+                    <span className="activity-dot" />
+                    <span>
+                      <strong>{decision.decision}</strong> by {decision.actor?.displayName || decision.actor?.email || "Workspace member"} · {decision.reason}
+                      <small style={{ display: "block", color: "var(--muted)" }}>
+                        {formatDate(decision.decidedAt)}
+                        {decision.targetIssueId ? ` · issue ${decision.targetIssueId}` : ""}
+                        {decision.canonicalId ? ` · canonical ${decision.canonicalId}` : ""}
+                        {decision.snoozeUntil ? ` · returns ${formatDate(decision.snoozeUntil)}` : ""}
+                      </small>
+                    </span>
+                  </div>
+                )) : <p>No triage decision has been recorded.</p>}
+              </div>
+            </div>
+            <footer className="modal-footer"><Button variant="secondary" onClick={() => setHistoryItem(null)}>Close</Button></footer>
           </section>
         </div>
       )}
