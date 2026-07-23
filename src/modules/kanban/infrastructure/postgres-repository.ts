@@ -1,14 +1,14 @@
 import { getPrisma } from "@/lib/db";
 import { Prisma } from "@/generated/prisma/client";
-import { calculateFlowMetrics, consolidateCumulativeFlow, consolidateDailyMetrics } from "../domain/metrics";
+import { bucketDate, calculateFlowMetrics, consolidateCumulativeFlow, consolidateDailyMetrics } from "../domain/metrics";
 import { capacitySnapshot, evaluateSle, evaluateTransitionFromProjection, KanbanError, recommendWipLimit, validatePolicy } from "../domain/policy";
 import type { CapacityProjection } from "../domain/policy";
 import type { ClassOfService, FlowIssue, KanbanPolicy, TransitionActor, TransitionCommand } from "../domain/types";
 import { withTransactionRetry } from "@/lib/observability";
 import { notificationPreferenceSchema } from "../application/schemas";
-import type { KanbanPolicyInput } from "../application/schemas";
+import type { ForecastInput, KanbanPolicyInput } from "../application/schemas";
 import { rankReplenishment } from "../domain/replenishment";
-import { deterministicForecast } from "../domain/forecast";
+import { deterministicForecast, estimateForecastOperations, MAX_FORECAST_OPERATIONS, MAX_SYNCHRONOUS_FORECAST_OPERATIONS } from "../domain/forecast";
 import { createHash } from "node:crypto";
 import { assertManager, assertTeamAccess, effectiveTeamRole } from "@/lib/auth/authorization";
 
@@ -300,16 +300,95 @@ export class PostgresKanbanRepository {
   }
   async updateExperiment(id: string, input: Record<string, unknown>, actor: TransitionActor) { const prisma = getPrisma(); const row = await prisma.kanbanExperiment.findFirst({ where: { id, workspaceId: actor.workspaceId } }); if (!row) throw new KanbanError("KANBAN_POLICY_INVALID", "Experiment was not found."); await authorizeScopedManager(prisma, actor, undefined, row.workflowId, "experiment.manage"); return prisma.kanbanExperiment.update({ where: { id }, data: { status: input.status as never, resultSnapshot: input.resultSnapshot as Prisma.InputJsonValue | undefined, conclusion: input.conclusion as string | undefined } }); }
 
-  async forecast(input: { teamId: string; workflowId: string; classOfService?: ClassOfService; mode: "items_by_date" | "date_for_items"; historyDays: number; simulations: number; seed: number; horizonDays?: number; itemCount?: number }, actor: TransitionActor) {
-    const prisma = getPrisma(); const team = await prisma.team.findFirst({ where: { id: input.teamId, workspaceId: actor.workspaceId, workflowId: input.workflowId } }); if (!team || (actor.role !== "admin" && !actor.teamIds.includes(team.id))) throw new KanbanError("FORBIDDEN", "You do not have access to this team.");
-    const since = new Date(Date.now() - input.historyDays * 86_400_000); const runs = await prisma.issueFlowRun.findMany({ where: { teamId: input.teamId, workflowId: input.workflowId, classOfService: input.classOfService, dataQuality: "exact", deliveredAt: { gte: since }, cancelledAt: null }, select: { deliveredAt: true } });
-    if (runs.length < 20) throw new KanbanError("INSUFFICIENT_FLOW_HISTORY", "At least 20 valid deliveries are required.", { sampleSize: runs.length, minimum: 20 });
-    const counts = new Map<string, number>(); for (const run of runs) { const date = run.deliveredAt!.toISOString().slice(0, 10); counts.set(date, (counts.get(date) ?? 0) + 1); }
-    const history = Array.from({ length: input.historyDays }, (_, index) => { const date = new Date(Date.now() - (input.historyDays - 1 - index) * 86_400_000).toISOString().slice(0, 10); return { date, delivered: counts.get(date) ?? 0 }; });
-    const datasetVersion = createHash("sha256").update(runs.map((run) => run.deliveredAt!.toISOString()).sort().join("|")).digest("hex"); const inputHash = createHash("sha256").update(JSON.stringify({ ...input, datasetVersion })).digest("hex");
-    const cached = await prisma.forecastCache.findUnique({ where: { workspaceId_inputHash: { workspaceId: actor.workspaceId, inputHash } } }); if (cached && cached.expiresAt > new Date()) return cached.result;
-    const result = deterministicForecast({ history, mode: input.mode, horizonDays: input.horizonDays, itemCount: input.itemCount, simulations: input.simulations, seed: input.seed });
-    await prisma.forecastCache.upsert({ where: { workspaceId_inputHash: { workspaceId: actor.workspaceId, inputHash } }, update: { result: result as unknown as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 3_600_000), datasetVersion }, create: { workspaceId: actor.workspaceId, teamId: input.teamId, workflowId: input.workflowId, classOfService: input.classOfService, datasetVersion, inputHash, result: result as unknown as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 3_600_000) } }); return result;
+  private async loadForecastDataset(input: ForecastInput, workspaceId: string) {
+    const prisma = getPrisma();
+    const team = await prisma.team.findFirst({ where: { id: input.teamId, workspaceId, workflowId: input.workflowId }, select: { id: true, workspace: { select: { timezone: true } } } });
+    if (!team) throw new KanbanError("FORBIDDEN", "You do not have access to this team.");
+    const now = new Date();
+    const since = new Date(now.getTime() - input.historyDays * 86_400_000);
+    const runs = await prisma.issueFlowRun.findMany({ where: { teamId: input.teamId, workflowId: input.workflowId, classOfService: input.classOfService, dataQuality: "exact", deliveredAt: { gte: since }, cancelledAt: null }, select: { id: true, deliveredAt: true }, orderBy: { deliveredAt: "asc" } });
+    const counts = new Map<string, number>();
+    for (const run of runs) if (run.deliveredAt) { const date = bucketDate(run.deliveredAt, team.workspace.timezone); counts.set(date, (counts.get(date) ?? 0) + 1); }
+    const today = bucketDate(now, team.workspace.timezone);
+    const history = Array.from({ length: input.historyDays }, (_, index) => {
+      const date = new Date(now.getTime() - (input.historyDays - 1 - index) * 86_400_000);
+      return { date: bucketDate(date, team.workspace.timezone), delivered: counts.get(bucketDate(date, team.workspace.timezone)) ?? 0 };
+    });
+    const datasetVersion = createHash("sha256").update(runs.map((run) => `${run.id}:${run.deliveredAt?.toISOString() ?? ""}`).join("|")).digest("hex");
+    const inputHash = createHash("sha256").update(JSON.stringify({ ...input, datasetVersion, timezone: team.workspace.timezone, today })).digest("hex");
+    return { history, datasetVersion, inputHash };
+  }
+
+  private async computeForecast(input: ForecastInput, workspaceId: string) {
+    const prisma = getPrisma();
+    const dataset = await this.loadForecastDataset(input, workspaceId);
+    const cached = await prisma.forecastCache.findUnique({ where: { workspaceId_inputHash: { workspaceId, inputHash: dataset.inputHash } } });
+    if (cached && cached.expiresAt > new Date()) return cached.result;
+    const result = deterministicForecast({ history: dataset.history, mode: input.mode, horizonDays: input.horizonDays, itemCount: input.itemCount, simulations: input.simulations, seed: input.seed });
+    await prisma.forecastCache.upsert({ where: { workspaceId_inputHash: { workspaceId, inputHash: dataset.inputHash } }, update: { result: result as unknown as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 3_600_000), datasetVersion: dataset.datasetVersion }, create: { workspaceId, teamId: input.teamId, workflowId: input.workflowId, classOfService: input.classOfService, datasetVersion: dataset.datasetVersion, inputHash: dataset.inputHash, result: result as unknown as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 3_600_000) } });
+    return result;
+  }
+
+  async forecast(input: ForecastInput, actor: TransitionActor) {
+    const prisma = getPrisma(); const team = await prisma.team.findFirst({ where: { id: input.teamId, workspaceId: actor.workspaceId, workflowId: input.workflowId }, select: { id: true } });
+    if (!team || (actor.role !== "admin" && !actor.teamIds.includes(team.id))) throw new KanbanError("FORBIDDEN", "You do not have access to this team.");
+    return this.computeForecast(input, actor.workspaceId);
+  }
+
+  async requestForecast(input: ForecastInput, actor: TransitionActor) {
+    const operations = estimateForecastOperations(input);
+    if (operations > MAX_FORECAST_OPERATIONS) throw new KanbanError("RATE_LIMITED", "The requested forecast exceeds the worker compute budget. Reduce the horizon, item count, or simulation count.", { operations, maximum: MAX_FORECAST_OPERATIONS });
+    if (operations <= MAX_SYNCHRONOUS_FORECAST_OPERATIONS) return { status: "completed" as const, result: await this.forecast(input, actor), operations };
+    const prisma = getPrisma();
+    const team = await prisma.team.findFirst({ where: { id: input.teamId, workspaceId: actor.workspaceId, workflowId: input.workflowId }, select: { id: true } });
+    if (!team || (actor.role !== "admin" && !actor.teamIds.includes(team.id))) throw new KanbanError("FORBIDDEN", "You do not have access to this team.");
+    const dataset = await this.loadForecastDataset(input, actor.workspaceId);
+    const existing = await prisma.forecastJob.findUnique({ where: { workspaceId_inputHash: { workspaceId: actor.workspaceId, inputHash: dataset.inputHash } } });
+    if (existing) return { status: existing.status === "completed" ? "completed" as const : existing.status === "failed" || existing.status === "dead_letter" ? "failed" as const : "queued" as const, jobId: existing.id, result: existing.result, errorCode: existing.errorCode, errorMessage: existing.errorMessage, operations };
+    let job;
+    try {
+      job = await prisma.$transaction(async (tx) => {
+        const created = await tx.forecastJob.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, teamId: input.teamId, workflowId: input.workflowId, classOfService: input.classOfService, input: input as unknown as Prisma.InputJsonValue, inputHash: dataset.inputHash, datasetVersion: dataset.datasetVersion, expiresAt: new Date(Date.now() + 3_600_000) } });
+        await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "kanban.forecast.run", aggregateType: "forecast_job", aggregateId: created.id, payload: { forecastJobId: created.id }, deduplicationKey: `forecast-job:${created.id}` } });
+        return created;
+      });
+    } catch (error) {
+      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
+      const duplicate = await prisma.forecastJob.findUnique({ where: { workspaceId_inputHash: { workspaceId: actor.workspaceId, inputHash: dataset.inputHash } } });
+      if (!duplicate) throw error;
+      return { status: duplicate.status === "completed" ? "completed" as const : duplicate.status === "failed" || duplicate.status === "dead_letter" ? "failed" as const : "queued" as const, jobId: duplicate.id, result: duplicate.result, errorCode: duplicate.errorCode, errorMessage: duplicate.errorMessage, operations };
+    }
+    return { status: "queued" as const, jobId: job.id, operations };
+  }
+
+  async getForecastJob(id: string, actor: TransitionActor) {
+    const prisma = getPrisma();
+    const job = await prisma.forecastJob.findFirst({ where: { id, workspaceId: actor.workspaceId } });
+    if (!job || (actor.role !== "admin" && !actor.teamIds.includes(job.teamId))) throw new KanbanError("NOT_FOUND", "The forecast job was not found.");
+    return { id: job.id, status: job.status, result: job.result, errorCode: job.errorCode, errorMessage: job.errorMessage, operations: typeof job.input === "object" && job.input && "simulations" in job.input && "horizonDays" in job.input ? Number((job.input as { simulations?: number }).simulations ?? 0) * Number((job.input as { horizonDays?: number }).horizonDays ?? 0) : undefined, createdAt: job.createdAt, startedAt: job.startedAt, completedAt: job.completedAt };
+  }
+
+  async runForecastJob(id: string, workspaceId: string) {
+    const prisma = getPrisma();
+    const staleBefore = new Date(Date.now() - 5 * 60_000);
+    const claimed = await prisma.forecastJob.updateMany({ where: { id, workspaceId, OR: [{ status: "pending" }, { status: "processing", startedAt: { lt: staleBefore } }] }, data: { status: "processing", startedAt: new Date(), attempts: { increment: 1 } } });
+    if (!claimed.count) {
+      const existing = await prisma.forecastJob.findFirst({ where: { id, workspaceId } });
+      return existing?.status === "completed" ? { status: "completed" as const } : existing?.status === "failed" || existing?.status === "dead_letter" ? { status: "failed" as const } : { status: "processing" as const };
+    }
+    const job = await prisma.forecastJob.findFirst({ where: { id, workspaceId } });
+    if (!job) throw new KanbanError("NOT_FOUND", "The forecast job was not found.");
+    try {
+      const input = (job.input ?? {}) as ForecastInput;
+      const result = await this.computeForecast(input, workspaceId);
+      await prisma.forecastJob.update({ where: { id }, data: { status: "completed", result: result as unknown as Prisma.InputJsonValue, completedAt: new Date(), errorCode: null, errorMessage: null } });
+      return { status: "completed" as const };
+    } catch (error) {
+      const code = error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : "INTERNAL_ERROR";
+      const message = error instanceof Error ? error.message : "Forecast execution failed.";
+      await prisma.forecastJob.update({ where: { id }, data: { status: "failed", errorCode: code, errorMessage: message.slice(0, 1_000), completedAt: new Date() } });
+      return { status: "failed" as const, errorCode: code };
+    }
   }
 
   async demandCapability(actor: TransitionActor) { const prisma = getPrisma(); const [arrivals, deliveries, cancellations, abandoned] = await Promise.all([prisma.issue.count({ where: { workspaceId: actor.workspaceId } }), prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, deliveredAt: { not: null } } }), prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, cancelledAt: { not: null } } }), prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, exitReason: "abandoned" } })]); return { arrivals, deliveries, cancellations, abandoned, risk: arrivals > deliveries ? "demand_exceeds_capability" : "balanced" }; }

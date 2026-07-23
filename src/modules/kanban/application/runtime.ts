@@ -1,7 +1,7 @@
 import { PostgresKanbanRepository } from "../infrastructure/postgres-repository";
 import type { ClassOfService, TransitionActor, TransitionCommand } from "../domain/types";
 import { KanbanError } from "../domain/policy";
-import type { KanbanPolicyInput } from "./schemas";
+import type { ForecastInput, KanbanPolicyInput } from "./schemas";
 import { assertTeamAccess, effectiveTeamRole } from "@/lib/auth/authorization";
 
 const postgres = new PostgresKanbanRepository();
@@ -37,7 +37,12 @@ export const kanbanRuntime = {
   async listExperiments(actor: TransitionActor) { return isPostgresMode() ? postgres.listExperiments(actor) : (await demoApplication()).listExperiments(); },
   async createExperiment(input: Record<string, unknown>, actor: TransitionActor) { return isPostgresMode() ? postgres.createExperiment(input, actor) : (await demoApplication()).createExperiment(input as never, actor); },
   async updateExperiment(id: string, input: Record<string, unknown>, actor: TransitionActor) { return isPostgresMode() ? postgres.updateExperiment(id, input, actor) : (await demoApplication()).updateExperiment(id, input, actor); },
-  async forecast(input: { teamId: string; workflowId: string; classOfService?: ClassOfService; mode: "items_by_date" | "date_for_items"; historyDays: number; simulations: number; seed: number; horizonDays?: number; itemCount?: number }, actor: TransitionActor) { return isPostgresMode() ? postgres.forecast(input, actor) : (await demoApplication()).forecast(input); },
+  async forecast(input: ForecastInput, actor: TransitionActor) { return isPostgresMode() ? postgres.forecast(input, actor) : (await demoApplication()).forecast(input); },
+  async requestForecast(input: ForecastInput, actor: TransitionActor) {
+    if (isPostgresMode()) return postgres.requestForecast(input, actor);
+    return { status: "completed" as const, result: (await demoApplication()).forecast(input), operations: input.simulations * (input.mode === "items_by_date" ? input.horizonDays! : input.itemCount!) };
+  },
+  async getForecastJob(id: string, actor: TransitionActor) { if (!isPostgresMode()) throw new KanbanError("NOT_FOUND", "The forecast job was not found."); return postgres.getForecastJob(id, actor); },
   async demandCapability(actor: TransitionActor) { return isPostgresMode() ? postgres.demandCapability(actor) : (await demoApplication()).demandCapability(); },
   async serviceNetwork(actor: TransitionActor) { return isPostgresMode() ? postgres.serviceNetwork(actor) : (await demoApplication()).serviceNetwork(); },
   async createBlock(issueId: string, input: { category: string; reason: string; ownerId?: string; expectedResolutionAt?: string; escalationAt?: string; blockingIssueId?: string; externalUrl?: string }, actor: TransitionActor, idempotencyKey?: string) { if (!isPostgresMode()) throw new KanbanError("KANBAN_POLICY_INVALID", "Blocker persistence requires Postgres mode."); return postgres.createBlock(issueId, input, actor, idempotencyKey); },

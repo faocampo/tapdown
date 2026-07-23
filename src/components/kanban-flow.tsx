@@ -213,6 +213,8 @@ type DemandCapability = { arrivals: number; deliveries: number; cancellations: n
 
 function ImprovementPanel({ teamId, workflowId, currentUserId, announce }: { teamId: string; workflowId: string; currentUserId: string; announce: (message: string) => void }) {
   const [forecast, setForecast] = useState<Record<string, string | number> | null>(null);
+  const [forecastJobId, setForecastJobId] = useState<string | null>(null);
+  const [forecastStatus, setForecastStatus] = useState<"idle" | "queued" | "processing">("idle");
   const [cadences, setCadences] = useState<ImprovementCadence[]>([]);
   const [reviews, setReviews] = useState<ImprovementReview[]>([]);
   const [experiments, setExperiments] = useState<ImprovementExperiment[]>([]);
@@ -249,12 +251,30 @@ function ImprovementPanel({ teamId, workflowId, currentUserId, announce }: { tea
 
   useEffect(() => { const timer = window.setTimeout(() => void loadImprovementData(), 0); return () => window.clearTimeout(timer); }, [loadImprovementData]);
 
+  useEffect(() => {
+    if (!forecastJobId) return;
+    let active = true;
+    const poll = async () => {
+      try {
+        const job = await api<{ status: string; result?: { percentiles?: Record<string, string | number> } | null; errorMessage?: string | null }>(`/api/v1/kanban/forecasts/${forecastJobId}`);
+        if (!active) return;
+        if (job.status === "completed" && job.result?.percentiles) { setForecast(job.result.percentiles); setForecastJobId(null); setForecastStatus("idle"); announce("Forecast completed from the worker and persisted in the forecast cache."); }
+        else if (job.status === "failed" || job.status === "dead_letter") { setForecastJobId(null); setForecastStatus("idle"); announce(job.errorMessage ?? "Forecast execution failed."); }
+        else setForecastStatus("processing");
+      } catch (failure) { if (active) { setForecastJobId(null); setForecastStatus("idle"); announce(failure instanceof Error ? failure.message : "Forecast status could not be loaded."); } }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 2_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [announce, forecastJobId]);
+
   const runForecast = async () => {
     try {
-      const result = await api<{ percentiles: Record<string, string | number> }>("/api/v1/kanban/forecasts", { method: "POST", body: JSON.stringify({ teamId, workflowId, mode: "date_for_items", itemCount: 20, historyDays: 90, simulations: 10_000, seed: 42 }) });
-      setForecast(result.percentiles);
-      announce("Forecast computed from 90 days of exact throughput.");
-    } catch (failure) { announce(failure instanceof Error ? failure.message : "Forecast failed."); }
+      setForecastStatus("processing");
+      const result = await api<{ status: "completed" | "queued"; jobId?: string; percentiles?: Record<string, string | number> }>("/api/v1/kanban/forecasts", { method: "POST", body: JSON.stringify({ teamId, workflowId, mode: "date_for_items", itemCount: 20, historyDays: 90, simulations: 10_000, seed: 42 }) });
+      if (result.status === "queued" && result.jobId) { setForecastJobId(result.jobId); setForecastStatus("queued"); announce("Forecast queued for the worker; this panel will update when it is ready."); return; }
+      setForecast(result.percentiles ?? null); setForecastStatus("idle"); announce("Forecast computed from 90 days of exact throughput.");
+    } catch (failure) { setForecastStatus("idle"); announce(failure instanceof Error ? failure.message : "Forecast failed."); }
   };
 
   const createCadence = async () => {
@@ -294,7 +314,7 @@ function ImprovementPanel({ teamId, workflowId, currentUserId, announce }: { tea
   return <>
     <div className="improvement-grid">
       <section className="improvement-card"><CalendarClock size={20} /><h2>Feedback loops</h2><p>Persisted cadences freeze metric snapshots when a review starts and retain decisions for follow-up.</p><div className="cadence-list">{loading ? <span>Loading persisted cadences…</span> : cadences.length ? cadences.slice(0, 3).map((cadence) => <div key={cadence.id}><CheckCircle2 size={13} />{cadence.name}<small>{cadence.frequency} · next {new Date(cadence.nextReviewAt).toLocaleDateString()}</small></div>) : <span>No cadence is configured for this team.</span>}</div><div className="improvement-actions"><Button size="sm" onClick={() => void createReview()}>Schedule next review</Button><Button variant="ghost" size="sm" onClick={() => setCadenceOpen(true)}>New cadence</Button></div><div className="review-list">{reviews.slice(0, 3).map((review) => <div key={review.id}><span><strong>{review.title}</strong><small>{new Date(review.scheduledAt).toLocaleString()} · {review.status}</small></span>{reviewStatus(review)}</div>)}</div></section>
-      <section className="improvement-card"><FlaskConical size={20} /><h2>Probabilistic forecast</h2><p>Bootstrap exact daily throughput with 10,000 deterministic simulations. Estimated history and cancellations are excluded.</p><div className="forecast-result">{forecast ? Object.entries(forecast).map(([key, value]) => <div key={key}><span>{key.toUpperCase()}</span><strong>{value}</strong></div>) : <span>Forecast when 20 items will finish.</span>}</div><Button variant="secondary" size="sm" onClick={() => void runForecast()}>Run forecast</Button><div className="experiment-list"><div className="improvement-actions"><strong>Experiments</strong><Button variant="ghost" size="sm" onClick={() => setExperimentOpen(true)}>New</Button></div>{experiments.slice(0, 2).map((experiment) => <div key={experiment.id}><span><strong>{experiment.title}</strong><small>{experiment.status} · review {new Date(experiment.reviewDate).toLocaleDateString()}</small></span></div>)}</div></section>
+      <section className="improvement-card"><FlaskConical size={20} /><h2>Probabilistic forecast</h2><p>Bootstrap exact daily throughput with 10,000 deterministic simulations. Estimated history and cancellations are excluded.</p><div className="forecast-result">{forecast ? Object.entries(forecast).map(([key, value]) => <div key={key}><span>{key.toUpperCase()}</span><strong>{value}</strong></div>) : <span>{forecastStatus === "queued" ? "Forecast queued for the worker…" : forecastStatus === "processing" ? "Calculating forecast…" : "Forecast when 20 items will finish."}</span>}</div><Button variant="secondary" size="sm" disabled={forecastStatus !== "idle"} onClick={() => void runForecast()}>{forecastStatus === "queued" ? "Queued" : forecastStatus === "processing" ? "Calculating…" : "Run forecast"}</Button><div className="experiment-list"><div className="improvement-actions"><strong>Experiments</strong><Button variant="ghost" size="sm" onClick={() => setExperimentOpen(true)}>New</Button></div>{experiments.slice(0, 2).map((experiment) => <div key={experiment.id}><span><strong>{experiment.title}</strong><small>{experiment.status} · review {new Date(experiment.reviewDate).toLocaleDateString()}</small></span></div>)}</div></section>
       <section className="improvement-card"><CircleGauge size={20} /><h2>Demand and capability</h2><p>Workspace-level persisted counts expose demand pressure and the delivery capability currently available to the service network.</p>{demand ? <div className="signal-list"><span><strong>{demand.arrivals}</strong> arrivals</span><span><strong>{demand.deliveries}</strong> delivered flow runs</span><span><strong>{demand.cancellations}</strong> cancellations · <strong>{demand.abandoned}</strong> abandoned</span><span><i className={`signal ${demand.risk === "balanced" ? "normal" : "warning"}`} />{demand.risk === "balanced" ? "Demand is currently balanced" : "Demand exceeds delivered capability"}</span></div> : <span>Loading persisted demand and capability…</span>}</section>
     </div>
     {cadenceOpen && <div className="overlay" role="presentation"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="cadence-title"><header className="modal-header"><CalendarClock size={17} /><h2 id="cadence-title">Create persisted cadence</h2></header><div className="modal-body"><label>Cadence name<input className="field" value={cadenceTitle} onChange={(event) => setCadenceTitle(event.target.value)} /></label><label>First review<input className="field" type="datetime-local" value={cadenceDate} onChange={(event) => setCadenceDate(event.target.value)} /></label><p className="form-hint">The current authenticated user will be recorded as facilitator and participant.</p></div><footer className="modal-footer"><Button variant="ghost" onClick={() => setCadenceOpen(false)}>Cancel</Button><Button disabled={!cadenceTitle.trim() || currentUserId === "current-user"} onClick={() => void createCadence()}>Save cadence</Button></footer></section></div>}

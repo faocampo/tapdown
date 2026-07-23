@@ -42,4 +42,13 @@ describe("Supabase migration ordering", () => {
     expect(sql).toContain("agent_runs");
     expect(sql).toContain("report_deliveries");
   });
+
+  it("protects persisted forecast jobs with team-scoped RLS", () => {
+    const sql = readFileSync(join(migrationDirectory, "20260724100000_forecast_jobs.sql"), "utf8");
+    expect(sql).toContain("CREATE TABLE IF NOT EXISTS public.forecast_jobs");
+    expect(sql).toContain("curve_forecast_jobs_read");
+    expect(sql).toContain("curve_forecast_jobs_write");
+    expect(sql).toContain("curve_has_team_access(team_id)");
+    expect(sql).toContain("FORCE ROW LEVEL SECURITY");
+  });
 });

@@ -169,7 +169,7 @@ const handlers: Record<string, (job: Job, context: JobContext) => Promise<void>>
   "ai.proposal": async (job, context) => context.log({ event: "ai_proposal_processing", workspace_id: job.workspaceId, job_id: job.id }),
   "kanban.issue.transitioned": async (job, context) => {
     context.log({ event: "kanban_metric_aggregation_requested", workspace_id: job.workspaceId, job_id: job.id, aggregate: "daily_flow_and_capacity" });
-    context.log({ event: "kanban_signal_evaluation_requested", workspace_id: job.workspaceId, job_id: job.id, signals: ["sle", "wip_violation", "bottleneck", "stale_work"] });
+    context.log({ event: "kanban_signal_evaluation_requested", workspace_id: job.workspaceId, job_id: job.id, signals: ["sle", "wip_violation", "fixed_date_risk", "bottleneck", "stale_work"] });
   },
   "kanban.metric.rebuild": async (job, context) => {
     const { rebuildKanbanMetrics } = await import("./kanban-metrics");
@@ -187,6 +187,14 @@ const handlers: Record<string, (job: Job, context: JobContext) => Promise<void>>
   "kanban.review.reminder": async (job, context) => {
     context.log({ event: "kanban_review_reminder", workspace_id: job.workspaceId, job_id: job.id });
     if (context.enqueue) await context.enqueue({ id: `${job.id}:slack`, type: "slack.delivery", workspaceId: job.workspaceId, payload: job.payload });
+  },
+  "kanban.forecast.run": async (job, context) => {
+    if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") { context.log({ event: "kanban_forecast_skipped", workspace_id: job.workspaceId, job_id: job.id, persistence: "disabled" }); return; }
+    const forecastJobId = (job.payload as { forecastJobId?: string }).forecastJobId;
+    if (!forecastJobId) throw new Error("A forecast job id is required.");
+    const { PostgresKanbanRepository } = await import("@/modules/kanban/infrastructure/postgres-repository");
+    const result = await new PostgresKanbanRepository().runForecastJob(forecastJobId, job.workspaceId);
+    context.log({ event: "kanban_forecast_completed", workspace_id: job.workspaceId, job_id: job.id, forecast_job_id: forecastJobId, status: result.status, error_code: "errorCode" in result ? result.errorCode : undefined });
   },
   "kanban.forecast.invalidate": async (job, context) => context.log({ event: "kanban_forecast_cache_invalidation", workspace_id: job.workspaceId, job_id: job.id }),
 };

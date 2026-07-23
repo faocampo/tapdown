@@ -9,6 +9,7 @@ describe("Kanban OpenAPI contract", () => {
     expect(transition.required).toEqual(expect.arrayContaining(["toStateId", "expectedVersion"]));
     expect(transition.properties).toHaveProperty("override");
     expect(forecast.properties).toEqual(expect.objectContaining({ mode: expect.any(Object), simulations: expect.any(Object), seed: expect.any(Object) }));
+    expect(document.paths["/api/v1/kanban/forecasts/{id}"]).toEqual(expect.objectContaining({ get: expect.any(Object) }));
   });
 
   it("publishes customer evidence query and mutation contracts", () => {

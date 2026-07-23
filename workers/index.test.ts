@@ -3,7 +3,7 @@ import { processJob, resolveNotificationRecipients, supportedJobTypes } from "./
 
 describe("Kanban worker", () => {
   it("supports the Kanban outbox event family", () => {
-    expect(supportedJobTypes).toEqual(expect.arrayContaining(["kanban.issue.transitioned", "kanban.metric.rebuild", "kanban.alert.evaluate", "kanban.review.reminder", "kanban.forecast.invalidate"]));
+    expect(supportedJobTypes).toEqual(expect.arrayContaining(["kanban.issue.transitioned", "kanban.metric.rebuild", "kanban.alert.evaluate", "kanban.review.reminder", "kanban.forecast.run", "kanban.forecast.invalidate"]));
   });
   it("creates one Slack delivery request for a review reminder", async () => {
     const enqueue = vi.fn(async () => undefined); const markCompleted = vi.fn(async () => undefined);

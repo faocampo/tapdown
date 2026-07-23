@@ -80,3 +80,4 @@ export const notificationPreferenceSchema = z.object({
 
 export type TransitionIssueInput = z.infer<typeof transitionIssueSchema>;
 export type KanbanPolicyInput = z.infer<typeof kanbanPolicyInputSchema>;
+export type ForecastInput = z.infer<typeof forecastSchema>;

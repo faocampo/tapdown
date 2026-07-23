@@ -979,6 +979,32 @@ model ForecastCache {
   @@map("forecast_cache")
 }
 
+model ForecastJob {
+  id             String          @id @default(uuid()) @db.Uuid
+  workspaceId    String          @map("workspace_id") @db.Uuid
+  actorId        String          @map("actor_id") @db.Uuid
+  teamId         String          @map("team_id") @db.Uuid
+  workflowId     String          @map("workflow_id") @db.Uuid
+  classOfService ClassOfService? @map("class_of_service")
+  input          Json
+  inputHash      String          @map("input_hash")
+  datasetVersion String?         @map("dataset_version")
+  status         JobStatus       @default(pending)
+  result         Json?
+  errorCode      String?         @map("error_code")
+  errorMessage   String?         @map("error_message")
+  attempts       Int             @default(0)
+  createdAt      DateTime        @default(now()) @map("created_at")
+  startedAt      DateTime?       @map("started_at")
+  completedAt    DateTime?       @map("completed_at")
+  expiresAt      DateTime?       @map("expires_at")
+
+  @@unique([workspaceId, inputHash])
+  @@index([workspaceId, teamId, status, createdAt])
+  @@index([workspaceId, workflowId, createdAt])
+  @@map("forecast_jobs")
+}
+
 model ServiceRelationship {
   id                   String   @id @default(uuid()) @db.Uuid
   workspaceId          String   @map("workspace_id") @db.Uuid

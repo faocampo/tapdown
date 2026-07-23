@@ -8,7 +8,8 @@ export async function POST(request: NextRequest) {
   const id = requestId(request.headers);
   return withApiErrorBoundary(async () => {
     const actor = await resolveActor(); const input = forecastSchema.parse(await request.json());
-    const data = await kanbanRuntime.forecast(input, actor);
-    return NextResponse.json({ data: { ...(data as Record<string, unknown>), filters: { teamId: input.teamId, workflowId: input.workflowId, classOfService: input.classOfService } }, requestId: id }, { headers: { "x-request-id": id } });
+    const requestResult = await kanbanRuntime.requestForecast(input, actor);
+    const data = requestResult.status === "completed" ? { ...(requestResult.result as Record<string, unknown>), status: "completed", operations: requestResult.operations, filters: { teamId: input.teamId, workflowId: input.workflowId, classOfService: input.classOfService } } : { status: "queued", jobId: requestResult.jobId, operations: requestResult.operations, filters: { teamId: input.teamId, workflowId: input.workflowId, classOfService: input.classOfService } };
+    return NextResponse.json({ data, requestId: id }, { status: requestResult.status === "queued" ? 202 : 200, headers: { "x-request-id": id, "retry-after": requestResult.status === "queued" ? "2" : "0" } });
   }, id);
 }

@@ -15,7 +15,21 @@ function quantiles(values: number[]) {
   return { p50: percentile(values, 0.5)!, p70: percentile(values, 0.7)!, p85: percentile(values, 0.85)!, p95: percentile(values, 0.95)! };
 }
 
-const MAX_FORECAST_OPERATIONS = 2_000_000;
+export const MAX_FORECAST_OPERATIONS = 2_000_000;
+/** Requests above this budget are handed to the worker so the web process stays responsive. */
+export const MAX_SYNCHRONOUS_FORECAST_OPERATIONS = 250_000;
+
+export function estimateForecastOperations(input: {
+  mode: "items_by_date" | "date_for_items";
+  simulations: number;
+  horizonDays?: number;
+  itemCount?: number;
+}) {
+  const days = input.mode === "items_by_date"
+    ? input.horizonDays ?? 0
+    : Math.min(3_650, Math.max(1, input.itemCount ?? 0));
+  return input.simulations * days;
+}
 
 function assertForecastBudget(operations: number) {
   if (operations > MAX_FORECAST_OPERATIONS) throw new KanbanError("RATE_LIMITED", "The requested forecast exceeds the compute budget. Reduce the horizon, item count, or simulation count.", { operations, maximum: MAX_FORECAST_OPERATIONS });
