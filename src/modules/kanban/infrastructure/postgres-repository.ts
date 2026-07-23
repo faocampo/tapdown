@@ -551,7 +551,15 @@ export class PostgresKanbanRepository {
       const transition = await tx.workflowTransition.findUnique({ where: { workflowId_fromStateId_toStateId: { workflowId: row.team.workflowId, fromStateId: issue.stateId, toStateId: command.toStateId } } });
       if (!transition && issue.stateId !== command.toStateId) throw new KanbanError("KANBAN_POLICY_INVALID", "The workflow transition is not allowed.");
       const policy = await loadPolicy(tx, row.team.workflowId);
-      if (!policy) return { issue: mapIssue(await tx.issue.update({ where: { id: row.id }, data: { stateId: command.toStateId, version: { increment: 1 }, currentStateEnteredAt: new Date() }, include: { team: { select: { workflowId: true } } } })), capacity: null };
+      if (!policy) {
+        const occurredAt = new Date();
+        const updated = await tx.issue.update({ where: { id: row.id }, data: { stateId: command.toStateId, version: { increment: 1 }, currentStateEnteredAt: occurredAt }, include: { team: { select: { workflowId: true } } } });
+        const evidence = { issueId: row.id, teamId: row.teamId, workflowId: row.team.workflowId, fromStateId: row.stateId, toStateId: command.toStateId, occurredAt: occurredAt.toISOString(), legacy: true, reason: command.reason };
+        await tx.issueStateTransition.create({ data: { workspaceId: row.workspaceId, issueId: row.id, flowRunId: null, fromStateId: row.stateId, toStateId: command.toStateId, actorId: actor.userId, occurredAt, reason: command.reason, expectedVersion: command.expectedVersion, requestId, dataQuality: "exact" } });
+        await tx.activity.create({ data: { workspaceId: row.workspaceId, issueId: row.id, actorId: actor.userId, eventType: "issue.transitioned.legacy", oldValue: { stateId: row.stateId }, newValue: evidence, requestId } });
+        await tx.outboxEvent.create({ data: { workspaceId: row.workspaceId, eventType: "kanban.issue.transitioned", aggregateType: "issue", aggregateId: row.id, payload: evidence, deduplicationKey: `transition:${requestId}` } });
+        return { issue: mapIssue(updated), capacity: null };
+      }
       validatePolicy(policy);
       const limitIds = Prisma.join(policy.limits.map((limit) => Prisma.sql`${limit.id}::uuid`));
       await tx.$queryRaw(Prisma.sql`select public.lock_kanban_limits(array[${limitIds}])`);
@@ -601,14 +609,21 @@ export class PostgresKanbanRepository {
 
   async transitionLegacy(command: TransitionCommand, actor: TransitionActor, requestId: string) {
     return getPrisma().$transaction(async (tx) => {
+      const previous = await tx.issueStateTransition.findUnique({ where: { workspaceId_requestId: { workspaceId: actor.workspaceId, requestId } }, include: { issue: { include: { team: { select: { workflowId: true } } } } } });
+      if (previous) return { issue: mapIssue(previous.issue), idempotentReplay: true };
       await tx.$queryRaw`select id from issues where id = ${command.issueId}::uuid for update`;
       const row = await tx.issue.findUnique({ where: { id: command.issueId }, include: { team: { select: { workflowId: true } } } });
       if (!row?.team.workflowId) throw new KanbanError("FORBIDDEN", "You do not have access to this issue.");
       assertTeamAccess(actor, row.workspaceId, row.teamId, "issue.transition");
       if (row.version !== command.expectedVersion) throw new KanbanError("FLOW_VERSION_CONFLICT", "The issue changed after this request was prepared.");
       const allowed = await tx.workflowTransition.findUnique({ where: { workflowId_fromStateId_toStateId: { workflowId: row.team.workflowId, fromStateId: row.stateId, toStateId: command.toStateId } } }); if (!allowed && row.stateId !== command.toStateId) throw new KanbanError("KANBAN_POLICY_INVALID", "The workflow transition is not allowed.");
-      const updated = await tx.issue.update({ where: { id: row.id }, data: { stateId: command.toStateId, version: { increment: 1 }, currentStateEnteredAt: new Date() }, include: { team: { select: { workflowId: true } } } });
-      await tx.activity.create({ data: { workspaceId: row.workspaceId, issueId: row.id, actorId: actor.userId, eventType: "issue.transitioned.legacy", oldValue: { stateId: row.stateId }, newValue: { stateId: command.toStateId }, requestId } }); return { issue: mapIssue(updated), capacity: null };
+      const occurredAt = new Date();
+      const updated = await tx.issue.update({ where: { id: row.id }, data: { stateId: command.toStateId, version: { increment: 1 }, currentStateEnteredAt: occurredAt }, include: { team: { select: { workflowId: true } } } });
+      const evidence = { issueId: row.id, teamId: row.teamId, workflowId: row.team.workflowId, fromStateId: row.stateId, toStateId: command.toStateId, occurredAt: occurredAt.toISOString(), legacy: true, reason: command.reason };
+      await tx.issueStateTransition.create({ data: { workspaceId: row.workspaceId, issueId: row.id, flowRunId: null, fromStateId: row.stateId, toStateId: command.toStateId, actorId: actor.userId, occurredAt, reason: command.reason, expectedVersion: command.expectedVersion, requestId, dataQuality: "exact" } });
+      await tx.activity.create({ data: { workspaceId: row.workspaceId, issueId: row.id, actorId: actor.userId, eventType: "issue.transitioned.legacy", oldValue: { stateId: row.stateId }, newValue: evidence, requestId } });
+      await tx.outboxEvent.create({ data: { workspaceId: row.workspaceId, eventType: "kanban.issue.transitioned", aggregateType: "issue", aggregateId: row.id, payload: evidence, deduplicationKey: `transition:${requestId}` } });
+      return { issue: mapIssue(updated), capacity: null };
     });
   }
 }

@@ -45,4 +45,54 @@ describe("Kanban query budgets", () => {
     await expect(new PostgresKanbanRepository().getMetrics("team-a", actor)).rejects.toMatchObject({ code: "RATE_LIMITED" });
     expect(client.issueFlowRun.findMany).not.toHaveBeenCalled();
   });
+
+  it("records legacy transitions in the ledger, activity, and outbox atomically", async () => {
+    const issue = {
+      id: "issue-a", workspaceId: "workspace-a", teamId: "team-a", stateId: "state-a", identifier: "ENG-1", title: "Legacy issue",
+      classOfService: "standard", dueDate: null, version: 4, archivedAt: null, currentStateEnteredAt: new Date("2026-07-20T00:00:00Z"),
+      committedAt: null, deliveredAt: null, activeFlowRunId: null, blockedFromStateId: null, team: { workflowId: "workflow-a" },
+    };
+    const updated = { ...issue, stateId: "state-b", version: 5, currentStateEnteredAt: new Date("2026-07-22T00:00:00Z") };
+    const client = {
+      $transaction: vi.fn(async (callback: (tx: typeof client) => Promise<unknown>) => callback(client)),
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      issue: { findUnique: vi.fn().mockResolvedValue(issue), update: vi.fn().mockResolvedValue(updated) },
+      workflowTransition: { findUnique: vi.fn().mockResolvedValue({ id: "transition-a" }) },
+      issueStateTransition: { findUnique: vi.fn().mockResolvedValue(null), create: vi.fn().mockResolvedValue({}) },
+      activity: { create: vi.fn().mockResolvedValue({}) },
+      outboxEvent: { create: vi.fn().mockResolvedValue({}) },
+    };
+    vi.mocked(getPrisma).mockReturnValue(client as never);
+    const result = await new PostgresKanbanRepository().transitionLegacy({ issueId: issue.id, toStateId: "state-b", expectedVersion: 4, reason: "Keep legacy mode auditable." }, actor, "request-legacy");
+    expect(result.issue.stateId).toBe("state-b");
+    expect(client.issueStateTransition.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ flowRunId: null, requestId: "request-legacy", fromStateId: "state-a", toStateId: "state-b" }) }));
+    expect(client.activity.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ eventType: "issue.transitioned.legacy", requestId: "request-legacy" }) }));
+    expect(client.outboxEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ eventType: "kanban.issue.transitioned", deduplicationKey: "transition:request-legacy" }) }));
+    client.issueStateTransition.findUnique.mockResolvedValueOnce({ issue: updated });
+    await expect(new PostgresKanbanRepository().transitionLegacy({ issueId: issue.id, toStateId: "state-b", expectedVersion: 4 }, actor, "request-legacy")).resolves.toMatchObject({ idempotentReplay: true, issue: { stateId: "state-b" } });
+  });
+
+  it("keeps the canonical transition boundary auditable when no policy is published", async () => {
+    const issue = {
+      id: "issue-b", workspaceId: "workspace-a", teamId: "team-a", stateId: "state-a", identifier: "ENG-2", title: "Unconfigured flow issue",
+      classOfService: "standard", dueDate: null, version: 1, archivedAt: null, currentStateEnteredAt: new Date("2026-07-20T00:00:00Z"),
+      committedAt: null, deliveredAt: null, activeFlowRunId: null, blockedFromStateId: null, team: { workflowId: "workflow-a" },
+    };
+    const updated = { ...issue, stateId: "state-b", version: 2, currentStateEnteredAt: new Date("2026-07-22T00:00:00Z") };
+    const client = {
+      $transaction: vi.fn(async (callback: (tx: typeof client) => Promise<unknown>) => callback(client)),
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      issue: { findUnique: vi.fn().mockResolvedValue(issue), update: vi.fn().mockResolvedValue(updated) },
+      workflowTransition: { findUnique: vi.fn().mockResolvedValue({ id: "transition-b" }) },
+      kanbanPolicy: { findFirst: vi.fn().mockResolvedValue(null) },
+      issueStateTransition: { findUnique: vi.fn().mockResolvedValue(null), create: vi.fn().mockResolvedValue({}) },
+      activity: { create: vi.fn().mockResolvedValue({}) },
+      outboxEvent: { create: vi.fn().mockResolvedValue({}) },
+    };
+    vi.mocked(getPrisma).mockReturnValue(client as never);
+    const result = await new PostgresKanbanRepository().transition({ issueId: issue.id, toStateId: "state-b", expectedVersion: 1, reason: "Record the unconfigured transition." }, actor, "request-no-policy");
+    expect(result.issue.stateId).toBe("state-b");
+    expect(client.issueStateTransition.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ flowRunId: null, requestId: "request-no-policy" }) }));
+    expect(client.outboxEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ deduplicationKey: "transition:request-no-policy" }) }));
+  });
 });
