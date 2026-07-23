@@ -18,6 +18,7 @@ jobs:
         env: { DATABASE_URL: "postgresql://curve:curve@localhost:5432/curve" }
       - run: npm run prisma:validate
       - run: npm run typecheck
+      - run: npx tsc --noEmit -p tsconfig.worker.json
       - run: npm run lint
       - run: npm test
       - run: npm run build
@@ -33,6 +34,48 @@ jobs:
           fi
       - name: Dependency audit
         run: npm audit --omit=dev --audit-level=high
+
+  security-gates:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Build web image for release scanning
+        run: docker build --file Dockerfile --tag curve-web:ci .
+      - name: Build worker image for release scanning
+        run: docker build --file Dockerfile.worker --tag curve-worker:ci .
+      - uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: curve-web:ci
+          scan-type: image
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: curve-worker:ci
+          scan-type: image
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: anchore/sbom-action@v0.17.0
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: curve-sbom.cdx.json
+          artifact-name: curve-sbom.cdx.json
 
   codeql:
     runs-on: ubuntu-latest

@@ -12,6 +12,7 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "bootstrap:supabase": "tsx scripts/bootstrap-supabase.ts",
+    "k8s:render": "tsx scripts/render-k8s-manifests.ts",
     "worker": "tsx --tsconfig tsconfig.worker.json workers/main.ts",
     "prisma:generate": "prisma generate",
     "prisma:validate": "prisma validate"

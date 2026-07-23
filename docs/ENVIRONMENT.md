@@ -23,8 +23,19 @@ Curve promotes the same immutable container from staging to production. Each env
 | `CURVE_DEMO_MODE` | Server only, development/test only | Platform | Disabled in production; use only for isolated fixture review |
 | `KANBAN_PERSISTENCE_MODE` | Server only | Platform | Deployment configuration |
 | `KANBAN_FLOW_ENABLED`, `KANBAN_WIP_ENFORCEMENT_ENABLED` | Server only | Product operations | Controlled rollout |
+| `CURVE_WEB_IMAGE_DIGEST`, `CURVE_WORKER_IMAGE_DIGEST` | Release pipeline only | Platform | Every image release |
 
 Production secrets are injected from AWS Secrets Manager. They never enter images, browser bundles, source control, logs, or build arguments.
+
+Kubernetes uses separate secret objects for each workload. `curve-web-runtime` may contain only browser configuration, `DATABASE_URL_WEB`, application encryption, and web-facing integration verification values. `curve-worker-runtime` may contain only `DATABASE_URL_WORKER`, worker-side integration/provider credentials, and worker paths. Migration/bootstrap jobs use separate short-lived `curve-migration-runtime` and `curve-bootstrap-runtime` secrets; they are not mounted by either deployment. Release manifests must be rendered with immutable image references before apply; the checked-in `release` tag is a local base that `npm run k8s:render` replaces with a validated digest.
+
+Render and apply a release only after the image registry has produced both digests:
+
+```bash
+CURVE_WEB_IMAGE_DIGEST=sha256:<64-lowercase-hex> \
+CURVE_WORKER_IMAGE_DIGEST=sha256:<64-lowercase-hex> \
+npm run k8s:render | kubectl apply -f -
+```
 
 ## Runtime database roles and RLS claims
 

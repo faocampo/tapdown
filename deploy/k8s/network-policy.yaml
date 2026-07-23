@@ -5,11 +5,13 @@ spec:
   podSelector: { matchLabels: { app: curve-web } }
   policyTypes: [Ingress, Egress]
   ingress:
-    - from: [{ namespaceSelector: {} }]
+    - from: [{ podSelector: { matchLabels: { app: curve-ingress } } }]
       ports: [{ protocol: TCP, port: 3000 }]
   egress:
     - to: [{ namespaceSelector: {} }]
       ports: [{ protocol: TCP, port: 443 }]
+    - to: [{ namespaceSelector: {} }]
+      ports: [{ protocol: TCP, port: 5432 }]
     - to: [{ namespaceSelector: {} }]
       ports: [{ protocol: UDP, port: 53 }]
 ---
@@ -18,7 +20,8 @@ kind: NetworkPolicy
 metadata: { name: curve-worker-egress }
 spec:
   podSelector: { matchLabels: { app: curve-worker } }
-  policyTypes: [Egress]
+  policyTypes: [Ingress, Egress]
+  ingress: []
   egress:
     - to: [{ namespaceSelector: {} }]
       ports: [{ protocol: TCP, port: 443 }, { protocol: TCP, port: 5432 }]

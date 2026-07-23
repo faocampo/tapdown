@@ -5,3 +5,9 @@ coverage
 .env*
 docs
 npm-debug.log*
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer

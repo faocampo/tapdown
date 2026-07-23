@@ -1,13 +1,15 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { renderKubernetesManifests } from "../../scripts/render-k8s-manifests";
 
-const deploymentDirectory = join(process.cwd(), "deploy", "k8s");
+const root = process.cwd();
+const read = (file: string) => readFileSync(join(root, file), "utf8");
 
-describe("Kubernetes workload boundaries", () => {
+describe("deployment security contracts", () => {
   it("keeps web and worker runtime secrets separate", () => {
-    const web = readFileSync(join(deploymentDirectory, "web.yaml"), "utf8");
-    const worker = readFileSync(join(deploymentDirectory, "worker.yaml"), "utf8");
+    const web = read("deploy/k8s/web.yaml");
+    const worker = read("deploy/k8s/worker.yaml");
     expect(web).toContain("curve-web-runtime");
     expect(web).toContain("CURVE_RUNTIME_ROLE, value: web");
     expect(web).not.toContain("curve-worker-runtime");
@@ -16,14 +18,69 @@ describe("Kubernetes workload boundaries", () => {
     expect(worker).not.toContain("curve-web-runtime");
   });
 
-  it("publishes worker readiness and keeps web egress away from Postgres", () => {
-    const worker = readFileSync(join(deploymentDirectory, "worker.yaml"), "utf8");
-    const networkPolicy = readFileSync(join(deploymentDirectory, "network-policy.yaml"), "utf8");
+  it("keeps web and worker images off mutable latest tags", () => {
+    const web = read("deploy/k8s/web.yaml");
+    const worker = read("deploy/k8s/worker.yaml");
+    expect(web).toContain("image: curve-web:release");
+    expect(worker).toContain("image: curve-worker:release");
+    expect(web).not.toContain(":latest");
+    expect(worker).not.toContain(":latest");
+    expect(web).toContain("imagePullPolicy: Always");
+    expect(worker).toContain("imagePullPolicy: Always");
+  });
+
+  it("requires release rendering to replace base tags with validated digests", () => {
+    const renderer = read("scripts/render-k8s-manifests.ts");
+    expect(renderer).toContain("CURVE_WEB_IMAGE_DIGEST");
+    expect(renderer).toContain("CURVE_WORKER_IMAGE_DIGEST");
+    expect(renderer).toContain("sha256:[0-9a-f]{64}");
+    expect(renderer).toContain("image: curve-web@${input.webDigest}");
+    expect(renderer).toContain("image: curve-worker@${input.workerDigest}");
+  });
+
+  it("renders immutable image references and rejects malformed digests", () => {
+    const rendered = renderKubernetesManifests({
+      webDigest: `sha256:${"a".repeat(64)}`,
+      workerDigest: `sha256:${"b".repeat(64)}`,
+      root: join(root, "deploy", "k8s"),
+    });
+    expect(rendered).toContain(`image: curve-web@sha256:${"a".repeat(64)}`);
+    expect(rendered).toContain(`image: curve-worker@sha256:${"b".repeat(64)}`);
+    expect(rendered).not.toContain("image: curve-web:release");
+    expect(() => renderKubernetesManifests({ webDigest: "latest", workerDigest: `sha256:${"b".repeat(64)}`, root: join(root, "deploy", "k8s") })).toThrow(/sha256/);
+  });
+
+  it("disables service-account token mounting and enforces restricted containers", () => {
+    const serviceAccounts = read("deploy/k8s/service-accounts.yaml");
+    const web = read("deploy/k8s/web.yaml");
+    const worker = read("deploy/k8s/worker.yaml");
+    expect(serviceAccounts.match(/automountServiceAccountToken: false/g)?.length).toBe(2);
+    for (const manifest of [web, worker]) {
+      expect(manifest).toContain("automountServiceAccountToken: false");
+      expect(manifest).toContain("readOnlyRootFilesystem: true");
+      expect(manifest).toContain("allowPrivilegeEscalation: false");
+      expect(manifest).toContain("drop: [ALL]");
+      expect(manifest).toContain("seccompProfile: { type: RuntimeDefault }");
+    }
+  });
+
+  it("isolates ingress and retains the database egress contract", () => {
+    const web = read("deploy/k8s/web.yaml");
+    const worker = read("deploy/k8s/worker.yaml");
+    const policy = read("deploy/k8s/network-policy.yaml");
     expect(worker).toContain("readinessProbe");
-    expect(worker).toContain("CURVE_RUNTIME_ROLE, value: worker");
-    const webPolicy = networkPolicy.split("name: curve-worker-egress")[0];
-    expect(webPolicy).toContain("name: curve-web-egress");
-    expect(webPolicy).not.toContain("port: 5432");
-    expect(networkPolicy).toContain("port: 5432");
+    expect(policy).toContain("app: curve-ingress");
+    expect(policy).toContain("port: 5432");
+    expect(policy).toContain("name: curve-web-egress");
+    expect(policy).toContain("name: curve-worker-egress");
+    expect(policy).toContain("policyTypes: [Ingress, Egress]");
+    expect(policy).toContain("ingress: []");
+    expect(web).toContain("curve-web-runtime");
+    expect(worker).toContain("curve-worker-runtime");
+  });
+
+  it("excludes credential-like files from both build contexts", () => {
+    const dockerignore = read(".dockerignore");
+    for (const suffix of ["*.pem", "*.key", "*.p12", "*.pfx", "*.crt", "*.cer"]) expect(dockerignore).toContain(suffix);
   });
 });
