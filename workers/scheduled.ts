@@ -18,7 +18,52 @@ export async function enqueueScheduledSignals(now = new Date()) {
 
 export async function enqueueReviewReminders(now = new Date()) {
   if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") return 0;
-  const prisma = getPrisma(); const due = await prisma.kanbanCadenceDefinition.findMany({ where: { nextReviewAt: { lte: new Date(now.getTime() + 3_600_000) } }, select: { id: true, workspaceId: true, nextReviewAt: true, slackChannelId: true } }); let queued = 0;
-  for (const cadence of due) { const key = `kanban-review-reminder:${cadence.id}:${cadence.nextReviewAt.toISOString()}`; await prisma.outboxEvent.upsert({ where: { deduplicationKey: key }, update: {}, create: { workspaceId: cadence.workspaceId, eventType: "kanban.review.reminder", aggregateType: "cadence", aggregateId: cadence.id, payload: { cadenceId: cadence.id, slackChannelId: cadence.slackChannelId, scheduledAt: cadence.nextReviewAt.toISOString() }, deduplicationKey: key } }); queued += 1; }
+  const prisma = getPrisma();
+  const candidates = await prisma.kanbanCadenceDefinition.findMany({
+    where: {
+      slackChannelId: { not: null },
+      nextReviewAt: {
+        gte: new Date(now.getTime() - 3_600_000),
+        lte: new Date(now.getTime() + 30 * 86_400_000),
+      },
+    },
+    select: {
+      id: true,
+      workspaceId: true,
+      name: true,
+      nextReviewAt: true,
+      slackChannelId: true,
+      reminderLeadSeconds: true,
+    },
+  });
+  const due = candidates.filter((cadence) => cadence.nextReviewAt.getTime() - cadence.reminderLeadSeconds * 1_000 <= now.getTime());
+  const workspaceIds = [...new Set(due.map((cadence) => cadence.workspaceId))];
+  const workspaces = workspaceIds.length
+    ? await prisma.workspace.findMany({ where: { id: { in: workspaceIds } }, select: { id: true, slug: true } })
+    : [];
+  const workspaceSlug = new Map(workspaces.map((workspace) => [workspace.id, workspace.slug]));
+  let queued = 0;
+  for (const cadence of due) {
+    const key = `kanban-review-reminder:${cadence.id}:${cadence.nextReviewAt.toISOString()}`;
+    await prisma.outboxEvent.upsert({
+      where: { deduplicationKey: key },
+      update: {},
+      create: {
+        workspaceId: cadence.workspaceId,
+        eventType: "kanban.review.reminder",
+        aggregateType: "cadence",
+        aggregateId: cadence.id,
+        payload: {
+          cadenceId: cadence.id,
+          cadenceName: cadence.name,
+          slackChannelId: cadence.slackChannelId,
+          scheduledAt: cadence.nextReviewAt.toISOString(),
+          actionUrl: `/w/${workspaceSlug.get(cadence.workspaceId) ?? "curve"}/flow?tab=improvement`,
+        },
+        deduplicationKey: key,
+      },
+    });
+    queued += 1;
+  }
   return queued;
 }

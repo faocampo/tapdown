@@ -221,9 +221,11 @@ function PolicyEditorDialog({ workflowId, onClose, announce, reload }: { workflo
 }
 
 type ImprovementCadence = { id: string; type: string; name: string; frequency: string; nextReviewAt: string; teamId?: string | null; workflowId?: string | null };
-type ImprovementReview = { id: string; title: string; scheduledAt: string; status: "scheduled" | "active" | "completed"; startedAt?: string | null; completedAt?: string | null; snapshot?: { frozenAt?: string } | null };
+type ImprovementDecision = { id: string; text?: string; summary?: string; ownerId: string; dueAt?: string | null; completedAt?: string | null };
+type ImprovementReview = { id: string; title: string; scheduledAt: string; status: "scheduled" | "active" | "completed"; startedAt?: string | null; completedAt?: string | null; snapshot?: { frozenAt?: string } | null; decisions?: ImprovementDecision[] };
 type ImprovementExperiment = { id: string; workflowId: string; title: string; problemStatement: string; hypothesis: string; status: string; reviewDate: string };
 type DemandCapability = { arrivals: number; deliveries: number; cancellations: number; abandoned: number; risk: string };
+type ReplenishmentRecord = { id: string; issueId: string; decision: string; rank?: number | null; reason?: string | null; actorId: string; decidedAt: string };
 
 function ImprovementPanel({ teamId, workflowId, currentUserId, announce }: { teamId: string; workflowId: string; currentUserId: string; announce: (message: string) => void }) {
   const [forecast, setForecast] = useState<Record<string, string | number> | null>(null);
@@ -232,11 +234,15 @@ function ImprovementPanel({ teamId, workflowId, currentUserId, announce }: { tea
   const [cadences, setCadences] = useState<ImprovementCadence[]>([]);
   const [reviews, setReviews] = useState<ImprovementReview[]>([]);
   const [experiments, setExperiments] = useState<ImprovementExperiment[]>([]);
+  const [replenishment, setReplenishment] = useState<ReplenishmentRecord[]>([]);
   const [demand, setDemand] = useState<DemandCapability | null>(null);
   const [cadenceOpen, setCadenceOpen] = useState(false);
   const [experimentOpen, setExperimentOpen] = useState(false);
   const [cadenceTitle, setCadenceTitle] = useState("Team Kanban meeting");
   const [cadenceDate, setCadenceDate] = useState(() => new Date(Date.now() + 86_400_000).toISOString().slice(0, 16));
+  const [cadenceSlackChannel, setCadenceSlackChannel] = useState("");
+  const [decisionText, setDecisionText] = useState("");
+  const [decisionDueAt, setDecisionDueAt] = useState("");
   const [experimentTitle, setExperimentTitle] = useState("");
   const [experimentProblem, setExperimentProblem] = useState("");
   const [experimentHypothesis, setExperimentHypothesis] = useState("");
@@ -246,16 +252,18 @@ function ImprovementPanel({ teamId, workflowId, currentUserId, announce }: { tea
   const loadImprovementData = useCallback(async () => {
     setLoading(true);
     try {
-      const [nextCadences, nextReviews, nextExperiments, nextDemand] = await Promise.all([
+      const [nextCadences, nextReviews, nextExperiments, nextDemand, nextReplenishment] = await Promise.all([
         api<ImprovementCadence[]>("/api/v1/kanban/cadences"),
         api<ImprovementReview[]>("/api/v1/kanban/reviews"),
         api<ImprovementExperiment[]>("/api/v1/kanban/experiments"),
         api<DemandCapability>("/api/v1/kanban/demand-capability"),
+        api<ReplenishmentRecord[]>(`/api/v1/teams/${teamId}/replenishment/decisions`),
       ]);
       setCadences(nextCadences.filter((cadence) => !cadence.teamId || cadence.teamId === teamId));
       setReviews(nextReviews);
       setExperiments(nextExperiments.filter((experiment) => !workflowId || experiment.workflowId === workflowId));
       setDemand(nextDemand);
+      setReplenishment(nextReplenishment);
     } catch (failure) {
       announce(failure instanceof Error ? failure.message : "Review data could not be loaded.");
     } finally {
@@ -293,7 +301,7 @@ function ImprovementPanel({ teamId, workflowId, currentUserId, announce }: { tea
 
   const createCadence = async () => {
     try {
-      await api("/api/v1/kanban/cadences", { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ type: "team_kanban", title: cadenceTitle.trim(), teamId, workflowId, frequency: "weekly", nextReviewAt: new Date(cadenceDate).toISOString(), requiredMetrics: ["wip", "throughput", "cycle_time"], agenda: ["Review aging WIP", "Inspect blockers", "Agree improvement experiments"], facilitatorId: currentUserId, participants: [currentUserId], reminderLeadSeconds: 3_600 }) });
+      await api("/api/v1/kanban/cadences", { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() }, body: JSON.stringify({ type: "team_kanban", title: cadenceTitle.trim(), teamId, workflowId, frequency: "weekly", nextReviewAt: new Date(cadenceDate).toISOString(), requiredMetrics: ["wip", "throughput", "cycle_time"], agenda: ["Review aging WIP", "Inspect blockers", "Agree improvement experiments"], facilitatorId: currentUserId, participants: [currentUserId], slackChannelId: cadenceSlackChannel.trim() || undefined, reminderLeadSeconds: 3_600 }) });
       setCadenceOpen(false); await loadImprovementData(); announce("Cadence saved. Future reviews will use its persisted agenda and metric requirements.");
     } catch (failure) { announce(failure instanceof Error ? failure.message : "Cadence creation failed."); }
   };
@@ -316,6 +324,42 @@ function ImprovementPanel({ teamId, workflowId, currentUserId, announce }: { tea
     catch (failure) { announce(failure instanceof Error ? failure.message : "Review could not be completed."); }
   };
 
+  const activeReview = reviews.find((review) => review.status === "active");
+  const createDecision = async () => {
+    if (!activeReview || !decisionText.trim()) return;
+    try {
+      await api(`/api/v1/kanban/reviews/${activeReview.id}/decisions`, {
+        method: "POST",
+        headers: { "Idempotency-Key": crypto.randomUUID() },
+        body: JSON.stringify({
+          text: decisionText.trim(),
+          ownerId: currentUserId,
+          dueAt: decisionDueAt ? new Date(decisionDueAt).toISOString() : undefined,
+          links: [],
+        }),
+      });
+      setDecisionText("");
+      setDecisionDueAt("");
+      await loadImprovementData();
+      announce("Review decision recorded with an owner and follow-up state.");
+    } catch (failure) {
+      announce(failure instanceof Error ? failure.message : "Review decision could not be recorded.");
+    }
+  };
+  const setDecisionCompleted = async (reviewId: string, decision: ImprovementDecision, completed: boolean) => {
+    try {
+      await api(`/api/v1/kanban/reviews/${reviewId}/decisions/${decision.id}`, {
+        method: "PATCH",
+        headers: { "Idempotency-Key": crypto.randomUUID() },
+        body: JSON.stringify({ completed }),
+      });
+      await loadImprovementData();
+      announce(completed ? "Follow-up marked complete." : "Follow-up reopened.");
+    } catch (failure) {
+      announce(failure instanceof Error ? failure.message : "Follow-up state could not be changed.");
+    }
+  };
+
   const createExperiment = async () => {
     if (!experimentTitle.trim() || !experimentProblem.trim() || !experimentHypothesis.trim()) return;
     try {
@@ -327,11 +371,11 @@ function ImprovementPanel({ teamId, workflowId, currentUserId, announce }: { tea
   const reviewStatus = (review: ImprovementReview) => review.status === "scheduled" ? <Button variant="ghost" size="sm" onClick={() => void startReview(review)}>Start</Button> : review.status === "active" ? <Button variant="ghost" size="sm" onClick={() => void completeReview(review)}>Complete</Button> : <span className="muted-status">Completed</span>;
   return <>
     <div className="improvement-grid">
-      <section className="improvement-card"><CalendarClock size={20} /><h2>Feedback loops</h2><p>Persisted cadences freeze metric snapshots when a review starts and retain decisions for follow-up.</p><div className="cadence-list">{loading ? <span>Loading persisted cadences…</span> : cadences.length ? cadences.slice(0, 3).map((cadence) => <div key={cadence.id}><CheckCircle2 size={13} />{cadence.name}<small>{cadence.frequency} · next {new Date(cadence.nextReviewAt).toLocaleDateString()}</small></div>) : <span>No cadence is configured for this team.</span>}</div><div className="improvement-actions"><Button size="sm" onClick={() => void createReview()}>Schedule next review</Button><Button variant="ghost" size="sm" onClick={() => setCadenceOpen(true)}>New cadence</Button></div><div className="review-list">{reviews.slice(0, 3).map((review) => <div key={review.id}><span><strong>{review.title}</strong><small>{new Date(review.scheduledAt).toLocaleString()} · {review.status}</small></span>{reviewStatus(review)}</div>)}</div></section>
+      <section className="improvement-card" aria-labelledby="feedback-loops-title"><CalendarClock size={20} /><h2 id="feedback-loops-title">Feedback loops</h2><p>Persisted cadences freeze metric snapshots when a review starts and retain decisions, owners, and follow-ups.</p><div className="cadence-list">{loading ? <span>Loading persisted cadences…</span> : cadences.length ? cadences.slice(0, 3).map((cadence) => <div key={cadence.id}><CheckCircle2 size={13} />{cadence.name}<small>{cadence.frequency} · next {new Date(cadence.nextReviewAt).toLocaleDateString()}</small></div>) : <span>No cadence is configured for this team.</span>}</div><div className="improvement-actions"><Button size="sm" onClick={() => void createReview()}>Schedule next review</Button><Button variant="ghost" size="sm" onClick={() => setCadenceOpen(true)}>New cadence</Button></div><div className="review-list">{reviews.slice(0, 3).map((review) => <div key={review.id} style={{ alignItems: "start" }}><span><strong>{review.title}</strong><small>{new Date(review.scheduledAt).toLocaleString()} · {review.status}{review.snapshot?.frozenAt ? ` · snapshot ${new Date(review.snapshot.frozenAt).toLocaleString()}` : ""}</small>{review.decisions?.map((decision) => <span key={decision.id} style={{ display: "flex", alignItems: "center", gap: 5, marginTop: 5 }}><button type="button" className="icon-button" aria-label={`${decision.completedAt ? "Reopen" : "Complete"} follow-up ${decision.text ?? decision.summary}`} onClick={() => void setDecisionCompleted(review.id, decision, !decision.completedAt)}><CheckCircle2 size={12} /></button><small style={{ textDecoration: decision.completedAt ? "line-through" : undefined }}>{decision.text ?? decision.summary} · owner {decision.ownerId}{decision.dueAt ? ` · due ${new Date(decision.dueAt).toLocaleDateString()}` : ""}</small></span>)}</span>{reviewStatus(review)}</div>)}</div>{activeReview && <div style={{ display: "grid", gap: 6, marginTop: 9 }}><label>Decision or follow-up<input className="field" value={decisionText} onChange={(event) => setDecisionText(event.target.value)} placeholder="Record the agreed action" /></label><div className="improvement-actions"><label>Due date<input className="field" type="datetime-local" value={decisionDueAt} onChange={(event) => setDecisionDueAt(event.target.value)} /></label><Button size="sm" onClick={() => void createDecision()} disabled={!decisionText.trim() || currentUserId === "current-user"}>Record decision</Button></div></div>}</section>
       <section className="improvement-card"><FlaskConical size={20} /><h2>Probabilistic forecast</h2><p>Bootstrap exact daily throughput with 10,000 deterministic simulations. Estimated history and cancellations are excluded.</p><div className="forecast-result">{forecast ? Object.entries(forecast).map(([key, value]) => <div key={key}><span>{key.toUpperCase()}</span><strong>{value}</strong></div>) : <span>{forecastStatus === "queued" ? "Forecast queued for the worker…" : forecastStatus === "processing" ? "Calculating forecast…" : "Forecast when 20 items will finish."}</span>}</div><Button variant="secondary" size="sm" disabled={forecastStatus !== "idle"} onClick={() => void runForecast()}>{forecastStatus === "queued" ? "Queued" : forecastStatus === "processing" ? "Calculating…" : "Run forecast"}</Button><div className="experiment-list"><div className="improvement-actions"><strong>Experiments</strong><Button variant="ghost" size="sm" onClick={() => setExperimentOpen(true)}>New</Button></div>{experiments.slice(0, 2).map((experiment) => <div key={experiment.id}><span><strong>{experiment.title}</strong><small>{experiment.status} · review {new Date(experiment.reviewDate).toLocaleDateString()}</small></span></div>)}</div></section>
-      <section className="improvement-card"><CircleGauge size={20} /><h2>Demand and capability</h2><p>Workspace-level persisted counts expose demand pressure and the delivery capability currently available to the service network.</p>{demand ? <div className="signal-list"><span><strong>{demand.arrivals}</strong> arrivals</span><span><strong>{demand.deliveries}</strong> delivered flow runs</span><span><strong>{demand.cancellations}</strong> cancellations · <strong>{demand.abandoned}</strong> abandoned</span><span><i className={`signal ${demand.risk === "balanced" ? "normal" : "warning"}`} />{demand.risk === "balanced" ? "Demand is currently balanced" : "Demand exceeds delivered capability"}</span></div> : <span>Loading persisted demand and capability…</span>}</section>
+      <section className="improvement-card" aria-labelledby="demand-capability-title"><CircleGauge size={20} /><h2 id="demand-capability-title">Demand and capability</h2><p>Workspace-level persisted counts expose demand pressure and the delivery capability currently available to the service network.</p>{demand ? <div className="signal-list"><span><strong>{demand.arrivals}</strong> arrivals</span><span><strong>{demand.deliveries}</strong> delivered flow runs</span><span><strong>{demand.cancellations}</strong> cancellations · <strong>{demand.abandoned}</strong> abandoned</span><span><i className={`signal ${demand.risk === "balanced" ? "normal" : "warning"}`} />{demand.risk === "balanced" ? "Demand is currently balanced" : "Demand exceeds delivered capability"}</span></div> : <span>Loading persisted demand and capability…</span>}<div className="experiment-list"><strong>Recent replenishment decisions</strong>{replenishment.length ? replenishment.slice(0, 4).map((record) => <div key={record.id}><span><strong>{record.decision.replaceAll("_", " ")}</strong><small>{record.issueId} · rank {record.rank ?? "—"} · {new Date(record.decidedAt).toLocaleString()}</small></span></div>) : <span>No replenishment decision has been recorded for this team.</span>}</div></section>
     </div>
-    {cadenceOpen && <div className="overlay" role="presentation"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="cadence-title"><header className="modal-header"><CalendarClock size={17} /><h2 id="cadence-title">Create persisted cadence</h2></header><div className="modal-body"><label>Cadence name<input className="field" value={cadenceTitle} onChange={(event) => setCadenceTitle(event.target.value)} /></label><label>First review<input className="field" type="datetime-local" value={cadenceDate} onChange={(event) => setCadenceDate(event.target.value)} /></label><p className="form-hint">The current authenticated user will be recorded as facilitator and participant.</p></div><footer className="modal-footer"><Button variant="ghost" onClick={() => setCadenceOpen(false)}>Cancel</Button><Button disabled={!cadenceTitle.trim() || currentUserId === "current-user"} onClick={() => void createCadence()}>Save cadence</Button></footer></section></div>}
+    {cadenceOpen && <div className="overlay" role="presentation"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="cadence-title"><header className="modal-header"><CalendarClock size={17} /><h2 id="cadence-title">Create persisted cadence</h2></header><div className="modal-body"><label>Cadence name<input className="field" value={cadenceTitle} onChange={(event) => setCadenceTitle(event.target.value)} /></label><label>First review<input className="field" type="datetime-local" value={cadenceDate} onChange={(event) => setCadenceDate(event.target.value)} /></label><label>Slack reminder channel<input className="field" value={cadenceSlackChannel} onChange={(event) => setCadenceSlackChannel(event.target.value)} placeholder="C0123456789 (optional)" /></label><p className="form-hint">The current authenticated user will be recorded as facilitator and participant. Slack reminders are sent by the worker and retain a delivery receipt.</p></div><footer className="modal-footer"><Button variant="ghost" onClick={() => setCadenceOpen(false)}>Cancel</Button><Button disabled={!cadenceTitle.trim() || currentUserId === "current-user"} onClick={() => void createCadence()}>Save cadence</Button></footer></section></div>}
     {experimentOpen && <div className="overlay" role="presentation"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="experiment-title"><header className="modal-header"><FlaskConical size={17} /><h2 id="experiment-title">Open improvement experiment</h2></header><div className="modal-body"><label>Title<input className="field" value={experimentTitle} onChange={(event) => setExperimentTitle(event.target.value)} placeholder="Reduce aging in active work" /></label><label>Problem statement<textarea className="field" rows={2} value={experimentProblem} onChange={(event) => setExperimentProblem(event.target.value)} /></label><label>Hypothesis<textarea className="field" rows={2} value={experimentHypothesis} onChange={(event) => setExperimentHypothesis(event.target.value)} /></label><label>Review date<input className="field" type="datetime-local" value={experimentReviewDate} onChange={(event) => setExperimentReviewDate(event.target.value)} /></label></div><footer className="modal-footer"><Button variant="ghost" onClick={() => setExperimentOpen(false)}>Cancel</Button><Button disabled={!experimentTitle.trim() || !experimentProblem.trim() || !experimentHypothesis.trim() || currentUserId === "current-user"} onClick={() => void createExperiment()}>Open experiment</Button></footer></section></div>}
   </>;
 }

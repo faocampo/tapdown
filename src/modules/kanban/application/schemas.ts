@@ -96,6 +96,20 @@ export const reviewStartSchema = z.object({
   teamId: z.string().min(1).max(100),
 });
 
+export const reviewDecisionSchema = z.object({
+  text: z.string().trim().min(1).max(5_000),
+  ownerId: z.string().min(1).max(100),
+  dueAt: z.string().datetime().optional(),
+  links: z.array(z.object({
+    targetType: z.enum(["issue", "project", "initiative", "experiment", "policy"]),
+    targetId: z.string().uuid(),
+  }).strict()).max(50).default([]),
+}).strict();
+
+export const reviewDecisionUpdateSchema = z.object({
+  completed: z.boolean(),
+}).strict();
+
 const metricRecordSchema = z.record(z.string().min(1).max(80), z.number().finite()).superRefine((value, context) => {
   if (Object.keys(value).length > 50) context.addIssue({ code: "custom", message: "At most 50 metrics are allowed." });
 });

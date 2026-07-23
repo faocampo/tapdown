@@ -611,6 +611,89 @@ model WebhookEvent {
   @@map("webhook_events")
 }
 
+model IntegrationArtifact {
+  id                   String   @id @default(uuid()) @db.Uuid
+  workspaceId          String   @map("workspace_id") @db.Uuid
+  integrationId        String   @map("integration_id") @db.Uuid
+  webhookEventId       String?  @map("webhook_event_id") @db.Uuid
+  provider             String
+  kind                 String
+  externalId           String   @map("external_id")
+  parentExternalId     String?  @map("parent_external_id")
+  repositoryExternalId String?  @map("repository_external_id")
+  ref                  String?
+  status               String?
+  url                  String?
+  occurredAt           DateTime? @map("occurred_at")
+  metadata             Json     @default("{}")
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+
+  @@unique([workspaceId, provider, kind, externalId])
+  @@index([workspaceId, provider, kind, occurredAt(sort: Desc)])
+  @@index([workspaceId, repositoryExternalId, ref])
+  @@index([integrationId, webhookEventId])
+  @@map("integration_artifacts")
+}
+
+model IntegrationArtifactLink {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  artifactId  String   @map("artifact_id") @db.Uuid
+  targetType  String   @map("target_type")
+  targetId    String   @map("target_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@unique([artifactId, targetType, targetId])
+  @@index([workspaceId, targetType, targetId])
+  @@map("integration_artifact_links")
+}
+
+model SlackThreadAssociation {
+  id                    String   @id @default(uuid()) @db.Uuid
+  workspaceId           String   @map("workspace_id") @db.Uuid
+  integrationId         String   @map("integration_id") @db.Uuid
+  webhookEventId        String?  @map("webhook_event_id") @db.Uuid
+  channelId             String   @map("channel_id")
+  threadTs              String   @map("thread_ts")
+  targetType            String   @map("target_type")
+  targetId              String   @map("target_id") @db.Uuid
+  teamId                String?  @map("team_id") @db.Uuid
+  subscriptionOutcome   String?  @map("subscription_outcome")
+  lastProviderEventId   String?  @map("last_provider_event_id")
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  @@unique([workspaceId, integrationId, channelId, threadTs, targetType, targetId])
+  @@index([workspaceId, targetType, targetId])
+  @@index([workspaceId, teamId, subscriptionOutcome])
+  @@map("slack_thread_associations")
+}
+
+model IntegrationDeliveryReceipt {
+  id                String   @id @default(uuid()) @db.Uuid
+  workspaceId       String   @map("workspace_id") @db.Uuid
+  integrationId     String   @map("integration_id") @db.Uuid
+  outboxEventId     String   @unique @map("outbox_event_id") @db.Uuid
+  provider          String
+  destinationHash   String   @map("destination_hash")
+  outcome           String
+  responseClass     String?  @map("response_class")
+  providerMessageId String?  @map("provider_message_id")
+  status            String   @default("pending")
+  attempts          Int      @default(0)
+  retryAt           DateTime? @map("retry_at")
+  deliveredAt       DateTime? @map("delivered_at")
+  deadLetterAt      DateTime? @map("dead_letter_at")
+  lastErrorClass    String?  @map("last_error_class")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@index([workspaceId, provider, status, updatedAt(sort: Desc)])
+  @@index([workspaceId, integrationId, outcome, updatedAt(sort: Desc)])
+  @@map("integration_delivery_receipts")
+}
+
 model IdempotencyKey {
   id             String           @id @default(uuid()) @db.Uuid
   workspaceId    String           @map("workspace_id") @db.Uuid

@@ -1,18 +1,36 @@
 import { Prisma } from "@/generated/prisma/client";
 import { evaluateAdditionalFlowSignals, flowSignalWindow } from "@/modules/kanban/domain/signals";
 import { ingestIntegrationDemandSignal } from "@/modules/integrations/demand-ingestion";
+import { associateSlackDemandThread, persistIntegrationProjection } from "@/modules/integrations/projection";
+import { deliverSlackOutboxJob, DeliveryError } from "@/modules/integrations/delivery-runtime";
 import { sanitizeWorkerDiagnostic } from "./diagnostics";
 
 export interface Job<T = unknown> { id: string; type: string; attempt: number; workspaceId: string; payload: T }
 export interface JobContext { log: (event: Record<string, unknown>) => void; markCompleted: (id: string) => Promise<void>; markFailed: (id: string, error: string, retryAt?: Date) => Promise<void>; enqueue?: (job: Omit<Job, "attempt">) => Promise<void>; maxAttempts?: number }
 
-export function resolveNotificationRecipients(input: { userIds: string[]; teamId: string; preferences: Array<{ userId: string; scopeKey: string; enabled: boolean }> }) {
+export function resolveNotificationRecipients(input: { userIds: string[]; teamId: string; preferences: Array<{ userId: string; scopeKey: string; enabled: boolean }>; defaultEnabled?: boolean }) {
   const userIds = [...new Set(input.userIds)];
   return userIds.filter((userId) => {
     const teamPreference = input.preferences.find((preference) => preference.userId === userId && preference.scopeKey === `team:${input.teamId}`);
     const userPreference = input.preferences.find((preference) => preference.userId === userId && preference.scopeKey === "user");
-    return (teamPreference ?? userPreference)?.enabled ?? true;
+    return (teamPreference ?? userPreference)?.enabled ?? input.defaultEnabled ?? true;
   });
+}
+
+function objectRecord(value: unknown) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function slackChannelFor(config: unknown, input: { teamId?: string; viewId?: string }) {
+  const settings = objectRecord(config);
+  const viewChannels = objectRecord(settings.viewChannelMappings);
+  const teamChannels = objectRecord(settings.teamChannelMappings);
+  const candidate = input.viewId && typeof viewChannels[input.viewId] === "string"
+    ? viewChannels[input.viewId]
+    : input.teamId && typeof teamChannels[input.teamId] === "string"
+      ? teamChannels[input.teamId]
+      : settings.defaultChannelId;
+  return typeof candidate === "string" && /^[A-Z0-9]{2,100}$/i.test(candidate) ? candidate : undefined;
 }
 
 function optionalDate(value: unknown) {
@@ -66,8 +84,8 @@ async function evaluateKanbanAlerts(workspaceId: string, now = new Date()) {
   const prisma = getPrisma();
   const windowKey = flowSignalWindow(now);
   const recipientCache = new Map<string, string[]>();
-  const recipientsFor = async (teamId: string, outcome: string) => {
-    const cacheKey = `${teamId}:${outcome}`;
+  const recipientsFor = async (teamId: string, outcome: string, channel: "in_app" | "slack") => {
+    const cacheKey = `${teamId}:${outcome}:${channel}`;
     const cached = recipientCache.get(cacheKey);
     if (cached) return cached;
     const [teamMembers, admins] = await Promise.all([
@@ -76,12 +94,12 @@ async function evaluateKanbanAlerts(workspaceId: string, now = new Date()) {
     ]);
     const userIds = [...new Set([...teamMembers.map((member) => member.userId), ...admins.map((member) => member.userId)])];
     if (!userIds.length) { recipientCache.set(cacheKey, []); return []; }
-    const preferences = await prisma.notificationPreference.findMany({ where: { workspaceId, userId: { in: userIds }, outcome, channel: "in_app", scopeKey: { in: ["user", `team:${teamId}`] } }, select: { userId: true, scopeKey: true, enabled: true } });
-    const eligible = resolveNotificationRecipients({ userIds, teamId, preferences });
+    const preferences = await prisma.notificationPreference.findMany({ where: { workspaceId, userId: { in: userIds }, outcome, channel, scopeKey: { in: ["user", `team:${teamId}`] } }, select: { userId: true, scopeKey: true, enabled: true } });
+    const eligible = resolveNotificationRecipients({ userIds, teamId, preferences, defaultEnabled: channel === "in_app" });
     recipientCache.set(cacheKey, eligible);
     return eligible;
   };
-  const [issues, overdueOverrides] = await Promise.all([
+  const [issues, overdueOverrides, slackIntegration] = await Promise.all([
     prisma.issue.findMany({ where: { workspaceId, archivedAt: null, deliveredAt: null }, include: { team: { select: { id: true, workflowId: true } }, blocks: { where: { resolvedAt: null }, select: { id: true, escalationAt: true } } }, take: 5_000 }),
     prisma.wipLimitOverride.findMany({
       where: { workspaceId, resolvedAt: null, expiresAt: { lte: now }, issue: { archivedAt: null } },
@@ -89,6 +107,7 @@ async function evaluateKanbanAlerts(workspaceId: string, now = new Date()) {
       take: 5_000,
       orderBy: [{ expiresAt: "asc" }, { id: "asc" }],
     }),
+    prisma.integration.findFirst({ where: { workspaceId, provider: "slack", status: "active" }, select: { id: true, config: true } }),
   ]);
   const issuesByTeam = new Map<string, typeof issues>();
   for (const issue of issues) issuesByTeam.set(issue.teamId, [...(issuesByTeam.get(issue.teamId) ?? []), issue]);
@@ -99,8 +118,7 @@ async function evaluateKanbanAlerts(workspaceId: string, now = new Date()) {
   const additionalSignalsEmitted = new Set<string>();
   let created = 0;
   const emit = async (input: { teamId: string; issueId?: string; outcome: string; type: string; title: string; body: string; actionUrl: string; deduplicationKey: string }) => {
-    const recipients = await recipientsFor(input.teamId, input.outcome);
-    if (!recipients.length) return;
+    const recipients = await recipientsFor(input.teamId, input.outcome, "in_app");
     const result = await prisma.kanbanNotification.createMany({
       data: recipients.map((recipientId) => ({
         workspaceId,
@@ -116,6 +134,34 @@ async function evaluateKanbanAlerts(workspaceId: string, now = new Date()) {
       skipDuplicates: true,
     });
     created += result.count;
+    if (slackIntegration) {
+      const channelId = slackChannelFor(slackIntegration.config, { teamId: input.teamId });
+      const slackRecipients = channelId ? await recipientsFor(input.teamId, input.outcome, "slack") : [];
+      for (const recipientId of slackRecipients) {
+        const deduplicationKey = `slack:${input.deduplicationKey}:${recipientId}`;
+        await prisma.outboxEvent.upsert({
+          where: { deduplicationKey },
+          update: {},
+          create: {
+            workspaceId,
+            eventType: "slack.delivery",
+            aggregateType: "kanban_notification",
+            aggregateId: input.issueId ?? input.teamId,
+            payload: {
+              channelId,
+              text: `${input.title}\n${input.body}`,
+              outcome: input.outcome,
+              teamId: input.teamId,
+              recipientId,
+              scopeType: "team",
+              scopeId: input.teamId,
+              actionUrl: input.actionUrl,
+            } as Prisma.InputJsonValue,
+            deduplicationKey,
+          },
+        });
+      }
+    }
   };
   for (const override of overdueOverrides) {
     await emit({
@@ -181,6 +227,9 @@ async function linkNormalizedIntegrationEvent(job: Job, context: JobContext) {
   const channelId = typeof normalized.channelId === "string" ? normalized.channelId : undefined;
   const threadId = typeof normalized.threadId === "string" ? normalized.threadId : undefined;
   let linkedCount = 0;
+  let artifactCount = 0;
+  let artifactLinkCount = 0;
+  let threadAssociationCount = 0;
   let demandCount = 0;
   let demandStatus = "no_signal";
   await prisma.$transaction(async (tx) => {
@@ -190,7 +239,7 @@ async function linkNormalizedIntegrationEvent(job: Job, context: JobContext) {
         id: true,
         providerEventId: true,
         payloadHash: true,
-        integration: { select: { provider: true, config: true, ownerId: true } },
+        integration: { select: { id: true, provider: true, config: true, ownerId: true } },
       },
     });
     if (!event) throw new Error("Webhook event was not found for processing.");
@@ -202,8 +251,12 @@ async function linkNormalizedIntegrationEvent(job: Job, context: JobContext) {
       where: { workspaceId: job.workspaceId, status: "active", role: { in: ["admin", "manager"] } },
       select: { userId: true },
     });
+    const issues = identifiers.length
+      ? await tx.issue.findMany({ where: { workspaceId: job.workspaceId, identifier: { in: identifiers }, archivedAt: null }, select: { id: true, identifier: true, teamId: true } })
+      : [];
+    const issueByIdentifier = new Map(issues.map((issue) => [issue.identifier, issue]));
     for (const identifier of identifiers) {
-      const issue = await tx.issue.findFirst({ where: { workspaceId: job.workspaceId, identifier, archivedAt: null }, select: { id: true } });
+      const issue = issueByIdentifier.get(identifier);
       if (!issue) continue;
       const baseExternalId = provider === "gitlab" && mergeRequestId ? `merge-request:${mergeRequestId}` : provider === "slack" && channelId && threadId ? `thread:${channelId}:${threadId}` : null;
       if (baseExternalId) {
@@ -230,13 +283,35 @@ async function linkNormalizedIntegrationEvent(job: Job, context: JobContext) {
       fallbackActorId: auditActor?.userId,
       requestId: job.id,
     });
+    const projection = await persistIntegrationProjection(tx, {
+      workspaceId: job.workspaceId,
+      provider,
+      integrationId: event.integration.id,
+      webhookEventId: event.id,
+      providerEventId: event.providerEventId,
+      normalized,
+      config: event.integration.config,
+      issues,
+    });
+    artifactCount = projection.artifactCount;
+    artifactLinkCount = projection.artifactLinkCount;
+    threadAssociationCount = projection.threadAssociationCount;
+    if (provider === "slack" && await associateSlackDemandThread(tx, {
+      workspaceId: job.workspaceId,
+      integrationId: event.integration.id,
+      webhookEventId: event.id,
+      providerEventId: event.providerEventId,
+      normalized,
+      demandItemId: "demandItemId" in demand ? demand.demandItemId : undefined,
+      teamId: "teamId" in demand ? demand.teamId : undefined,
+    })) threadAssociationCount += 1;
     demandCount = demand.created ? 1 : 0;
     demandStatus = demand.status;
     linkedCount = linked.length;
     if (linked.length && auditActor) await tx.activity.create({ data: { workspaceId: job.workspaceId, actorId: auditActor.userId, eventType: "integration.issue_links.created", newValue: { webhookEventId, provider, links: linked } as Prisma.InputJsonValue, requestId: job.id } });
     await tx.webhookEvent.update({ where: { id: event.id }, data: { status: "completed", processedAt: new Date(), failureClass: null, errorMessage: null } });
   });
-  context.log({ event: "integration_webhook_processing_completed", workspace_id: job.workspaceId, job_id: job.id, request_id: payload.requestId, provider: payload.provider, linked_count: linkedCount, demand_count: demandCount, demand_status: demandStatus });
+  context.log({ event: "integration_webhook_processing_completed", workspace_id: job.workspaceId, job_id: job.id, request_id: payload.requestId, provider: payload.provider, linked_count: linkedCount, artifact_count: artifactCount, artifact_link_count: artifactLinkCount, thread_association_count: threadAssociationCount, demand_count: demandCount, demand_status: demandStatus });
 }
 
 function webhookFailure(error: unknown) {
@@ -258,17 +333,49 @@ const handlers: Record<string, (job: Job, context: JobContext) => Promise<void>>
     const prisma = getPrisma();
     const [view, subscriptions] = await Promise.all([
       prisma.savedView.findFirst({ where: { id: viewId, workspaceId: job.workspaceId }, select: { id: true, name: true, teamId: true } }),
-      prisma.notificationPreference.findMany({ where: { workspaceId: job.workspaceId, scopeType: "view", scopeId: viewId, outcome: "view_updates", channel: "in_app", enabled: true }, select: { userId: true } }),
+      prisma.notificationPreference.findMany({ where: { workspaceId: job.workspaceId, scopeType: "view", scopeId: viewId, outcome: "view_updates", enabled: true }, select: { userId: true, channel: true } }),
     ]);
     if (!view) return;
     await prisma.kanbanNotification.createMany({
-      data: subscriptions.map((subscription) => ({ workspaceId: job.workspaceId, teamId: view.teamId, recipientId: subscription.userId, type: "saved_view_updated", title: `${view.name} was updated`, body: "A saved view you follow has new definition or visibility changes.", actionUrl: `/w/curve/issues?view=${view.id}`, deduplicationKey: `saved-view-updated:${job.id}:${subscription.userId}` })),
+      data: subscriptions.filter((subscription) => subscription.channel === "in_app").map((subscription) => ({ workspaceId: job.workspaceId, teamId: view.teamId, recipientId: subscription.userId, type: "saved_view_updated", title: `${view.name} was updated`, body: "A saved view you follow has new definition or visibility changes.", actionUrl: `/w/curve/issues?view=${view.id}`, deduplicationKey: `saved-view-updated:${job.id}:${subscription.userId}` })),
       skipDuplicates: true,
     });
+    const slackSubscriptions = subscriptions.filter((subscription) => subscription.channel === "slack");
+    if (slackSubscriptions.length) {
+      const integration = await prisma.integration.findFirst({ where: { workspaceId: job.workspaceId, provider: "slack", status: "active" }, select: { config: true } });
+      const channelId = integration ? slackChannelFor(integration.config, { teamId: view.teamId ?? undefined, viewId: view.id }) : undefined;
+      if (channelId) for (const subscription of slackSubscriptions) {
+        const deduplicationKey = `slack-view-updated:${job.id}:${subscription.userId}`;
+        await prisma.outboxEvent.upsert({
+          where: { deduplicationKey },
+          update: {},
+          create: {
+            workspaceId: job.workspaceId,
+            eventType: "slack.delivery",
+            aggregateType: "saved_view",
+            aggregateId: view.id,
+            payload: {
+              channelId,
+              text: `${view.name} was updated in Curve.`,
+              outcome: "view_updates",
+              teamId: view.teamId ?? undefined,
+              recipientId: subscription.userId,
+              scopeType: "view",
+              scopeId: view.id,
+              actionUrl: `/w/curve/issues?view=${view.id}`,
+            } as Prisma.InputJsonValue,
+            deduplicationKey,
+          },
+        });
+      }
+    }
   },
   "issue.created": rebuildMetricProjection,
   "gitlab.event": async (job, context) => context.log({ event: "gitlab_event_processing", workspace_id: job.workspaceId, job_id: job.id }),
-  "slack.delivery": async (job, context) => context.log({ event: "slack_delivery_processing", workspace_id: job.workspaceId, job_id: job.id }),
+  "slack.delivery": async (job, context) => {
+    const result = await deliverSlackOutboxJob(job, context.maxAttempts ?? 8);
+    context.log({ event: "slack_delivery_completed", workspace_id: job.workspaceId, job_id: job.id, outcome: result.outcome, response_class: result.responseClass, provider_message_id: result.providerMessageId });
+  },
   "integration.webhook.received": async (job, context) => {
     const payload = job.payload as { webhookEventId?: string; provider?: string; normalized?: unknown; requestId?: string };
     if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres" || !payload.webhookEventId) { context.log({ event: "integration_webhook_normalized", workspace_id: job.workspaceId, job_id: job.id, provider: payload.provider, request_id: payload.requestId }); return; }
@@ -313,7 +420,20 @@ const handlers: Record<string, (job: Job, context: JobContext) => Promise<void>>
   },
   "kanban.review.reminder": async (job, context) => {
     context.log({ event: "kanban_review_reminder", workspace_id: job.workspaceId, job_id: job.id });
-    if (context.enqueue) await context.enqueue({ id: `${job.id}:slack`, type: "slack.delivery", workspaceId: job.workspaceId, payload: job.payload });
+    const payload = job.payload as { cadenceId?: string; slackChannelId?: string; scheduledAt?: string; cadenceName?: string; actionUrl?: string };
+    if (context.enqueue && payload.cadenceId && payload.slackChannelId) await context.enqueue({
+      id: `${job.id}:slack`,
+      type: "slack.delivery",
+      workspaceId: job.workspaceId,
+      payload: {
+        channelId: payload.slackChannelId,
+        text: `${payload.cadenceName ?? "Kanban review"} starts at ${payload.scheduledAt ?? "the scheduled time"}.`,
+        outcome: "review_reminder",
+        scopeType: "cadence",
+        scopeId: payload.cadenceId,
+        actionUrl: payload.actionUrl,
+      },
+    });
   },
   "kanban.forecast.run": async (job, context) => {
     if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") { context.log({ event: "kanban_forecast_skipped", workspace_id: job.workspaceId, job_id: job.id, persistence: "disabled" }); return; }
@@ -351,7 +471,13 @@ export async function processJob(job: Job, context: JobContext) {
   try { await handler(job, context); await context.markCompleted(job.id); }
   catch (error) {
     const maximumAttempts = context.maxAttempts ?? 8;
-    const retryAt = job.attempt < maximumAttempts ? new Date(Date.now() + Math.min(300_000, 1_000 * 2 ** Math.max(0, job.attempt))) : undefined;
+    const retryAt = error instanceof DeliveryError
+      ? error.retryable && job.attempt < maximumAttempts
+        ? new Date(Date.now() + Math.max(error.retryAfterSeconds * 1_000, Math.min(300_000, 1_000 * 2 ** Math.max(0, job.attempt))))
+        : undefined
+      : job.attempt < maximumAttempts
+        ? new Date(Date.now() + Math.min(300_000, 1_000 * 2 ** Math.max(0, job.attempt)))
+        : undefined;
     await context.markFailed(job.id, sanitizeWorkerDiagnostic(error), retryAt);
   }
 }

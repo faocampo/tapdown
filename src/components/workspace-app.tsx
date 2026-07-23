@@ -49,7 +49,9 @@ const fallbackUser: CurrentUser = { id: "current-user", name: "Workspace member"
 type BootstrapData = { workspace: { id: string; slug: string; name: string; timezone: string }; actor: Person & { role: "admin" | "manager" | "member" }; capabilities: { canManagePolicies: boolean; canStartAgentRuns: boolean; canDeliverReports: boolean }; teams: Team[]; workflows: Workflow[] };
 type ActionItem = { id: string; label: string; category: string; description: string; shortcut?: string; requiresResource: boolean; available?: boolean; disabledReason?: string; reversible?: boolean };
 type IntegrationWebhookHealth = { id: string; providerEventId: string; status: string; attempts: number; receivedAt: string; processedAt?: string | null; verificationResult?: string; failureClass?: string | null; errorMessage?: string | null; replayAvailable?: boolean };
-type IntegrationHealth = { id: string; provider: string; status: string; health?: "healthy" | "processing" | "degraded" | "needs_configuration"; credentialConfigured: boolean; ownerId?: string | null; scopes?: string[]; lastSuccessAt?: string; lastFailureAt?: string; lastErrorClass?: string | null; cursor?: string | null; secretRotationDueAt?: string | null; lastWebhook: IntegrationWebhookHealth | null; recentWebhooks?: IntegrationWebhookHealth[] };
+type IntegrationDeliveryHealth = { id: string; outcome: string; status: string; responseClass?: string | null; attempts: number; retryAt?: string | null; deliveredAt?: string | null; deadLetterAt?: string | null; lastErrorClass?: string | null; replayAvailable: boolean };
+type IntegrationHealth = { id: string; provider: string; status: string; health?: "healthy" | "processing" | "degraded" | "needs_configuration"; credentialConfigured: boolean; ownerId?: string | null; scopes?: string[]; lastSuccessAt?: string; lastFailureAt?: string; lastErrorClass?: string | null; cursor?: string | null; secretRotationDueAt?: string | null; lastWebhook: IntegrationWebhookHealth | null; recentWebhooks?: IntegrationWebhookHealth[]; recentDeliveries?: IntegrationDeliveryHealth[] };
+type IntegrationArtifactSummary = { id: string; kind: string; externalId: string; ref?: string | null; status?: string | null; url?: string | null; occurredAt?: string | null };
 type DashboardData = { blockedCount: number; completedCount: number; flow: { wip: number; throughput: number; previousThroughput: number; daily: Array<{ date: string; deliveries: number }>; dataQuality: "exact" | "unavailable" } };
 type ProjectRollupData = { projectId: string; progressSource: "issues" | "manual"; progress: number; totalIssues: number; completedIssues: number; blockedIssues: number; issueIds: string[]; completedIssueIds: string[]; blockedIssueIds: string[]; datasetVersion: string };
 type InitiativeRollupData = { initiativeId: string; progressSource: "projects" | "manual"; progress: number; totalProjects: number; projectIds: string[]; atRiskProjectIds: string[]; datasetVersion: string; projects: Array<{ id: string; progress: number; progressSource: "issues" | "manual"; totalIssues: number; completedIssues: number; blockedIssues: number; datasetVersion: string }> };
@@ -688,10 +690,68 @@ function DetailList({ title, items }: { title: string; items: string[] }) {
 function SettingsView({ announce, currentUser }: { announce: (message: string) => void; currentUser: CurrentUser }) {
   const [tab, setTab] = useState("Integrations");
   const [health, setHealth] = useState<IntegrationHealth[]>([]);
-  useEffect(() => { let active = true; void fetch("/api/v1/integrations", { cache: "no-store" }).then(async (response) => { if (!response.ok) return; const body = await response.json() as { data?: IntegrationHealth[] }; if (active) setHealth(body.data ?? []); }).catch(() => undefined); return () => { active = false; }; }, []);
-  const replayWebhook = async (integrationId: string, webhookEventId: string) => { try { const response = await fetch(`/api/v1/integrations/${integrationId}/webhooks/${webhookEventId}/replay`, { method: "POST", headers: { "idempotency-key": crypto.randomUUID() } }); const body = await response.json() as { error?: { message?: string } }; if (!response.ok) throw new Error(body.error?.message ?? "Webhook replay failed."); announce("Webhook replay queued."); } catch (error) { announce(error instanceof Error ? error.message : "Webhook replay failed."); } };
+  const [artifacts, setArtifacts] = useState<Record<string, IntegrationArtifactSummary[]>>({});
+  const [expandedIntegrationId, setExpandedIntegrationId] = useState<string | null>(null);
+  const loadHealth = useCallback(async () => {
+    const response = await fetch("/api/v1/integrations", { cache: "no-store" });
+    if (!response.ok) return;
+    const body = await response.json() as { data?: IntegrationHealth[] };
+    setHealth(body.data ?? []);
+  }, []);
+  useEffect(() => { let active = true; void loadHealth().catch(() => undefined); return () => { active = false; void active; }; }, [loadHealth]);
+  const replayWebhook = async (integrationId: string, webhookEventId: string) => {
+    try {
+      const response = await fetch(`/api/v1/integrations/${integrationId}/webhooks/${webhookEventId}/replay`, { method: "POST", headers: { "idempotency-key": crypto.randomUUID() } });
+      const body = await response.json() as { error?: { message?: string } };
+      if (!response.ok) throw new Error(body.error?.message ?? "Webhook replay failed.");
+      announce("Webhook replay queued.");
+      await loadHealth();
+    } catch (error) { announce(error instanceof Error ? error.message : "Webhook replay failed."); }
+  };
+  const replayDelivery = async (integrationId: string, deliveryId: string) => {
+    try {
+      const response = await fetch(`/api/v1/integrations/${integrationId}/deliveries/${deliveryId}/replay`, { method: "POST", headers: { "idempotency-key": crypto.randomUUID() } });
+      const body = await response.json() as { error?: { message?: string } };
+      if (!response.ok) throw new Error(body.error?.message ?? "Delivery replay failed.");
+      announce("Slack delivery replay queued.");
+      await loadHealth();
+    } catch (error) { announce(error instanceof Error ? error.message : "Delivery replay failed."); }
+  };
+  const toggleEvidence = async (integrationId: string) => {
+    if (expandedIntegrationId === integrationId) { setExpandedIntegrationId(null); return; }
+    setExpandedIntegrationId(integrationId);
+    if (artifacts[integrationId]) return;
+    try {
+      const response = await fetch(`/api/v1/integrations/${integrationId}/artifacts`, { cache: "no-store" });
+      const body = await response.json() as { data?: IntegrationArtifactSummary[]; error?: { message?: string } };
+      if (!response.ok) throw new Error(body.error?.message ?? "Integration evidence could not be loaded.");
+      setArtifacts((current) => ({ ...current, [integrationId]: body.data ?? [] }));
+    } catch (error) { announce(error instanceof Error ? error.message : "Integration evidence could not be loaded."); }
+  };
   const integrations = [["GL", "GitLab", "Repositories, merge requests, commits, and pipeline events", "gitlab"], ["S", "Slack", "Notifications and issue actions in #product-delivery", "slack"], ["G", "Google Workspace", "Identity and document links", "google"], ["F", "Figma", "Design and prototype links", "figma"]] as const;
-  return <div className="page"><PageHeader title="Workspace settings" description="Manage your members, workflows, integrations, and data boundaries."/><div className="settings-layout"><nav className="settings-nav">{["General", "Members", "Teams", "Workflows", "Labels", "Integrations", "Import center", "API & MCP", "AI assistant", "Agent execution"].map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item}</button>)}</nav><section className="settings-section"><div className="settings-section-head"><h2>{tab}</h2><p>{tab === "Integrations" ? "Connect delivery signals and collaboration tools to Curve." : tab === "Agent execution" ? "Configure governed providers, repositories, and execution policies without storing credentials in Curve." : `Configure ${tab.toLowerCase()} for the Curve workspace.`}</p></div>{tab === "Integrations" ? <div>{integrations.map(([icon, name, description, provider]) => { const item = health.find((entry) => entry.provider.toLowerCase() === provider); const state = item?.health ?? (item?.credentialConfigured ? "healthy" : "needs_configuration"); const connected = Boolean(item?.credentialConfigured && state !== "needs_configuration"); const healthClass = state === "healthy" ? "health-on_track" : state === "processing" ? "health-at_risk" : "health-off_track"; const webhook = item?.lastWebhook; return <div className="integration-row" key={name}><div className="integration-icon">{icon}</div><div className="integration-copy"><strong>{name}</strong><span>{description}{webhook ? ` · Last event ${formatDate(webhook.receivedAt)} · ${webhook.status} (${webhook.attempts} attempt${webhook.attempts === 1 ? "" : "s"})` : " · No webhook events"}{item?.lastErrorClass ? ` · ${item.lastErrorClass}` : ""}{item?.secretRotationDueAt ? ` · Secret rotation due ${formatDate(item.secretRotationDueAt)}` : ""}</span></div>{item && <span className={`health ${healthClass}`}><span />{webhook?.status === "failed" ? "Webhook attention" : state.replaceAll("_", " ")}</span>}{item && webhook?.status === "failed" && <Button variant="ghost" size="sm" onClick={() => void replayWebhook(item.id, webhook.id)}>Replay</Button>}<Button variant="secondary" size="sm" onClick={() => announce(`${name} settings opened`)}>{connected ? "Connected" : name === "Google Workspace" ? "Google sign-in" : "Configure"}</Button></div>; })}</div> : tab === "Agent execution" ? <AgentConfigurationSettings announce={announce} canManage={currentUser.role === "admin" || currentUser.role === "manager"} /> : <EmptySettings tab={tab} announce={announce} />}</section></div></div>;
+  return <div className="page"><PageHeader title="Workspace settings" description="Manage your members, workflows, integrations, and data boundaries."/><div className="settings-layout"><nav className="settings-nav">{["General", "Members", "Teams", "Workflows", "Labels", "Integrations", "Import center", "API & MCP", "AI assistant", "Agent execution"].map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => setTab(item)}>{item}</button>)}</nav><section className="settings-section"><div className="settings-section-head"><h2>{tab}</h2><p>{tab === "Integrations" ? "Connect delivery signals and collaboration tools to Curve." : tab === "Agent execution" ? "Configure governed providers, repositories, and execution policies without storing credentials in Curve." : `Configure ${tab.toLowerCase()} for the Curve workspace.`}</p></div>{tab === "Integrations" ? <div>{integrations.map(([icon, name, description, provider]) => {
+    const item = health.find((entry) => entry.provider.toLowerCase() === provider);
+    const state = item?.health ?? (item?.credentialConfigured ? "healthy" : "needs_configuration");
+    const connected = Boolean(item?.credentialConfigured && state !== "needs_configuration");
+    const healthClass = state === "healthy" ? "health-on_track" : state === "processing" ? "health-at_risk" : "health-off_track";
+    const webhook = item?.lastWebhook;
+    const delivery = item?.recentDeliveries?.[0];
+    return <div key={name}>
+      <div className="integration-row">
+        <div className="integration-icon">{icon}</div>
+        <div className="integration-copy"><strong>{name}</strong><span>{description}{webhook ? ` · Last event ${formatDate(webhook.receivedAt)} · ${webhook.status} (${webhook.attempts} attempt${webhook.attempts === 1 ? "" : "s"})` : " · No webhook events"}{delivery ? ` · Delivery ${delivery.status} (${delivery.attempts} attempt${delivery.attempts === 1 ? "" : "s"})` : ""}{item?.lastErrorClass ? ` · ${item.lastErrorClass}` : ""}{item?.secretRotationDueAt ? ` · Secret rotation due ${formatDate(item.secretRotationDueAt)}` : ""}</span></div>
+        {item && <span className={`health ${healthClass}`}><span />{webhook?.status === "failed" || webhook?.status === "dead_letter" || delivery?.status === "failed" || delivery?.status === "dead_letter" ? "Attention" : state.replaceAll("_", " ")}</span>}
+        {item && webhook?.replayAvailable && <Button variant="ghost" size="sm" onClick={() => void replayWebhook(item.id, webhook.id)}>Replay event</Button>}
+        {item && delivery?.replayAvailable && <Button variant="ghost" size="sm" onClick={() => void replayDelivery(item.id, delivery.id)}>Replay delivery</Button>}
+        {item && provider === "gitlab" && <Button variant="ghost" size="sm" aria-expanded={expandedIntegrationId === item.id} onClick={() => void toggleEvidence(item.id)}>Evidence</Button>}
+        <Button variant="secondary" size="sm" onClick={() => announce(`${name} settings opened`)}>{connected ? "Connected" : name === "Google Workspace" ? "Google sign-in" : "Configure"}</Button>
+      </div>
+      {item && expandedIntegrationId === item.id && <section className="panel" aria-label={`${name} normalized evidence`} style={{ margin: "0 12px 12px", padding: 12 }}>
+        <strong style={{ fontSize: 12 }}>Normalized delivery evidence</strong>
+        {(artifacts[item.id] ?? []).length ? <div className="activity-list">{(artifacts[item.id] ?? []).slice(0, 20).map((artifact) => <article className="activity-row" key={artifact.id}><span className="activity-dot" /><span><strong>{artifact.kind.replaceAll("_", " ")}</strong><small>{artifact.externalId}{artifact.ref ? ` · ${artifact.ref}` : ""}{artifact.status ? ` · ${artifact.status}` : ""}{artifact.occurredAt ? ` · ${formatDate(artifact.occurredAt)}` : ""}</small></span>{artifact.url && <a href={artifact.url} target="_blank" rel="noreferrer">Open</a>}</article>)}</div> : <div className="empty-settings">No normalized repository evidence has been processed yet.</div>}
+      </section>}
+    </div>;
+  })}</div> : tab === "Agent execution" ? <AgentConfigurationSettings announce={announce} canManage={currentUser.role === "admin" || currentUser.role === "manager"} /> : <EmptySettings tab={tab} announce={announce} />}</section></div></div>;
 }
 
 type AgentConfigurationData = { providers: Array<{ id: string; name: string; provider: string; allowedScopes?: string[]; status?: string }>; environments: Array<{ id: string; name: string; repositoryUrl: string; defaultRevision?: string | null; filesystemRoot: string; maxRuntimeSec: number; maxBudgetCents: number; status?: string }>; policies: Array<{ id: string; name: string; version: number; allowedProviders: string[]; allowedCommands: string[]; deniedPaths: string[]; approvalClasses: string[]; allowExternalNetwork: boolean; allowPullRequest: boolean; allowMerge: boolean; allowDeployment: boolean; maxRuntimeSec: number; maxBudgetCents: number; isActive?: boolean }> };

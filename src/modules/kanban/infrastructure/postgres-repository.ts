@@ -661,6 +661,83 @@ export class PostgresKanbanRepository {
     });
   }
 
+  async createReviewDecision(
+    reviewId: string,
+    input: { text: string; ownerId: string; dueAt?: string; links: Array<{ targetType: string; targetId: string }> },
+    actor: TransitionActor,
+    requestId: string,
+    commandKey: string,
+  ) {
+    return getPrisma().$transaction(async (tx) => {
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey });
+      if (replay) return JSON.parse(JSON.stringify(replay.response));
+      const review = await tx.kanbanReviewSession.findFirst({ where: { id: reviewId, workspaceId: actor.workspaceId } });
+      if (!review) throw new KanbanError("KANBAN_POLICY_INVALID", "Review was not found.");
+      if (review.status !== "active") throw new KanbanError("KANBAN_POLICY_INVALID", "Decisions can only be recorded during an active review.");
+      const cadence = await tx.kanbanCadenceDefinition.findFirst({ where: { id: review.cadenceId, workspaceId: actor.workspaceId }, select: { teamId: true, workflowId: true } });
+      if (!cadence) throw new KanbanError("KANBAN_POLICY_INVALID", "The review cadence was not found.");
+      await authorizeScopedManager(tx, actor, cadence.teamId, cadence.workflowId, "review.manage");
+      await assertActiveWorkspaceMembers(tx, actor.workspaceId, [input.ownerId], "Decision owner");
+      for (const link of input.links) {
+        const exists = link.targetType === "issue"
+          ? await tx.issue.findFirst({ where: { id: link.targetId, workspaceId: actor.workspaceId }, select: { id: true } })
+          : link.targetType === "project"
+            ? await tx.project.findFirst({ where: { id: link.targetId, workspaceId: actor.workspaceId }, select: { id: true } })
+            : link.targetType === "initiative"
+              ? await tx.initiative.findFirst({ where: { id: link.targetId, workspaceId: actor.workspaceId }, select: { id: true } })
+              : link.targetType === "experiment"
+                ? await tx.kanbanExperiment.findFirst({ where: { id: link.targetId, workspaceId: actor.workspaceId }, select: { id: true } })
+                : await tx.kanbanPolicy.findFirst({ where: { id: link.targetId, workspaceId: actor.workspaceId }, select: { id: true } });
+        if (!exists) throw new KanbanError("FORBIDDEN", `Linked ${link.targetType} is not available in this workspace.`);
+      }
+      const decision = await tx.kanbanDecision.create({
+        data: {
+          workspaceId: actor.workspaceId,
+          reviewId,
+          text: input.text,
+          ownerId: input.ownerId,
+          dueAt: input.dueAt ? new Date(input.dueAt) : undefined,
+          links: input.links as Prisma.InputJsonValue,
+        },
+      });
+      await recordPrivilegedCommand(tx, { actor, requestId, commandKey, action: "kanban.review.decision.created", resourceType: "kanban_decision", resourceId: decision.id, payload: input, response: decision, activity: { reviewId, decisionId: decision.id, ownerId: input.ownerId } });
+      return decision;
+    });
+  }
+
+  async updateReviewDecision(
+    reviewId: string,
+    decisionId: string,
+    completed: boolean,
+    actor: TransitionActor,
+    requestId: string,
+    commandKey: string,
+  ) {
+    return getPrisma().$transaction(async (tx) => {
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey });
+      if (replay) return JSON.parse(JSON.stringify(replay.response));
+      const decision = await tx.kanbanDecision.findFirst({ where: { id: decisionId, reviewId, workspaceId: actor.workspaceId } });
+      if (!decision) throw new KanbanError("KANBAN_POLICY_INVALID", "Review decision was not found.");
+      const review = await tx.kanbanReviewSession.findFirst({ where: { id: reviewId, workspaceId: actor.workspaceId }, select: { cadenceId: true } });
+      const cadence = review ? await tx.kanbanCadenceDefinition.findFirst({ where: { id: review.cadenceId, workspaceId: actor.workspaceId }, select: { teamId: true, workflowId: true } }) : null;
+      if (!cadence) throw new KanbanError("KANBAN_POLICY_INVALID", "The review cadence was not found.");
+      if (decision.ownerId !== actor.userId) await authorizeScopedManager(tx, actor, cadence.teamId, cadence.workflowId, "review.manage");
+      else if (cadence.teamId) assertTeamAccess(actor, actor.workspaceId, cadence.teamId);
+      const updated = await tx.kanbanDecision.update({ where: { id: decisionId }, data: { completedAt: completed ? new Date() : null } });
+      await recordPrivilegedCommand(tx, { actor, requestId, commandKey, action: completed ? "kanban.review.decision.completed" : "kanban.review.decision.reopened", resourceType: "kanban_decision", resourceId: decisionId, payload: { reviewId, completed }, response: updated, activity: { reviewId, decisionId, ownerId: decision.ownerId, completed } });
+      return updated;
+    });
+  }
+
+  async listReplenishmentDecisions(teamId: string, actor: TransitionActor) {
+    assertTeamAccess(actor, actor.workspaceId, teamId);
+    return getPrisma().replenishmentDecision.findMany({
+      where: { workspaceId: actor.workspaceId, teamId },
+      orderBy: { decidedAt: "desc" },
+      take: 100,
+    });
+  }
+
   async listExperiments(actor: TransitionActor) { const prisma = getPrisma(); const workflowIds = actor.role === "admin" ? undefined : (await prisma.team.findMany({ where: { workspaceId: actor.workspaceId, id: { in: actor.teamIds }, isArchived: false, workflowId: { not: null } }, select: { workflowId: true } })).map((team) => team.workflowId!).filter(Boolean); return prisma.kanbanExperiment.findMany({ where: { workspaceId: actor.workspaceId, workflowId: workflowIds ? { in: workflowIds } : undefined }, orderBy: { createdAt: "desc" } }); }
   async createExperiment(input: Record<string, unknown>, actor: TransitionActor, requestId: string, commandKey: string) {
     return getPrisma().$transaction(async (tx) => {

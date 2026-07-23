@@ -21,5 +21,5 @@ export async function POST(request: NextRequest) {
     const code = error && typeof error === "object" && "code" in error && error.code === "CONFLICT" ? "CONFLICT" : "CONFIGURATION_INVALID";
     return apiError(code, error instanceof Error ? error.message : "Webhook persistence failed.", code === "CONFLICT" ? 409 : 503, id);
   }
-  return NextResponse.json({ accepted: receipt.status === "accepted" || receipt.status === "duplicate", status: receipt.status, providerEventId }, { status: 202, headers: { "x-request-id": id } });
+  return NextResponse.json({ accepted: receipt.status === "accepted" || receipt.status === "duplicate" || receipt.status === "suppressed", status: receipt.status, providerEventId }, { status: 202, headers: { "x-request-id": id } });
 }
