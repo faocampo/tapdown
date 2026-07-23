@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { apiError, requestId, withApiErrorBoundary } from "@/lib/api";
-import { executeAction } from "@/modules/actions/registry";
+import { executeCanonicalAction } from "@/modules/actions/adapters";
 import { resolveSlackActor, slackActionValueSchema } from "@/modules/integrations/webhook-runtime";
 import { verifySlackSignature } from "@/modules/integrations/signatures";
 import { getPrisma } from "@/lib/db";
@@ -35,7 +35,7 @@ export async function POST(request: NextRequest) {
     if (!issue) return responseText("This issue is no longer available in Curve.");
     const actionKey = `slack-action:${createHash("sha256").update(body).digest("hex")}`;
     try {
-      await executeAction("issue.transition", input, { actor, resource: { workspaceId, teamId: issue.teamId, id: issue.id }, requestId: id, idempotencyKey: actionKey });
+      await executeCanonicalAction("issue.transition", input, { actor, resource: { workspaceId, teamId: issue.teamId, id: issue.id }, requestId: id, idempotencyKey: actionKey });
       return responseText(`${issue.identifier} was moved successfully.`);
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error ? String(error.code) : "INTERNAL_ERROR";
