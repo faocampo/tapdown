@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity, AlertTriangle, Blocks, Bot, CalendarDays, Check, ChevronDown, ChevronRight, CircleDot,
   Command, Filter, GitBranch, Inbox, LayoutDashboard, LayoutGrid, List, MessageSquare,
-  MoreHorizontal, Plus, Road, Search, Settings, Sparkles, Target, Users, FileText, X,
+  MoreHorizontal, Plus, Road, Search, Settings, Sparkles, Target, User, Users, FileText, X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { KanbanFlowView } from "@/components/kanban-flow";
@@ -359,7 +359,7 @@ function DashboardView({ issues, teams, projects, states, personal, dashboard, c
         <Button variant="secondary" size="sm"><CalendarDays size={14} /> Last 30 days</Button>
       </PageHeader>
       <div className="metric-grid">
-        <Metric icon={CircleDot} label={personal ? "Assigned to me" : "Open work"} value={personal ? mine.length : open.length} foot="Live workspace query" onClick={() => router.push(personal ? dashboardQuickFilterUrl(workspaceSlug, "assignee") : `/w/${workspaceSlug}/issues`)} />
+        <Metric icon={personal ? User : CircleDot} label={personal ? "Assigned to me" : "Open work"} value={personal ? mine.length : open.length} foot="Live workspace query" onClick={() => router.push(personal ? dashboardQuickFilterUrl(workspaceSlug, "assignee") : `/w/${workspaceSlug}/issues`)} />
         <Metric icon={Activity} label="Completed in loaded window" value={dashboard?.completedCount ?? completed.length} foot={dashboard ? "Authoritative workspace query" : "Loading workspace query"} positive />
         <Metric icon={AlertTriangle} label="Blocked" value={dashboard?.blockedCount ?? blocked.length} foot={(dashboard?.blockedCount ?? blocked.length) ? "Needs attention" : "No blockers"} onClick={() => router.push(dashboardQuickFilterUrl(workspaceSlug, "blocked"))} />
         <Metric icon={CalendarDays} label="Overdue" value={overdue.length} foot={`Across ${workspaceTeamCount} team${workspaceTeamCount === 1 ? "" : "s"}`} onClick={() => router.push(dashboardQuickFilterUrl(workspaceSlug, "overdue"))} />
