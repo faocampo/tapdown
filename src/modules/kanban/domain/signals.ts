@@ -58,6 +58,7 @@ export function evaluateAdditionalFlowSignals(input: { policy: SignalPolicy; iss
   const { policy } = input;
   const signals: FlowSignal[] = [];
   const activeIssues = input.issues.filter((issue) => isCommitted(policy, issue));
+  const unfinishedIssues = input.issues.filter((issue) => !issue.archivedAt && !issue.deliveredAt);
 
   for (const limit of policy.limits) {
     const matching = activeIssues.filter((issue) => appliesToLimit(policy, issue, limit));
@@ -89,7 +90,7 @@ export function evaluateAdditionalFlowSignals(input: { policy: SignalPolicy; iss
   }
 
   const defaultSle = policy.serviceLevels.find((sle) => !sle.classOfService);
-  for (const issue of activeIssues) {
+  for (const issue of unfinishedIssues) {
     if (issue.classOfService !== "fixed_date" || !issue.dueDate) continue;
     const sle = policy.serviceLevels.find((candidate) => candidate.classOfService === issue.classOfService) ?? defaultSle;
     if (!sle) continue;

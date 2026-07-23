@@ -33,7 +33,7 @@ async function evaluateKanbanAlerts(workspaceId: string) {
     recipientCache.set(cacheKey, eligible);
     return eligible;
   };
-  const issues = await prisma.issue.findMany({ where: { workspaceId, archivedAt: null, committedAt: { not: null }, deliveredAt: null }, include: { team: { select: { id: true, workflowId: true } }, blocks: { where: { resolvedAt: null }, select: { id: true, escalationAt: true } } }, take: 2_000 });
+  const issues = await prisma.issue.findMany({ where: { workspaceId, archivedAt: null, deliveredAt: null }, include: { team: { select: { id: true, workflowId: true } }, blocks: { where: { resolvedAt: null }, select: { id: true, escalationAt: true } } }, take: 5_000 });
   const issuesByTeam = new Map<string, typeof issues>();
   for (const issue of issues) issuesByTeam.set(issue.teamId, [...(issuesByTeam.get(issue.teamId) ?? []), issue]);
   const additionalSignalsEmitted = new Set<string>();
@@ -48,17 +48,17 @@ async function evaluateKanbanAlerts(workspaceId: string) {
   };
   for (const issue of issues) {
     const policy = issue.team.workflowId ? await prisma.kanbanPolicy.findFirst({ where: { workspaceId, workflowId: issue.team.workflowId, status: { in: ["observing", "enforced"] } }, include: { sles: true, classPolicies: true, limits: { include: { states: { select: { stateId: true } } } }, workflow: { select: { states: { select: { id: true, position: true } } } } }, orderBy: { version: "desc" } }) : null;
-    if (!policy || !issue.committedAt) continue;
+    if (!policy) continue;
     const sle = policy.sles.find((candidate) => candidate.classOfService === issue.classOfService) ?? policy.sles.find((candidate) => candidate.classOfService === null);
-    if (sle) {
+    if (issue.committedAt && sle) {
       const progress = (now.getTime() - issue.committedAt.getTime()) / 1000 / sle.targetSeconds;
       const status = progress >= 1 ? "breached" : progress >= .7 ? "warning" : null;
       if (status) await emit({ teamId: issue.teamId, issueId: issue.id, outcome: status === "breached" ? "sle_breach" : "sle_warning", type: `sle_${status}`, title: `${issue.identifier} SLE ${status}`, body: `Work-item age is ${Math.round(progress * 100)}% of the ${sle.targetProbability}% target.`, actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `hourly:sle:${issue.id}:${policy.version}:${status}` });
     }
-    for (const block of issue.blocks) if (block.escalationAt && block.escalationAt <= now) await emit({ teamId: issue.teamId, issueId: issue.id, outcome: "blocker_escalation", type: "blocker_escalation", title: `${issue.identifier} blocker requires escalation`, body: "A blocker passed its configured escalation time.", actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `hourly:block:${block.id}` });
+    if (issue.committedAt) for (const block of issue.blocks) if (block.escalationAt && block.escalationAt <= now) await emit({ teamId: issue.teamId, issueId: issue.id, outcome: "blocker_escalation", type: "blocker_escalation", title: `${issue.identifier} blocker requires escalation`, body: "A blocker passed its configured escalation time.", actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `hourly:block:${block.id}` });
     const classPolicy = policy.classPolicies.find((candidate) => candidate.key === issue.classOfService);
     const threshold = classPolicy?.inactivityThresholdSeconds;
-    if (threshold && issue.currentStateEnteredAt && now.getTime() - issue.currentStateEnteredAt.getTime() >= threshold * 1000) await emit({ teamId: issue.teamId, issueId: issue.id, outcome: "stale_work", type: "stale_work", title: `${issue.identifier} may be stale`, body: `No state change for ${Math.round((now.getTime() - issue.currentStateEnteredAt.getTime()) / 86_400_000)} days.`, actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `hourly:stale:${issue.id}:${policy.version}` });
+    if (issue.committedAt && threshold && issue.currentStateEnteredAt && now.getTime() - issue.currentStateEnteredAt.getTime() >= threshold * 1000) await emit({ teamId: issue.teamId, issueId: issue.id, outcome: "stale_work", type: "stale_work", title: `${issue.identifier} may be stale`, body: `No state change for ${Math.round((now.getTime() - issue.currentStateEnteredAt.getTime()) / 86_400_000)} days.`, actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `hourly:stale:${issue.id}:${policy.version}` });
     const signalCacheKey = `${issue.teamId}:${policy.id}`;
     if (!additionalSignalsEmitted.has(signalCacheKey)) {
       const signals = evaluateAdditionalFlowSignals({

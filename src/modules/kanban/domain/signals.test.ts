@@ -32,4 +32,13 @@ describe("Kanban flow signals", () => {
     });
     expect(signals).toEqual(expect.arrayContaining([expect.objectContaining({ outcome: "fixed_date_risk", issueId: "fixed" })]));
   });
+
+  it("reports Fixed-Date risk for an uncommitted replenishment candidate", () => {
+    const signals = evaluateAdditionalFlowSignals({
+      policy,
+      issues: [{ id: "candidate", teamId: "team-1", identifier: "CUR-2", stateId: "backlog", classOfService: "fixed_date", dueDate: "2026-07-20T00:00:00Z" }],
+      now: new Date("2026-07-20T00:00:00Z"),
+    });
+    expect(signals).toEqual(expect.arrayContaining([expect.objectContaining({ outcome: "fixed_date_risk", issueId: "candidate" })]));
+  });
 });
