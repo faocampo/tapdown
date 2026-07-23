@@ -36,6 +36,10 @@ async function evaluateKanbanAlerts(workspaceId: string) {
   const issues = await prisma.issue.findMany({ where: { workspaceId, archivedAt: null, deliveredAt: null }, include: { team: { select: { id: true, workflowId: true } }, blocks: { where: { resolvedAt: null }, select: { id: true, escalationAt: true } } }, take: 5_000 });
   const issuesByTeam = new Map<string, typeof issues>();
   for (const issue of issues) issuesByTeam.set(issue.teamId, [...(issuesByTeam.get(issue.teamId) ?? []), issue]);
+  const workflowIds = [...new Set(issues.map((issue) => issue.team.workflowId).filter((id): id is string => Boolean(id)))];
+  const policies = workflowIds.length ? await prisma.kanbanPolicy.findMany({ where: { workspaceId, workflowId: { in: workflowIds }, status: { in: ["observing", "enforced"] } }, include: { sles: true, classPolicies: true, limits: { include: { states: { select: { stateId: true } } } }, workflow: { select: { states: { select: { id: true, position: true } } } } }, orderBy: { version: "desc" } }) : [];
+  const policiesByWorkflow = new Map<string, (typeof policies)[number]>();
+  for (const policy of policies) if (!policiesByWorkflow.has(policy.workflowId)) policiesByWorkflow.set(policy.workflowId, policy);
   const additionalSignalsEmitted = new Set<string>();
   let created = 0;
   const emit = async (input: { teamId: string; issueId?: string; outcome: string; type: string; title: string; body: string; actionUrl: string; deduplicationKey: string }) => {
@@ -47,7 +51,7 @@ async function evaluateKanbanAlerts(workspaceId: string) {
     }
   };
   for (const issue of issues) {
-    const policy = issue.team.workflowId ? await prisma.kanbanPolicy.findFirst({ where: { workspaceId, workflowId: issue.team.workflowId, status: { in: ["observing", "enforced"] } }, include: { sles: true, classPolicies: true, limits: { include: { states: { select: { stateId: true } } } }, workflow: { select: { states: { select: { id: true, position: true } } } } }, orderBy: { version: "desc" } }) : null;
+    const policy = issue.team.workflowId ? policiesByWorkflow.get(issue.team.workflowId) ?? null : null;
     if (!policy) continue;
     const sle = policy.sles.find((candidate) => candidate.classOfService === issue.classOfService) ?? policy.sles.find((candidate) => candidate.classOfService === null);
     if (issue.committedAt && sle) {
