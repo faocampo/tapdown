@@ -15,6 +15,12 @@ describe("work runtime", () => {
     expect(page.records.some((issue) => issue.teamId === "team-ai")).toBe(false);
   });
 
+  it("requires the authenticated workspace route slug in bootstrap", async () => {
+    const matching = await workRuntime.bootstrap(actor, "curve");
+    expect(matching.workspace.slug).toBe("curve");
+    await expect(workRuntime.bootstrap(actor, "other-workspace")).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
   it("returns a stable cursor for bounded issue pages", async () => {
     const first = await workRuntime.listIssues(actor, { size: 2 });
     expect(first.records).toHaveLength(2);

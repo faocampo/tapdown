@@ -48,7 +48,7 @@ type InitiativeDetailData = { id: string; name: string; description?: string; su
 const fallbackState = (id: string): WorkflowState => ({ id, name: "Unknown state", category: "unstarted", color: "#94a3b8", position: 0 });
 const stateFor = (id: string, states: WorkflowState[]) => states.find((state) => state.id === id) ?? fallbackState(id);
 
-export function WorkspaceApp() {
+export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -63,7 +63,7 @@ export function WorkspaceApp() {
   const [actions, setActions] = useState<ActionItem[]>([]);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [currentUser, setCurrentUser] = useState<CurrentUser>(fallbackUser);
-  const [workspace, setWorkspace] = useState(() => ({ id: "workspace-curve", name: "Curve", slug: pathname.split("/")[2] || "curve" }));
+  const [workspace, setWorkspace] = useState(() => ({ id: "workspace-curve", name: "Curve", slug: workspaceSlug }));
   const [projectDetail, setProjectDetail] = useState<ProjectDetailData | null>(null);
   const [initiativeDetail, setInitiativeDetail] = useState<InitiativeDetailData | null>(null);
   const [selectedIssue, setSelectedIssue] = useState<Issue | null>(null);
@@ -129,13 +129,13 @@ export function WorkspaceApp() {
 
   useEffect(() => {
     let active = true;
-    void Promise.all([fetch("/api/v1/bootstrap", { cache: "no-store" }), fetch("/api/v1/projects", { cache: "no-store" }), fetch("/api/v1/initiatives", { cache: "no-store" }), fetch("/api/v1/actions", { cache: "no-store" })]).then(async ([bootstrapResponse, projectsResponse, initiativesResponse, actionsResponse]) => {
+    void Promise.all([fetch(`/api/v1/bootstrap?workspace=${encodeURIComponent(workspaceSlug)}`, { cache: "no-store" }), fetch("/api/v1/projects", { cache: "no-store" }), fetch("/api/v1/initiatives", { cache: "no-store" }), fetch("/api/v1/actions", { cache: "no-store" })]).then(async ([bootstrapResponse, projectsResponse, initiativesResponse, actionsResponse]) => {
       if (!bootstrapResponse.ok || !projectsResponse.ok || !initiativesResponse.ok || !actionsResponse.ok) throw new Error("Workspace context could not be loaded.");
       const [bootstrapBody, projectsBody, initiativesBody, actionsBody] = await Promise.all([bootstrapResponse.json(), projectsResponse.json(), initiativesResponse.json(), actionsResponse.json()]) as [{ data?: BootstrapData }, { data?: Project[] }, { data?: Initiative[] }, { data?: ActionItem[] }];
       if (active) { if (bootstrapBody.data?.workspace) setWorkspace((current) => ({ ...current, id: bootstrapBody.data!.workspace.id, name: bootstrapBody.data!.workspace.name })); setCurrentUser(bootstrapBody.data?.actor ?? fallbackUser); setWorkspaceTeams(bootstrapBody.data?.teams ?? []); setWorkspaceWorkflows(bootstrapBody.data?.workflows ?? []); setWorkspaceProjects(projectsBody.data ?? []); setWorkspaceInitiatives(initiativesBody.data ?? []); setActions(actionsBody.data ?? []); }
     }).catch((error) => { if (active) announce(error instanceof Error ? error.message : "Workspace context could not be loaded."); });
     return () => { active = false; };
-  }, [announce]);
+  }, [announce, workspaceSlug]);
 
   useEffect(() => {
     const teamId = selectedIssue?.teamId ?? workspaceTeams[0]?.id;
