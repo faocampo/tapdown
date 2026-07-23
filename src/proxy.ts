@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { isCrossOriginMutation } from "@/lib/api";
 import { getRuntimeEnvironment, RuntimeConfigurationError } from "@/lib/env";
 import { FixedWindowRateLimiter } from "@/lib/rate-limit";
 
@@ -33,6 +34,7 @@ export async function proxy(request: NextRequest) {
   }
   const isApiRequest = request.nextUrl.pathname.startsWith("/api/v1/") || request.nextUrl.pathname.startsWith("/api/mcp");
   if (isApiRequest) {
+    if (isCrossOriginMutation(request, environment.NEXT_PUBLIC_APP_URL)) return NextResponse.json({ error: { code: "FORBIDDEN", message: "Cross-origin mutations are not allowed." } }, { status: 403 });
     if (tooLarge(request)) return NextResponse.json({ error: { code: "PAYLOAD_TOO_LARGE", message: "Request body exceeds the 1 MiB limit." } }, { status: 413 });
     const limited = limitedResponse(request);
     if (limited) return limited;

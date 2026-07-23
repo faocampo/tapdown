@@ -31,6 +31,16 @@ export function idempotencyKeyHash(rawKey: string) {
   return createHash("sha256").update(rawKey).digest("hex");
 }
 
+/** Reject browser cookie mutations that originate from another site while allowing bearer clients. */
+export function isCrossOriginMutation(request: Pick<Request, "method" | "headers" | "url">, trustedOrigin?: string) {
+  if (["GET", "HEAD", "OPTIONS"].includes(request.method.toUpperCase())) return false;
+  if (request.headers.get("authorization")?.trim()) return false;
+  const expectedOrigin = new URL(trustedOrigin ?? request.url).origin;
+  const origin = request.headers.get("origin");
+  if (origin) return origin.replace(/\/$/, "") !== expectedOrigin;
+  return request.headers.get("sec-fetch-site") === "cross-site";
+}
+
 export class ApiPayloadTooLargeError extends Error {
   readonly code = "PAYLOAD_TOO_LARGE" as const;
   readonly details: { maxBytes: number };
