@@ -322,9 +322,11 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
 }
 
 function Sidebar({ section, teams, currentUser, workspace }: { section: string; teams: Team[]; currentUser: CurrentUser; workspace: { name: string; slug: string } }) {
+  const [switcherOpen, setSwitcherOpen] = useState(false);
   return (
     <aside className="sidebar" aria-label="Workspace navigation">
-      <div className="workspace-switcher"><div className="brand-mark">C</div><div className="workspace-name"><strong>{workspace.name}</strong><span>Product & Engineering</span></div><ChevronDown size={14} color="#777780" /></div>
+      <button className="workspace-switcher" aria-label="Switch workspace" aria-haspopup="menu" aria-expanded={switcherOpen} onClick={() => setSwitcherOpen((current) => !current)}><div className="brand-mark">C</div><div className="workspace-name"><strong>{workspace.name}</strong><span>Product & Engineering</span></div><ChevronDown size={14} color="#777780" /></button>
+      {switcherOpen && <div className="workspace-switcher-menu" role="menu"><div className="workspace-switcher-option" role="menuitem" aria-current="true"><div className="brand-mark" style={{ width: 22, height: 22, fontSize: 10 }}>C</div>{workspace.name}</div></div>}
       <nav className="sidebar-nav">
         {navItems.filter((item) => !item.managerOnly || currentUser.role === "manager" || currentUser.role === "admin").map(({ key, label, icon: Icon }) => <Link key={key} href={`/w/${workspace.slug}/${key}`} className={`nav-item ${section === key ? "active" : ""}`}><Icon size={15} /><span>{label}</span></Link>)}
       </nav>
