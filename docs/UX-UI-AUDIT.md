@@ -1,5 +1,7 @@
 # Curve UX/UI audit
 
+> Implementation roadmap: [`UX-UI-REMEDIATION-PLAN.md`](./UX-UI-REMEDIATION-PLAN.md), including the Linear-inspired interface contract based on [the supplied SaaSUI reference](https://www.saasui.design/application/linear).
+
 **Methodology:** Heuristic UX review plus task-based Playwright UAT  
 **Audit date:** 2026-07-23  
 **Environment:** `CURVE_DEMO_MODE=true`, `KANBAN_PERSISTENCE_MODE=demo`, Next.js development server  

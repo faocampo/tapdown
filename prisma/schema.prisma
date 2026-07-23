@@ -1834,12 +1834,13 @@ model Customer {
   name             String
   segment          String?
   consentClass     String   @map("consent_class")
+  retentionClass   String   @default("standard") @map("retention_class")
   retentionUntil   DateTime? @map("retention_until")
   createdBy        String   @map("created_by") @db.Uuid
   createdAt        DateTime @default(now()) @map("created_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
 
-  @@index([workspaceId, consentClass, retentionUntil])
+  @@index([workspaceId, consentClass, retentionClass, retentionUntil])
   @@map("customers")
 }
 
@@ -1851,6 +1852,10 @@ model CustomerRequest {
   quote             String?
   sourceSystem      String   @map("source_system")
   sourceExternalId  String?  @map("source_external_id")
+  sensitivity       String   @default("internal")
+  retentionUntil    DateTime? @map("retention_until")
+  valueScore        Int?     @map("value_score")
+  riskScore         Int?     @map("risk_score")
   status            String   @default("new")
   linkedIssueId     String?  @map("linked_issue_id") @db.Uuid
   linkedProjectId   String?  @map("linked_project_id") @db.Uuid
@@ -1871,29 +1876,70 @@ model Evidence {
   kind              String
   quote             String
   sourceUrl         String?  @map("source_url")
+  sourceSystem      String   @default("manual") @map("source_system")
+  sourceExternalId  String?  @map("source_external_id")
   sensitivity       String   @default("internal")
+  retentionUntil    DateTime? @map("retention_until")
+  modelVersion      String?  @map("model_version")
   extractorVersion  String?  @map("extractor_version")
+  promptReference   String?  @map("prompt_reference")
+  inputReferences   Json     @default("[]") @map("input_references")
   confidence        Int?
   reviewStatus      String   @default("proposed") @map("review_status")
+  reviewedBy        String?  @map("reviewed_by") @db.Uuid
+  reviewedAt        DateTime? @map("reviewed_at")
+  reviewReason      String?  @map("review_reason")
   createdBy         String   @map("created_by") @db.Uuid
   createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
 
   @@index([workspaceId, customerId, reviewStatus])
+  @@index([workspaceId, sourceSystem, sourceExternalId])
+  @@index([workspaceId, sensitivity, retentionUntil])
   @@map("evidence")
 }
 
 model Opportunity {
   id               String   @id @default(uuid()) @db.Uuid
   workspaceId      String   @map("workspace_id") @db.Uuid
+  themeKey         String   @default("legacy") @map("theme_key")
   title            String
   description      String
   expectedValue    Int?     @map("expected_value")
   evidenceIds      Json     @default("[]") @map("evidence_ids")
+  datasetVersion   String   @default("legacy") @map("dataset_version")
+  modelVersion     String   @default("legacy") @map("model_version")
+  extractorVersion String?  @map("extractor_version")
+  promptReference  String?  @map("prompt_reference")
+  inputReferences  Json     @default("[]") @map("input_references")
+  confidence       Int?
+  reviewStatus     String   @default("proposed") @map("review_status")
+  reviewedBy       String?  @map("reviewed_by") @db.Uuid
+  reviewedAt       DateTime? @map("reviewed_at")
+  reviewReason     String?  @map("review_reason")
   status           String   @default("proposed")
   ownerId          String?  @map("owner_id") @db.Uuid
   createdBy        String   @map("created_by") @db.Uuid
   createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
 
+  @@unique([workspaceId, datasetVersion, modelVersion, themeKey])
   @@index([workspaceId, status, createdAt])
+  @@index([workspaceId, reviewStatus, updatedAt])
   @@map("opportunities")
+}
+
+model EvidenceLink {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  evidenceId  String   @map("evidence_id") @db.Uuid
+  targetType  String   @map("target_type")
+  targetId    String   @map("target_id") @db.Uuid
+  createdBy   String   @map("created_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@unique([evidenceId, targetType, targetId])
+  @@index([workspaceId, targetType, targetId])
+  @@index([workspaceId, evidenceId])
+  @@map("evidence_links")
 }

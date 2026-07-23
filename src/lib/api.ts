@@ -8,7 +8,7 @@ export type ApiErrorCode =
   | "IDEMPOTENCY_CONFLICT"
   | "PAYLOAD_TOO_LARGE"
   | "WIP_LIMIT_EXCEEDED" | "KANBAN_POLICY_INVALID" | "KANBAN_POLICY_NOT_ACTIVE" | "OVERRIDE_REASON_REQUIRED"
-  | "FLOW_VERSION_CONFLICT" | "SLE_NOT_CONFIGURED" | "INSUFFICIENT_FLOW_HISTORY";
+  | "FLOW_VERSION_CONFLICT" | "SLE_NOT_CONFIGURED" | "INSUFFICIENT_FLOW_HISTORY" | "INSUFFICIENT_EVIDENCE";
 
 export function apiError(code: ApiErrorCode, message: string, status: number, requestId: string, details?: unknown) {
   return NextResponse.json({ error: { code, message, requestId, details } }, { status, headers: { "x-request-id": requestId } });
