@@ -196,7 +196,13 @@ const handlers: Record<string, (job: Job, context: JobContext) => Promise<void>>
     const result = await new PostgresKanbanRepository().runForecastJob(forecastJobId, job.workspaceId);
     context.log({ event: "kanban_forecast_completed", workspace_id: job.workspaceId, job_id: job.id, forecast_job_id: forecastJobId, status: result.status, error_code: "errorCode" in result ? result.errorCode : undefined });
   },
-  "kanban.forecast.invalidate": async (job, context) => context.log({ event: "kanban_forecast_cache_invalidation", workspace_id: job.workspaceId, job_id: job.id }),
+  "kanban.forecast.invalidate": async (job, context) => {
+    if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") { context.log({ event: "kanban_forecast_cache_invalidation_skipped", workspace_id: job.workspaceId, job_id: job.id, persistence: "disabled" }); return; }
+    const payload = job.payload as { teamId?: string; workflowId?: string };
+    const { getPrisma } = await import("@/lib/db");
+    const result = await getPrisma().forecastCache.deleteMany({ where: { workspaceId: job.workspaceId, teamId: payload.teamId, workflowId: payload.workflowId } });
+    context.log({ event: "kanban_forecast_cache_invalidated", workspace_id: job.workspaceId, job_id: job.id, team_id: payload.teamId, workflow_id: payload.workflowId, deleted: result.count });
+  },
 };
 
 export async function processJob(job: Job, context: JobContext) {

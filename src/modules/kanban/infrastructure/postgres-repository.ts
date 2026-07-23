@@ -190,7 +190,12 @@ export class PostgresKanbanRepository {
   async activateEnforcement(policyId: string, actor: TransitionActor) {
     if (process.env.KANBAN_WIP_ENFORCEMENT_ENABLED === "false") throw new KanbanError("KANBAN_POLICY_INVALID", "WIP enforcement activation is disabled for this deployment.");
     const prisma = getPrisma(); const row = await prisma.kanbanPolicy.findFirst({ where: { id: policyId, workspaceId: actor.workspaceId, status: "observing" }, include: policyInclude }); const policy = mapPolicy(row); if (!row || !policy) throw new KanbanError("KANBAN_POLICY_INVALID", "An observing policy is required."); await authorizeWorkflowManager(prisma, row.workflowId, actor); validatePolicy(policy);
-    const updated = await prisma.kanbanPolicy.update({ where: { id: policyId }, data: { status: "enforced" }, include: policyInclude }); await prisma.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "kanban.policy.enforced", newValue: { policyId, version: row.version }, requestId: crypto.randomUUID() } }); return mapPolicy(updated)!;
+    return prisma.$transaction(async (tx) => {
+      const updated = await tx.kanbanPolicy.update({ where: { id: policyId }, data: { status: "enforced" }, include: policyInclude });
+      await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "kanban.policy.enforced", newValue: { policyId, version: row.version }, requestId: crypto.randomUUID() } });
+      await tx.outboxEvent.upsert({ where: { deduplicationKey: `forecast-invalidate:policy:${policyId}` }, update: {}, create: { workspaceId: actor.workspaceId, eventType: "kanban.forecast.invalidate", aggregateType: "workflow", aggregateId: row.workflowId, payload: { workflowId: row.workflowId, policyId, policyVersion: row.version }, deduplicationKey: `forecast-invalidate:policy:${policyId}` } });
+      return mapPolicy(updated)!;
+    });
   }
 
   async getBoard(teamId: string, actor: TransitionActor) {
