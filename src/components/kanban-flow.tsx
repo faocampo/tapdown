@@ -14,6 +14,8 @@ type BoardData = { policy: { id: string; version: number; status: "observing" | 
 type DailyMetric = { date: string; wip: number; arrivals: number; commitments: number; deliveries: number; cancellations: number; blockedItems: number; blockedSeconds: number; dataQuality: string };
 type CumulativeFlowMetric = { date: string; states: Array<{ stateId: string; wip: number }>; totalWip: number; dataQuality: string };
 type MetricData = { metrics: { wip: number; throughput: number; workItemAgesSeconds: number[]; cycleTimesSeconds: number[]; blockedSeconds: number; flowEfficiency: number | null; percentiles: Record<string, number | null>; dataQuality: Record<string, number>; daily: DailyMetric[]; cumulativeFlow: CumulativeFlowMetric[] }; previous: { wip: number; throughput: number }; definitions: Record<string, string> };
+type FlowMetricDelta = { wip: number; throughput: number };
+type TransitionResponse = { issue: Pick<BoardIssue, "id" | "stateId" | "version">; capacity?: { limits: Limit[] } | null; flowMetricDelta?: FlowMetricDelta };
 type OverrideDialogState = { issue: BoardIssue; toStateId: string; limits: Limit[] };
 type FullPolicy = { id: string; unitOfValueName: string; unitOfValueDescription: string; workingAgreement: string; commitmentStateId: string; deliveryStateId: string; states: BoardData["columns"][number]["state"][]; statePolicies: Array<{ stateId: string; flowKind: "queue" | "active" | "finished"; entryPolicy: string; exitPolicy: string; pullPolicy: string; blockingPolicy: string; completionPolicy: string }>; limits: Array<{ id: string; name: string; scope: string; stateIds: string[]; maxItems: number; classOfService?: string; allowOverride: boolean }>; serviceLevels: Array<{ id: string; probability: number; targetSeconds: number; classOfService?: string }>; classPolicies: Array<{ key: string; name: string; color: string; description: string; enabled: boolean; managerOnly: boolean }> };
 type TeamOption = { id: string; key: string; name: string; color: string; workflowId: string };
@@ -62,8 +64,10 @@ export function KanbanFlowView({ announce, currentUserId }: { announce: (message
     const original = board;
     setBoard(moveIssue(board, issue.id, toStateId));
     try {
-      await api(`/api/v1/issues/${issue.id}/transition`, { method: "POST", body: JSON.stringify({ toStateId, expectedVersion: issue.version, override }) });
-      announce(override ? `${issue.identifier} moved with an audited WIP override.` : `${issue.identifier} moved successfully.`); setOverrideDialog(null); await load();
+      const result = await api<TransitionResponse>(`/api/v1/issues/${issue.id}/transition`, { method: "POST", body: JSON.stringify({ toStateId, expectedVersion: issue.version, override }) });
+      setBoard(reconcileTransitionBoard(original, result));
+      setMetrics((current) => current ? reconcileTransitionMetrics(current, result.flowMetricDelta) : current);
+      announce(override ? `${issue.identifier} moved with an audited WIP override.` : `${issue.identifier} moved successfully.`); setOverrideDialog(null);
     } catch (failure) {
       setBoard(original);
       const message = failure instanceof Error ? failure.message : "The move was rolled back.";
@@ -109,6 +113,16 @@ function moveIssue(board: BoardData, issueId: string, toStateId: string): BoardD
   let moved: BoardIssue | undefined;
   const columns = board.columns.map((column) => ({ ...column, items: column.items.filter((issue) => { if (issue.id === issueId) { moved = { ...issue, stateId: toStateId }; return false; } return true; }) }));
   return { ...board, columns: columns.map((column) => column.state.id === toStateId && moved ? { ...column, items: [...column.items, moved] } : column) };
+}
+
+export function reconcileTransitionBoard(board: BoardData, result: TransitionResponse): BoardData {
+  const moved = moveIssue(board, result.issue.id, result.issue.stateId);
+  return { ...moved, limits: result.capacity?.limits ?? moved.limits, columns: moved.columns.map((column) => ({ ...column, items: column.items.map((issue) => issue.id === result.issue.id ? { ...issue, ...result.issue } : issue) })) };
+}
+
+export function reconcileTransitionMetrics(metrics: MetricData, delta?: FlowMetricDelta): MetricData {
+  if (!delta) return metrics;
+  return { ...metrics, metrics: { ...metrics.metrics, wip: Math.max(0, metrics.metrics.wip + delta.wip), throughput: Math.max(0, metrics.metrics.throughput + delta.throughput) } };
 }
 
 function FlowBoard({ board, onTransition }: { board: BoardData; onTransition: (issue: BoardIssue, toStateId: string) => Promise<void> }) {

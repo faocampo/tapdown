@@ -6,6 +6,7 @@ import type { CapacityProjection } from "../domain/policy";
 import type { ClassOfService, FlowIssue, KanbanPolicy, TransitionActor, TransitionCommand } from "../domain/types";
 import { withTransactionRetry } from "@/lib/observability";
 import { notificationPreferenceSchema } from "../application/schemas";
+import { flowMetricDelta } from "../domain/transition-delta";
 import type { ForecastInput, KanbanPolicyInput } from "../application/schemas";
 import { rankReplenishment } from "../domain/replenishment";
 import { deterministicForecast, estimateForecastOperations, MAX_FORECAST_OPERATIONS, MAX_SYNCHRONOUS_FORECAST_OPERATIONS } from "../domain/forecast";
@@ -559,7 +560,7 @@ export class PostgresKanbanRepository {
         await tx.issueStateTransition.create({ data: { workspaceId: row.workspaceId, issueId: row.id, flowRunId: null, fromStateId: row.stateId, toStateId: command.toStateId, actorId: actor.userId, occurredAt, reason: command.reason, expectedVersion: command.expectedVersion, requestId, dataQuality: "exact" } });
         await tx.activity.create({ data: { workspaceId: row.workspaceId, issueId: row.id, actorId: actor.userId, eventType: "issue.transitioned.legacy", oldValue: { stateId: row.stateId }, newValue: evidence, requestId } });
         await tx.outboxEvent.create({ data: { workspaceId: row.workspaceId, eventType: "kanban.issue.transitioned", aggregateType: "issue", aggregateId: row.id, payload: evidence, deduplicationKey: `transition:${requestId}` } });
-        return { issue: mapIssue(updated), capacity: null };
+        return { issue: mapIssue(updated), capacity: null, flowMetricDelta: flowMetricDelta({ openedFlowRun: false, delivered: false, cancelled: false }) };
       }
       validatePolicy(policy);
       const limitIds = Prisma.join(policy.limits.map((limit) => Prisma.sql`${limit.id}::uuid`));
@@ -584,27 +585,27 @@ export class PostgresKanbanRepository {
         const run = await tx.issueFlowRun.create({ data: { workspaceId: row.workspaceId, issueId: row.id, teamId: row.teamId, workflowId: policy.workflowId, policyId: policy.id, sequence: (lastRun?.sequence ?? 0) + 1, committedAt: now, isRework: Boolean(deliveredAt), classOfService: row.classOfService, dataQuality: "exact" } });
         activeFlowRunId = run.id; committedAt = now; deliveredAt = null; openedFlowRun = true;
       }
-      let transitionFlowRunId = activeFlowRunId;
-      if (destination.position >= delivery.position && committedAt && !deliveredAt) {
+      let transitionFlowRunId = activeFlowRunId; let deliveredFlowRun = false; let cancelledFlowRun = false;
+      if (destination.category !== "cancelled" && destination.position >= delivery.position && committedAt && !deliveredAt) {
         deliveredAt = now;
         if (activeFlowRunId) await tx.issueFlowRun.update({ where: { id: activeFlowRunId }, data: { deliveredAt: now, cycleTimeSeconds: Math.max(0, Math.floor((now.getTime() - committedAt.getTime()) / 1000)) } });
-        activeFlowRunId = null;
+        activeFlowRunId = null; deliveredFlowRun = true;
       }
       if (destination.category === "cancelled" && activeFlowRunId) {
         transitionFlowRunId = activeFlowRunId;
         await tx.issueFlowRun.update({ where: { id: activeFlowRunId }, data: { cancelledAt: now, exitReason: command.reason ?? "cancelled" } });
-        activeFlowRunId = null; deliveredAt = null;
+        activeFlowRunId = null; deliveredAt = null; cancelledFlowRun = true;
       }
       const updated = await tx.issue.update({ where: { id: row.id }, data: { stateId: command.toStateId, blockedFromStateId: null, currentStateEnteredAt: now, version: { increment: 1 }, activeFlowRunId, committedAt, deliveredAt }, include: { team: { select: { workflowId: true } } } });
       transitionFlowRunId ??= activeFlowRunId;
       await tx.issueStateTransition.create({ data: { workspaceId: row.workspaceId, issueId: row.id, flowRunId: transitionFlowRunId, fromStateId, toStateId: command.toStateId, actorId: actor.userId, occurredAt: now, reason: command.reason ?? command.override?.reason, expectedVersion: command.expectedVersion, requestId, wipOverride: decision.overrideApplied, dataQuality: "exact" } });
-      const auditPayload = { correlationId: requestId, requestId, actorId: actor.userId, issueId: row.id, teamId: row.teamId, workflowId: policy.workflowId, policyId: policy.id, policyVersion: policy.version, fromStateId, toStateId: command.toStateId, occurredAt: now.toISOString(), openedFlowRun, delivered: Boolean(deliveredAt), cancelled: destination.category === "cancelled", observedViolation: decision.observedViolation, overrideApplied: decision.overrideApplied, limitIds: decision.violatedLimits.map((limit) => limit.id), reason: command.reason ?? command.override?.reason };
+      const auditPayload = { correlationId: requestId, requestId, actorId: actor.userId, issueId: row.id, teamId: row.teamId, workflowId: policy.workflowId, policyId: policy.id, policyVersion: policy.version, fromStateId, toStateId: command.toStateId, occurredAt: now.toISOString(), openedFlowRun, delivered: deliveredFlowRun, cancelled: cancelledFlowRun, observedViolation: decision.observedViolation, overrideApplied: decision.overrideApplied, limitIds: decision.violatedLimits.map((limit) => limit.id), reason: command.reason ?? command.override?.reason };
       const auditJson = JSON.parse(JSON.stringify(auditPayload)) as Prisma.InputJsonValue;
       await tx.activity.create({ data: { workspaceId: row.workspaceId, issueId: row.id, actorId: actor.userId, eventType: decision.overrideApplied ? "kanban.wip.override" : "kanban.issue.transitioned", oldValue: { stateId: fromStateId }, newValue: auditJson, requestId } });
       if (decision.overrideApplied && command.override) await tx.wipLimitOverride.createMany({ data: decision.violatedLimits.map((limit) => ({ workspaceId: row.workspaceId, limitId: limit.id, issueId: row.id, actorId: actor.userId, reason: command.override!.reason })) });
       await tx.outboxEvent.create({ data: { workspaceId: row.workspaceId, eventType: "kanban.issue.transitioned", aggregateType: "issue", aggregateId: row.id, payload: auditJson, deduplicationKey: `transition:${requestId}` } });
       console.info(JSON.stringify({ event: "kanban_transition", request_id: requestId, workspace_id: row.workspaceId, team_id: row.teamId, workflow_id: policy.workflowId, issue_id: row.id, policy_version: policy.version, outcome: "accepted", override_actor_id: decision.overrideApplied ? actor.userId : undefined }));
-      return { issue: mapIssue(updated), decision, capacity: decision.capacity };
+      return { issue: mapIssue(updated), decision, capacity: decision.capacity, flowMetricDelta: flowMetricDelta({ openedFlowRun, delivered: deliveredFlowRun, cancelled: cancelledFlowRun }) };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }), "kanban.transition");
   }
 
@@ -624,7 +625,7 @@ export class PostgresKanbanRepository {
       await tx.issueStateTransition.create({ data: { workspaceId: row.workspaceId, issueId: row.id, flowRunId: null, fromStateId: row.stateId, toStateId: command.toStateId, actorId: actor.userId, occurredAt, reason: command.reason, expectedVersion: command.expectedVersion, requestId, dataQuality: "exact" } });
       await tx.activity.create({ data: { workspaceId: row.workspaceId, issueId: row.id, actorId: actor.userId, eventType: "issue.transitioned.legacy", oldValue: { stateId: row.stateId }, newValue: evidence, requestId } });
       await tx.outboxEvent.create({ data: { workspaceId: row.workspaceId, eventType: "kanban.issue.transitioned", aggregateType: "issue", aggregateId: row.id, payload: evidence, deduplicationKey: `transition:${requestId}` } });
-      return { issue: mapIssue(updated), capacity: null };
+      return { issue: mapIssue(updated), capacity: null, flowMetricDelta: flowMetricDelta({ openedFlowRun: false, delivered: false, cancelled: false }) };
     });
   }
 }
