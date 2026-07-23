@@ -4,6 +4,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/lib/db";
 import { setDbRequestContext } from "@/lib/db-context";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
+import { findValidIdempotencyReplay, idempotencyRetentionUntil } from "@/lib/idempotency";
 
 type WebhookInput = { provider: "gitlab" | "slack"; workspaceId: string; providerEventId: string; payload: unknown; normalized: Record<string, unknown>; requestId: string; verificationResult?: string };
 
@@ -84,7 +85,7 @@ export async function replayWebhookEvent(actor: TransitionActor, integrationId: 
   return prisma.$transaction(async (tx) => {
     const payloadHash = createHash("sha256").update(JSON.stringify({ integrationId, webhookEventId })).digest("hex");
     if (idempotencyKey) {
-      const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey });
       if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); }
     }
     const integration = await tx.integration.findFirst({ where: { id: integrationId, workspaceId: actor.workspaceId }, select: { id: true, provider: true } });
@@ -98,7 +99,7 @@ export async function replayWebhookEvent(actor: TransitionActor, integrationId: 
     const updated = await tx.webhookEvent.update({ where: { id: event.id }, data: { status: "pending", processedAt: null } });
     await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "integration.webhook.replayed", newValue: { integrationId, webhookEventId: event.id, replayId: replay.id, provider: integration.provider }, requestId } });
     if (idempotencyKey) {
-      await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify({ id: updated.id, replayId: replay.id, status: "queued" })) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+      await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify({ id: updated.id, replayId: replay.id, status: "queued" })) as Prisma.InputJsonValue, expiresAt: idempotencyRetentionUntil() } });
     }
     return { status: "queued" as const, webhookEventId: updated.id, replayId: replay.id };
   });

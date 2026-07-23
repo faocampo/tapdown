@@ -4,6 +4,7 @@ import { getPrisma } from "@/lib/db";
 import { assertAuthorized, assertTeamAccess } from "@/lib/auth/authorization";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 import { agentConfigurationMutationSchema, agentRunCreateSchema, approvalClassSchema, type AgentRunCreateInput } from "./schemas";
+import { findValidIdempotencyReplay, idempotencyRetentionUntil } from "@/lib/idempotency";
 
 const isPostgresMode = () => process.env.KANBAN_PERSISTENCE_MODE === "postgres";
 type RunState = "queued" | "provisioning" | "running" | "awaiting_input" | "awaiting_approval" | "completed" | "failed" | "cancelled" | "expired";
@@ -48,7 +49,7 @@ export async function createAgentConfiguration(actor: TransitionActor, rawInput:
   const prisma = getPrisma();
   return prisma.$transaction(async (tx) => {
     if (idempotencyKey) {
-      const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey });
       if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); }
     }
     const existing = input.kind === "provider" ? await tx.agentProviderConnection.findFirst({ where: { workspaceId: actor.workspaceId, name: input.name } }) : input.kind === "environment" ? await tx.agentEnvironment.findFirst({ where: { workspaceId: actor.workspaceId, name: input.name } }) : await tx.executionPolicy.findFirst({ where: { workspaceId: actor.workspaceId, name: input.name, isActive: true } });
@@ -67,7 +68,7 @@ export async function createAgentConfiguration(actor: TransitionActor, rawInput:
       response = { id: row.id, kind: input.kind, name: row.name, version: row.version, allowedProviders: row.allowedProviders, allowedCommands: row.allowedCommands, deniedPaths: row.deniedPaths, approvalClasses: row.approvalClasses, allowExternalNetwork: row.allowExternalNetwork, allowPullRequest: row.allowPullRequest, allowMerge: row.allowMerge, allowDeployment: row.allowDeployment, maxRuntimeSec: row.maxRuntimeSec, maxBudgetCents: row.maxBudgetCents, isActive: row.isActive };
     }
     await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: `agent.configuration.${input.kind}.created`, newValue: { id: String(response.id), name: input.name, kind: input.kind }, requestId } });
-    if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: response as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+    if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: response as Prisma.InputJsonValue, expiresAt: idempotencyRetentionUntil() } });
     return response;
   });
 }
@@ -81,7 +82,7 @@ export async function createAgentRun(actor: TransitionActor, rawInput: AgentRunC
   return prisma.$transaction(async (tx) => {
     const payloadHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
     if (idempotencyKey) {
-      const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey });
       if (replay) {
         if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" });
         return JSON.parse(JSON.stringify(replay.response));
@@ -107,7 +108,7 @@ export async function createAgentRun(actor: TransitionActor, rawInput: AgentRunC
     const run = await tx.agentRun.create({ data: { workspaceId: actor.workspaceId, teamId: input.teamId, issueId: input.issueId, projectId: input.projectId, providerConnectionId: provider.id, environmentId: environment.id, executionPolicyId: policy.id, state: "queued", accountableUserId: input.accountableUserId ?? actor.userId, requestedBy: actor.userId, sourceRevision: input.sourceRevision, taskPacket: packet as Prisma.InputJsonValue, taskPacketHash, budgetCents: policy.maxBudgetCents } });
     await tx.agentRunEvent.create({ data: { workspaceId: actor.workspaceId, runId: run.id, sequence: 1, type: "run.queued", payload: { requestId, provider: provider.provider, environmentId: environment.id, policyId: policy.id } } });
     await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "agent.run.queued", aggregateType: "agent_run", aggregateId: run.id, payload: { runId: run.id, provider: provider.provider }, deduplicationKey: `agent-run-queued:${run.id}` } });
-    if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(run)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+    if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(run)) as Prisma.InputJsonValue, expiresAt: idempotencyRetentionUntil() } });
     return run;
   });
 }
@@ -133,7 +134,7 @@ export async function transitionAgentRun(actor: TransitionActor, id: string, to:
   return prisma.$transaction(async (tx) => {
     const payloadHash = createHash("sha256").update(JSON.stringify({ id, to, payload })).digest("hex");
     if (idempotencyKey) {
-      const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey });
       if (replay) {
         if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" });
         return JSON.parse(JSON.stringify(replay.response));
@@ -148,7 +149,7 @@ export async function transitionAgentRun(actor: TransitionActor, id: string, to:
     const updated = await tx.agentRun.update({ where: { id }, data: { state: to, startedAt: to === "running" ? (run.startedAt ?? now) : undefined, finishedAt: ["completed", "failed", "cancelled", "expired"].includes(to) ? now : undefined, failureReason: to === "failed" && typeof payload.reason === "string" ? payload.reason : undefined } });
     await tx.agentRunEvent.create({ data: { workspaceId: actor.workspaceId, runId: id, sequence: sequence + 1, type: `run.${to}`, payload: payload as Prisma.InputJsonValue, actorId: actor.userId } });
     await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: `agent.run.${to}`, aggregateType: "agent_run", aggregateId: id, payload: { runId: id, requestId, ...payload }, deduplicationKey: `agent-run-${id}-${sequence + 1}` } });
-    if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(updated)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+    if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(updated)) as Prisma.InputJsonValue, expiresAt: idempotencyRetentionUntil() } });
     return updated;
   });
 }
@@ -160,7 +161,7 @@ export async function requestAgentApproval(actor: TransitionActor, runId: string
   return prisma.$transaction(async (tx) => {
     const payloadHash = createHash("sha256").update(JSON.stringify({ runId, rawClass, scope })).digest("hex");
     if (idempotencyKey) {
-      const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey });
       if (replay) {
         if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" });
         return JSON.parse(JSON.stringify(replay.response));
@@ -171,7 +172,7 @@ export async function requestAgentApproval(actor: TransitionActor, runId: string
     const approval = await tx.agentApproval.create({ data: { workspaceId: actor.workspaceId, runId, class: approvalClass, scope: scope as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 15 * 60_000) } });
     await tx.agentRun.update({ where: { id: runId }, data: { state: "awaiting_approval" } });
     await tx.agentRunEvent.create({ data: { workspaceId: actor.workspaceId, runId, sequence: ((await tx.agentRunEvent.aggregate({ where: { runId }, _max: { sequence: true } }))._max.sequence ?? 0) + 1, type: "approval.requested", payload: { approvalId: approval.id, class: approvalClass, requestId }, actorId: actor.userId } });
-    if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(approval)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+    if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(approval)) as Prisma.InputJsonValue, expiresAt: idempotencyRetentionUntil() } });
     return approval;
   });
 }
@@ -182,7 +183,7 @@ export async function decideAgentApproval(actor: TransitionActor, approvalId: st
   return prisma.$transaction(async (tx) => {
     const payloadHash = createHash("sha256").update(JSON.stringify({ approvalId, decision, reason })).digest("hex");
     if (idempotencyKey) {
-      const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+      const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey });
       if (replay) {
         if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" });
         return JSON.parse(JSON.stringify(replay.response));
@@ -203,7 +204,7 @@ export async function decideAgentApproval(actor: TransitionActor, approvalId: st
         await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "agent.run.queued", aggregateType: "agent_run", aggregateId: approval.runId, payload: { runId: approval.runId, resumedAfterApproval: true }, deduplicationKey: `agent-run-resume:${approval.runId}:${approval.id}` } });
       }
     }
-    if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(updated)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+    if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(updated)) as Prisma.InputJsonValue, expiresAt: idempotencyRetentionUntil() } });
     return updated;
   });
 }

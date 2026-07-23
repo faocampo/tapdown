@@ -74,4 +74,13 @@ describe("Supabase migration ordering", () => {
     expect(sql).toContain("curve_action_undos_update");
     expect(sql).toContain("FORCE ROW LEVEL SECURITY");
   });
+
+  it("indexes idempotency expiry for bounded replay retention", () => {
+    const files = readdirSync(migrationDirectory).filter((file) => file.endsWith(".sql")).sort();
+    const retentionFile = "20260725110000_idempotency_retention.sql";
+    expect(files.indexOf(retentionFile)).toBeGreaterThan(files.indexOf("20260725100000_runtime_rls_context.sql"));
+    const sql = readFileSync(join(migrationDirectory, retentionFile), "utf8");
+    expect(sql).toContain("idempotency_keys_workspace_expiry_idx");
+    expect(sql).toContain("expires_at");
+  });
 });

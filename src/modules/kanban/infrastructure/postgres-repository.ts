@@ -11,6 +11,7 @@ import { rankReplenishment } from "../domain/replenishment";
 import { deterministicForecast, estimateForecastOperations, MAX_FORECAST_OPERATIONS, MAX_SYNCHRONOUS_FORECAST_OPERATIONS } from "../domain/forecast";
 import { createHash } from "node:crypto";
 import { assertManager, assertTeamAccess, effectiveTeamRole } from "@/lib/auth/authorization";
+import { findValidIdempotencyReplay, idempotencyRetentionUntil } from "@/lib/idempotency";
 
 type DbClient = ReturnType<typeof getPrisma> | Prisma.TransactionClient;
 
@@ -415,7 +416,7 @@ export class PostgresKanbanRepository {
       if (!issue) throw new KanbanError("NOT_FOUND", "The issue was not found.");
       assertTeamAccess(actor, actor.workspaceId, issue.teamId, "issue.write");
       const payloadHash = createHash("sha256").update(JSON.stringify({ issueId, input })).digest("hex");
-      if (idempotencyKey) { const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } }); if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); } }
+      if (idempotencyKey) { const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey }); if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); } }
       if (input.ownerId) { const owner = await tx.membership.findFirst({ where: { workspaceId: actor.workspaceId, userId: input.ownerId, status: "active" }, select: { userId: true } }); if (!owner) throw new KanbanError("FORBIDDEN", "The blocker owner is not an active workspace member."); }
       if (input.blockingIssueId) {
         const linked = await tx.issue.findFirst({ where: { id: input.blockingIssueId, workspaceId: actor.workspaceId }, select: { id: true } });
@@ -425,7 +426,7 @@ export class PostgresKanbanRepository {
       if (!issue.blockedFromStateId) await tx.issue.update({ where: { id: issueId }, data: { blockedFromStateId: issue.stateId } });
       await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId, actorId: actor.userId, eventType: "issue.blocked", newValue: { blockId: block.id, category: block.category }, requestId: crypto.randomUUID() } });
       await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "kanban.block.created", aggregateType: "issue", aggregateId: issueId, payload: { issueId, blockId: block.id }, deduplicationKey: `block-created:${block.id}` } });
-      if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(block)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+      if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(block)) as Prisma.InputJsonValue, expiresAt: idempotencyRetentionUntil() } });
       return block;
     });
   }
@@ -448,7 +449,7 @@ export class PostgresKanbanRepository {
       if (!issue) throw new KanbanError("NOT_FOUND", "Blocked issue was not found.");
       assertTeamAccess(actor, actor.workspaceId, issue.teamId, "block.resolve");
       const payloadHash = createHash("sha256").update(JSON.stringify({ blockId, resolution })).digest("hex");
-      if (idempotencyKey) { const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } }); if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); } }
+      if (idempotencyKey) { const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey }); if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); } }
       const now = new Date();
       const resolved = await tx.issueBlock.update({ where: { id: blockId }, data: { resolution, resolvedAt: now } });
       const remainingBlocks = await tx.issueBlock.findMany({ where: { issueId: block.issueId } });
@@ -464,7 +465,7 @@ export class PostgresKanbanRepository {
       if (!remainingBlocks.some((candidate) => !candidate.resolvedAt)) await tx.issue.update({ where: { id: block.issueId }, data: { blockedFromStateId: null } });
       await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId: block.issueId, actorId: actor.userId, eventType: "issue.unblocked", newValue: { blockId, resolution }, requestId: crypto.randomUUID() } });
       await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "kanban.block.resolved", aggregateType: "issue", aggregateId: block.issueId, payload: { issueId: block.issueId, blockId }, deduplicationKey: `block-resolved:${blockId}` } });
-      if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(resolved)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+      if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(resolved)) as Prisma.InputJsonValue, expiresAt: idempotencyRetentionUntil() } });
       return resolved;
     });
   }
@@ -475,11 +476,11 @@ export class PostgresKanbanRepository {
       if (issues.length !== 2) throw new KanbanError("FORBIDDEN", "Both issues must be visible in the workspace.");
       issues.forEach((issue) => assertTeamAccess(actor, actor.workspaceId, issue.teamId, "issue.write"));
       const payloadHash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
-      if (idempotencyKey) { const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } }); if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); } }
+      if (idempotencyKey) { const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey }); if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); } }
       const relationship = await tx.issueRelationship.create({ data: { workspaceId: actor.workspaceId, sourceId: input.sourceId, targetId: input.targetId, type: input.type, createdBy: actor.userId } });
       await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId: input.sourceId, actorId: actor.userId, eventType: "issue.relationship.created", newValue: { relationshipId: relationship.id, targetId: input.targetId, type: input.type }, requestId: crypto.randomUUID() } });
       await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "kanban.relationship.created", aggregateType: "issue_relationship", aggregateId: relationship.id, payload: { sourceId: input.sourceId, targetId: input.targetId, type: input.type }, deduplicationKey: `relationship-created:${relationship.id}` } });
-      if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(relationship)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+      if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(relationship)) as Prisma.InputJsonValue, expiresAt: idempotencyRetentionUntil() } });
       return relationship;
     });
   }
@@ -504,7 +505,7 @@ export class PostgresKanbanRepository {
     return prisma.$transaction(async (tx) => {
       const payloadHash = createHash("sha256").update(JSON.stringify({ parsed, scopeKey })).digest("hex");
       if (idempotencyKey) {
-        const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+        const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey });
         if (replay) {
           if (replay.payloadHash !== payloadHash) throw new KanbanError("CONFLICT", "The idempotency key was already used with a different request.");
           return JSON.parse(JSON.stringify(replay.response));
@@ -515,7 +516,7 @@ export class PostgresKanbanRepository {
         ? await tx.notificationPreference.update({ where: { id: existing.id }, data: { enabled: parsed.enabled } })
         : await tx.notificationPreference.create({ data: { workspaceId: actor.workspaceId, userId: actor.userId, scopeType: parsed.scopeType, scopeId: parsed.scopeId, scopeKey, outcome: parsed.outcome, channel: parsed.channel, enabled: parsed.enabled } });
       await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "notification.preference.updated", newValue: { preferenceId: preference.id, scopeType: parsed.scopeType, scopeId: parsed.scopeId, outcome: parsed.outcome, channel: parsed.channel, enabled: parsed.enabled }, requestId } });
-      if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(preference)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+      if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(preference)) as Prisma.InputJsonValue, expiresAt: idempotencyRetentionUntil() } });
       return preference;
     });
   }
@@ -525,14 +526,14 @@ export class PostgresKanbanRepository {
     return prisma.$transaction(async (tx) => {
       const payloadHash = createHash("sha256").update(JSON.stringify({ id })).digest("hex");
       if (idempotencyKey) {
-        const replay = await tx.idempotencyKey.findUnique({ where: { workspaceId_actorId_keyHash: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey } } });
+        const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey });
         if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); }
       }
       const notification = await tx.kanbanNotification.findFirst({ where: { id, workspaceId: actor.workspaceId, OR: [{ recipientId: actor.userId }, { recipientId: null }, { teamId: { in: actor.role === "admin" ? undefined : actor.teamIds } }] } });
       if (!notification) throw Object.assign(new Error("Notification was not found."), { code: "NOT_FOUND" });
       const updated = notification.readAt ? notification : await tx.kanbanNotification.update({ where: { id }, data: { readAt: new Date() } });
       if (!notification.readAt) await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "kanban.notification.read", newValue: { notificationId: id }, requestId: crypto.randomUUID() } });
-      if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(updated)) as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 86_400_000) } });
+      if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(updated)) as Prisma.InputJsonValue, expiresAt: idempotencyRetentionUntil() } });
       return updated;
     });
   }
