@@ -36,6 +36,18 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000). The product shell runs with representative demo data when `KANBAN_PERSISTENCE_MODE=demo`. Configure Supabase, set `KANBAN_PERSISTENCE_MODE=postgres`, and provide the server-only values from `.env.example` for authenticated persistent operation.
 
+## Service lifecycle
+
+For convenience, the shell scripts in `scripts/` manage the full local service:
+
+```bash
+scripts/install.sh  # install dependencies, create .env.local, generate Prisma
+scripts/start.sh    # start web and worker in the background
+scripts/stop.sh     # stop web and worker
+```
+
+Logs and PID files are written to `/tmp/curve-web.*` and `/tmp/curve-worker.*`. Set `CURVE_PID_DIR` to change the directory.
+
 ## Validate
 
 ```bash
