@@ -97,6 +97,7 @@ export interface Initiative {
   owner: Person;
   startDate: string;
   targetDate: string;
+  progressMode: "manual" | "automatic";
   progress: number;
   projectIds: string[];
 }

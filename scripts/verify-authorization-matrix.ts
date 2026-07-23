@@ -16,6 +16,7 @@ const MCP_POLICIES: Record<string, Omit<MatrixRow, "operation">> = {
   get_issue: { authentication: "Bearer + work:read", scope: "workspace/team resource", roles: "member, manager, admin", mutationControl: "read-only", denial: "FORBIDDEN/NOT_FOUND" },
   list_my_work: { authentication: "Bearer + work:read", scope: "workspace/team + caller", roles: "member, manager, admin", mutationControl: "read-only", denial: "FORBIDDEN" },
   get_dashboard: { authentication: "Bearer + work:read", scope: "workspace/team query", roles: "member, manager, admin", mutationControl: "read-only", denial: "FORBIDDEN" },
+  get_saved_view_scope: { authentication: "Bearer + work:read", scope: "workspace/saved-view resource", roles: "member, manager, admin", mutationControl: "read-only", denial: "FORBIDDEN/NOT_FOUND" },
   get_workflow_policy: { authentication: "Bearer + work:read", scope: "workspace/workflow", roles: "member, manager, admin", mutationControl: "read-only", denial: "FORBIDDEN/NOT_FOUND" },
   get_flow_metrics: { authentication: "Bearer + work:read", scope: "workspace/team", roles: "member, manager, admin", mutationControl: "read-only", denial: "FORBIDDEN" },
   get_kanban_review: { authentication: "Bearer + work:read", scope: "workspace/team review", roles: "member, manager, admin", mutationControl: "read-only", denial: "FORBIDDEN/NOT_FOUND" },

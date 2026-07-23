@@ -451,6 +451,15 @@ Add forward-migrated entities such as `DemandItem`, `DemandSource`, `TriageDecis
 - Project/initiative rollups match related canonical records.
 - Update reads remain reproducible after later data changes because they reference a frozen snapshot.
 
+### P1.1-B completion evidence
+
+- GitHub issue `#62` implements the canonical rollup and frozen-update proof.
+- `src/modules/work/domain/rollups.ts` derives automatic project progress from authorized issue/state evidence, preserves explicit manual progress, derives initiative progress from contributing project rollups, and assigns deterministic dataset versions.
+- `src/modules/work/application/runtime.ts` uses the same rollups for project, initiative, dashboard, and detail reads. Structured project updates are created in a serializable transaction that validates manager/admin authority and active workspace owners, updates project health/version, freezes issue/milestone/risk/decision evidence, and writes activity, audit, outbox, and idempotency records atomically.
+- Browser-authored `sourceSnapshot` values are rejected by the strict shared Zod contract. OpenAPI publishes the update input, frozen snapshot, rollup, staleness, and operating-detail response schemas from those shared definitions.
+- Project detail exposes progress source, completed/total/blocked counts, issue drill-through, dataset identity, update freshness, and frozen update evidence. Initiative detail exposes its progress source, at-risk project count, contributing project evidence, and direct project drill-through.
+- Domain, demo runtime, mocked Postgres transaction, authorization, contract, browser, reload-persistence, and WCAG A/AA tests verify deterministic rollups, cross-scope denial, frozen-snapshot reproducibility, source-change staleness, and accessible operating pages.
+
 ### Slice P1.1-C — Customer evidence and contextual insights
 
 **Implementation steps**

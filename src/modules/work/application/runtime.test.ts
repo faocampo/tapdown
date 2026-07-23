@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
+import { initiativeOperatingDetailSchema, projectOperatingDetailSchema, projectUpdateRecordSchema } from "./rollup-schemas";
 import { workRuntime } from "./runtime";
 
 const actor: TransitionActor = { userId: "u1", workspaceId: "workspace-curve", role: "admin", teamIds: ["team-web", "team-api"] };
@@ -151,6 +152,84 @@ describe("work runtime", () => {
     expect(initiatives.records.map((initiative) => initiative.id)).toEqual(["i1"]);
     await expect(workRuntime.listProjects(actor, { pageSize: 1, after: "invalid" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
     await expect(workRuntime.listInitiatives(actor, { pageSize: 1, after: projects.nextCursor ?? undefined })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  });
+
+  it("derives project and initiative progress from canonical evidence", async () => {
+    const projectPage = await workRuntime.listProjects(actor, { pageSize: 100 });
+    const project = projectPage.records.find((candidate) => candidate.id === "p1");
+    expect(project?.rollup).toMatchObject({
+      projectId: "p1",
+      progressSource: "issues",
+      totalIssues: expect.any(Number),
+      completedIssues: expect.any(Number),
+      blockedIssues: expect.any(Number),
+      datasetVersion: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(project?.progress).toBe(project?.rollup.progress);
+
+    const initiative = await workRuntime.getInitiative(actor, "i1");
+    expect(initiative.progress).toBe(initiative.rollup.progress);
+    expect(initiative.rollup.projectIds).toEqual(initiative.projects.map((project) => project.id).sort());
+    expect(initiative.rollup.projects.every((evidence) => /^[a-f0-9]{64}$/.test(evidence.datasetVersion))).toBe(true);
+  });
+
+  it("freezes server-authoritative project update evidence and detects later source changes", async () => {
+    const project = await workRuntime.createProject(actor, {
+      teamId: "team-web",
+      workflowId: "wf-development",
+      name: "Snapshot project",
+    }, "snapshot-project-create");
+    const issue = await workRuntime.createIssue(actor, {
+      workspaceId: actor.workspaceId,
+      teamId: "team-web",
+      projectId: project.id,
+      title: "Snapshot evidence",
+      description: "",
+      priority: "none",
+      assigneeIds: [],
+      labelIds: [],
+    }, "snapshot-issue-create", "snapshot-request");
+
+    const update = await workRuntime.createProjectUpdate(actor, project.id, {
+      health: "at_risk",
+      changeSummary: "Delivery risk changed.",
+      confidence: 65,
+      decisionsNeeded: ["Choose a mitigation"],
+      ownerIds: [],
+    }, "snapshot-update-create");
+    const frozen = JSON.stringify(update.sourceSnapshot);
+    expect(update).toMatchObject({
+      projectId: project.id,
+      healthTransition: { from: "on_track", to: "at_risk" },
+      sourceSnapshot: {
+        schemaVersion: 1,
+        project: { id: project.id, version: 2, health: "at_risk" },
+        rollup: { projectId: project.id, totalIssues: 1 },
+      },
+    });
+
+    await workRuntime.updateIssue(actor, issue.id, { title: "Changed after publication" }, issue.version ?? 1, "snapshot-issue-change");
+    const detail = await workRuntime.getProject(actor, project.id);
+    expect(JSON.stringify(detail.latestUpdate?.sourceSnapshot)).toBe(frozen);
+    expect(detail.updateStaleness).toMatchObject({ status: "stale", reasons: ["source_changed"] });
+    expect(detail.currentSnapshotVersion).not.toBe(update.sourceSnapshot.datasetVersion);
+    expect(() => projectUpdateRecordSchema.parse(JSON.parse(JSON.stringify(update)))).not.toThrow();
+    expect(() => projectOperatingDetailSchema.parse(JSON.parse(JSON.stringify(detail)))).not.toThrow();
+  });
+
+  it("returns initiative detail that satisfies the published operating contract", async () => {
+    const detail = await workRuntime.getInitiative(actor, "i1");
+    expect(() => initiativeOperatingDetailSchema.parse(JSON.parse(JSON.stringify(detail)))).not.toThrow();
+  });
+
+  it("requires project management authority to publish an update", async () => {
+    await expect(workRuntime.createProjectUpdate({ ...actor, role: "member" }, "p1", {
+      health: "on_track",
+      changeSummary: "Unauthorized update",
+      confidence: 50,
+      decisionsNeeded: [],
+      ownerIds: [],
+    }, "member-project-update")).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 
   it("rejects implicit fixture mode in production", async () => {

@@ -53,9 +53,9 @@ export const projects: Project[] = [
 ];
 
 export const initiatives: Initiative[] = [
-  { id: "i1", name: "Frictionless planning", summary: "Make daily planning feel instant across every team.", state: "active", owner: people[0], startDate: "2026-07-01", targetDate: "2026-09-12", progress: 52, projectIds: ["p1", "p2"] },
-  { id: "i2", name: "Curve everywhere", summary: "Bring consistent delivery context to every platform.", state: "active", owner: people[3], startDate: "2026-06-15", targetDate: "2026-09-20", progress: 54, projectIds: ["p3"] },
-  { id: "i3", name: "Intelligent operations", summary: "Connect delivery signals and turn them into decisions.", state: "active", owner: people[4], startDate: "2026-06-20", targetDate: "2026-10-30", progress: 27, projectIds: ["p4", "p5"] },
+  { id: "i1", name: "Frictionless planning", summary: "Make daily planning feel instant across every team.", state: "active", owner: people[0], startDate: "2026-07-01", targetDate: "2026-09-12", progressMode: "automatic", progress: 52, projectIds: ["p1", "p2"] },
+  { id: "i2", name: "Curve everywhere", summary: "Bring consistent delivery context to every platform.", state: "active", owner: people[3], startDate: "2026-06-15", targetDate: "2026-09-20", progressMode: "automatic", progress: 54, projectIds: ["p3"] },
+  { id: "i3", name: "Intelligent operations", summary: "Connect delivery signals and turn them into decisions.", state: "active", owner: people[4], startDate: "2026-06-20", targetDate: "2026-10-30", progressMode: "automatic", progress: 27, projectIds: ["p4", "p5"] },
 ];
 
 const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();

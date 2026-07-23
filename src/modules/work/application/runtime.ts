@@ -5,7 +5,15 @@ import { assertAuthorized, assertTeamAccess, effectiveTeamRole } from "@/lib/aut
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 import { consolidateDailyMetrics } from "@/modules/kanban/domain/metrics";
 import type { Initiative, Issue, Person, Project } from "../domain/types";
-import type { InitiativeListQueryInput, IssueCreateInput, ProjectListQueryInput, WorkspaceSearchQueryInput } from "./schemas";
+import {
+  buildInitiativeRollup,
+  buildProjectRollup,
+  buildProjectUpdateSourceSnapshot,
+  evaluateProjectUpdateStaleness,
+  type ProjectIssueEvidence,
+  type ProjectRollup,
+} from "../domain/rollups";
+import type { InitiativeListQueryInput, IssueCreateInput, ProjectListQueryInput, ProjectUpdateInput, WorkspaceSearchQueryInput } from "./schemas";
 import { compareFilterRecords, matchesFilter, type FilterAst } from "./filter";
 import { compileInitiativeFilter, compileIssueFilter, compileIssueOrder, compileProjectFilter } from "./query-compiler";
 import { findValidIdempotencyReplay, idempotencyRetentionUntil } from "@/lib/idempotency";
@@ -79,6 +87,37 @@ function mapComment(comment: { id: string; author: { id: string; displayName: st
 type CanonicalProject = Project & { version: number; updatedAt: string };
 type CanonicalInitiative = Initiative & { version: number; updatedAt: string };
 
+function isoTimestamp(value: Date | string | undefined) {
+  if (!value) return new Date(0).toISOString();
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function issueEvidence(
+  issue: {
+    id: string;
+    stateId: string;
+    version?: number;
+    updatedAt?: Date | string;
+    blockedFromStateId?: string | null;
+    blockedReason?: string;
+    state?: { category: string };
+  },
+  stateCategory?: string,
+): ProjectIssueEvidence {
+  return {
+    id: issue.id,
+    stateId: issue.stateId,
+    stateCategory: issue.state?.category ?? stateCategory ?? "unstarted",
+    blocked: Boolean(issue.blockedFromStateId || issue.blockedReason),
+    version: issue.version ?? 1,
+    updatedAt: isoTimestamp(issue.updatedAt),
+  };
+}
+
+function withProjectRollup(project: CanonicalProject, rollup: ProjectRollup) {
+  return { ...project, progress: rollup.progress, rollup };
+}
+
 function mapProject(row: ProjectSummaryRow): CanonicalProject {
   return {
     id: row.id,
@@ -108,6 +147,7 @@ function mapInitiative(row: InitiativeSummaryRow): CanonicalInitiative {
     owner: unassignedPerson,
     startDate: row.startDate?.toISOString().slice(0, 10) ?? "",
     targetDate: row.targetDate?.toISOString().slice(0, 10) ?? "",
+    progressMode: row.progressMode,
     progress: row.progressMode === "manual" ? row.manualProgress ?? 0 : row.computedProgress,
     projectIds: row.projects.map((project) => project.id),
     updatedAt: row.updatedAt.toISOString(),
@@ -212,6 +252,20 @@ async function demoVisibleIssues(actor: TransitionActor) {
 
 type DemoLifecycleRecord = { archivedAt?: string; version?: number; updatedAt?: string };
 const isDemoActive = (record: object) => !(record as DemoLifecycleRecord).archivedAt;
+const demoProjectUpdates: Array<{
+  id: string;
+  workspaceId: string;
+  projectId: string;
+  sourceSnapshot: ReturnType<typeof buildProjectUpdateSourceSnapshot>;
+  health: string;
+  changeSummary: string;
+  confidence: number;
+  decisionsNeeded: string[];
+  ownerIds: string[];
+  followUpAt?: string;
+  createdBy: string;
+  createdAt: string;
+}> = [];
 
 export interface IssueListResult { records: Issue[]; nextCursor: string | null }
 
@@ -232,12 +286,21 @@ export const workRuntime = {
     const cursor = decodeWorkListCursor(input.after, "project");
     if (filter) compileProjectFilter(actor, filter);
     if (!isPostgresMode()) {
-      const { projects } = await getDemoState();
+      const { projects, issues, workflow } = await getDemoState();
+      const stateCategories = new Map(workflow.states.map((state) => [state.id, state.category]));
       const visible = projects
         .filter((project) => isDemoActive(project) && (actor.role === "admin" || actor.teamIds.includes(project.teamId)) && (!filter || matchesFilter(project as unknown as Record<string, unknown>, filter)))
         .sort((left, right) => demoUpdatedAt(right).getTime() - demoUpdatedAt(left).getTime() || right.id.localeCompare(left.id));
       const page = (cursor ? visible.filter((project) => isAfterWorkCursor(project, cursor)) : visible).slice(0, input.pageSize + 1);
-      const records = page.slice(0, input.pageSize);
+      const records = page.slice(0, input.pageSize).map((project) => withProjectRollup(
+        { ...project, version: (project as Project & DemoLifecycleRecord).version ?? 1, updatedAt: demoUpdatedAt(project).toISOString() },
+        buildProjectRollup({
+          projectId: project.id,
+          progressMode: project.progressMode,
+          manualProgress: project.progress,
+          issues: issues.filter((issue) => issue.projectId === project.id).map((issue) => issueEvidence(issue, stateCategories.get(issue.stateId))),
+        }),
+      ));
       const last = records.at(-1);
       return {
         records,
@@ -246,13 +309,27 @@ export const workRuntime = {
           : null,
       };
     }
-    const repository = createWorkRepository(getPrisma());
+    const prisma = getPrisma();
+    const repository = createWorkRepository(prisma);
     const rows = await repository.listProjects({
       where: filter ? compileProjectFilter(actor, filter) : { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) },
       take: input.pageSize,
       cursor,
     });
-    const records = rows.slice(0, input.pageSize).map(mapProject);
+    const pageRows = rows.slice(0, input.pageSize);
+    const issueRows = pageRows.length ? await prisma.issue.findMany({
+      where: { workspaceId: actor.workspaceId, archivedAt: null, projectId: { in: pageRows.map(({ id }) => id) }, ...visibleTeamWhere(actor) },
+      select: { id: true, projectId: true, stateId: true, version: true, updatedAt: true, blockedFromStateId: true, state: { select: { category: true } } },
+    }) : [];
+    const records = pageRows.map((row) => withProjectRollup(
+      mapProject(row),
+      buildProjectRollup({
+        projectId: row.id,
+        progressMode: row.progressMode,
+        manualProgress: row.manualProgress,
+        issues: issueRows.filter((issue) => issue.projectId === row.id).map((issue) => issueEvidence(issue)),
+      }),
+    ));
     const last = rows.at(Math.min(input.pageSize, rows.length) - 1);
     return {
       records,
@@ -267,13 +344,36 @@ export const workRuntime = {
     const cursor = decodeWorkListCursor(input.after, "initiative");
     if (filter) compileInitiativeFilter(actor, filter);
     if (!isPostgresMode()) {
-      const { initiatives, projects } = await getDemoState();
-      const visibleProjectIds = new Set(projects.filter((project) => isDemoActive(project) && (actor.role === "admin" || actor.teamIds.includes(project.teamId))).map((project) => project.id));
+      const { initiatives, projects, issues, workflow } = await getDemoState();
+      const visibleProjects = projects.filter((project) => isDemoActive(project) && (actor.role === "admin" || actor.teamIds.includes(project.teamId)));
+      const visibleProjectIds = new Set(visibleProjects.map((project) => project.id));
+      const stateCategories = new Map(workflow.states.map((state) => [state.id, state.category]));
       const visible = initiatives
         .filter((initiative) => isDemoActive(initiative) && (actor.role === "admin" || initiative.projectIds.some((id) => visibleProjectIds.has(id))) && (!filter || matchesFilter(initiative as unknown as Record<string, unknown>, filter)))
         .sort((left, right) => demoUpdatedAt(right).getTime() - demoUpdatedAt(left).getTime() || right.id.localeCompare(left.id));
       const page = (cursor ? visible.filter((initiative) => isAfterWorkCursor(initiative, cursor)) : visible).slice(0, input.pageSize + 1);
-      const records = page.slice(0, input.pageSize);
+      const records = page.slice(0, input.pageSize).map((initiative) => {
+        const projectEvidence = visibleProjects.filter((project) => project.initiativeId === initiative.id).map((project) => ({
+          id: project.id,
+          version: (project as Project & DemoLifecycleRecord).version ?? 1,
+          updatedAt: demoUpdatedAt(project).toISOString(),
+          state: project.state,
+          health: project.health,
+          rollup: buildProjectRollup({
+            projectId: project.id,
+            progressMode: project.progressMode,
+            manualProgress: project.progress,
+            issues: issues.filter((issue) => issue.projectId === project.id).map((issue) => issueEvidence(issue, stateCategories.get(issue.stateId))),
+          }),
+        }));
+        const rollup = buildInitiativeRollup({
+          initiativeId: initiative.id,
+          progressMode: initiative.progressMode,
+          manualProgress: initiative.progress,
+          projects: projectEvidence,
+        });
+        return { ...initiative, version: (initiative as Initiative & DemoLifecycleRecord).version ?? 1, updatedAt: demoUpdatedAt(initiative).toISOString(), progress: rollup.progress, rollup };
+      });
       const last = records.at(-1);
       return {
         records,
@@ -282,7 +382,8 @@ export const workRuntime = {
           : null,
       };
     }
-    const repository = createWorkRepository(getPrisma());
+    const prisma = getPrisma();
+    const repository = createWorkRepository(prisma);
     const projectWhere: Prisma.ProjectWhereInput = { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) };
     const rows = await repository.listInitiatives({
       where: filter ? compileInitiativeFilter(actor, filter) : visibleInitiativeWhere(actor),
@@ -290,7 +391,39 @@ export const workRuntime = {
       take: input.pageSize,
       cursor,
     });
-    const records = rows.slice(0, input.pageSize).map(mapInitiative);
+    const pageRows = rows.slice(0, input.pageSize);
+    const projectRows = pageRows.length ? await prisma.project.findMany({
+      where: { workspaceId: actor.workspaceId, archivedAt: null, initiativeId: { in: pageRows.map(({ id }) => id) }, ...visibleTeamWhere(actor) },
+      select: {
+        ...projectSummarySelect,
+        issues: {
+          where: { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) },
+          select: { id: true, stateId: true, version: true, updatedAt: true, blockedFromStateId: true, state: { select: { category: true } } },
+        },
+      },
+    }) : [];
+    const records = pageRows.map((row) => {
+      const projects = projectRows.filter((project) => project.initiativeId === row.id).map((project) => ({
+        id: project.id,
+        version: project.version,
+        updatedAt: project.updatedAt.toISOString(),
+        state: project.state,
+        health: project.health,
+        rollup: buildProjectRollup({
+          projectId: project.id,
+          progressMode: project.progressMode,
+          manualProgress: project.manualProgress,
+          issues: project.issues.map((issue) => issueEvidence(issue)),
+        }),
+      }));
+      const rollup = buildInitiativeRollup({
+        initiativeId: row.id,
+        progressMode: row.progressMode,
+        manualProgress: row.manualProgress,
+        projects,
+      });
+      return { ...mapInitiative(row), progress: rollup.progress, rollup };
+    });
     const last = rows.at(Math.min(input.pageSize, rows.length) - 1);
     return {
       records,
@@ -553,12 +686,51 @@ export const workRuntime = {
           ? compareFilterRecords(left as unknown as Record<string, unknown>, right as unknown as Record<string, unknown>, filter)
           : 0);
       const openByState = visible.reduce<Record<string, number>>((groups, issue) => ({ ...groups, [issue.stateId]: (groups[issue.stateId] ?? 0) + 1 }), {});
-      const { projects, initiatives } = await getDemoState();
+      const { projects, initiatives, workflow } = await getDemoState();
       const scopedProjectIds = new Set(visible.flatMap((issue) => issue.projectId ? [issue.projectId] : []));
       const visibleProjects = projects.filter((project) => isDemoActive(project) && (actor.role === "admin" || actor.teamIds.includes(project.teamId)) && (!filter || scopedProjectIds.has(project.id)));
       const visibleProjectIds = new Set(visibleProjects.map((project) => project.id));
       const visibleInitiatives = initiatives.filter((initiative) => isDemoActive(initiative) && (actor.role === "admin" || initiative.projectIds.some((projectId) => visibleProjectIds.has(projectId))));
-      return { openByState, issueIds: visible.map(({ id }) => id), total: visible.length, blockedCount: visible.filter((issue) => issue.blockedReason).length, completedCount: visible.filter((issue) => issue.stateId === "dev-done").length, projects: visibleProjects.map(({ id, name, progress, health }) => ({ id, name, progress, health })), initiatives: visibleInitiatives.map(({ id, name, progress }) => ({ id, name, progress })), flow: { wip: 0, throughput: 0, previousThroughput: 0, daily: [], dataQuality: "unavailable" as const } };
+      const allVisibleIssues = await demoVisibleIssues(actor);
+      const stateCategories = new Map(workflow.states.map((state) => [state.id, state.category]));
+      const projectEvidence = visibleProjects.map((project) => {
+        const rollup = buildProjectRollup({
+          projectId: project.id,
+          progressMode: project.progressMode,
+          manualProgress: project.progress,
+          issues: allVisibleIssues.filter((issue) => issue.projectId === project.id).map((issue) => issueEvidence(issue, stateCategories.get(issue.stateId))),
+        });
+        return {
+          project,
+          rollup,
+          initiativeEvidence: {
+            id: project.id,
+            version: (project as Project & DemoLifecycleRecord).version ?? 1,
+            updatedAt: demoUpdatedAt(project).toISOString(),
+            state: project.state,
+            health: project.health,
+            rollup,
+          },
+        };
+      });
+      return {
+        openByState,
+        issueIds: visible.map(({ id }) => id),
+        total: visible.length,
+        blockedCount: visible.filter((issue) => issue.blockedReason).length,
+        completedCount: visible.filter((issue) => stateCategories.get(issue.stateId) === "completed").length,
+        projects: projectEvidence.map(({ project, rollup }) => ({ id: project.id, name: project.name, progress: rollup.progress, health: project.health, rollup })),
+        initiatives: visibleInitiatives.map((initiative) => {
+          const rollup = buildInitiativeRollup({
+            initiativeId: initiative.id,
+            progressMode: initiative.progressMode,
+            manualProgress: initiative.progress,
+            projects: projectEvidence.filter(({ project }) => project.initiativeId === initiative.id).map(({ initiativeEvidence }) => initiativeEvidence),
+          });
+          return { id: initiative.id, name: initiative.name, progress: rollup.progress, rollup };
+        }),
+        flow: { wip: 0, throughput: 0, previousThroughput: 0, daily: [], dataQuality: "unavailable" as const },
+      };
     }
     const prisma = getPrisma();
     const where: Prisma.IssueWhereInput = filter ? compileIssueFilter(actor, filter) : { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) };
@@ -571,21 +743,109 @@ export const workRuntime = {
       prisma.issue.findMany({ where, orderBy: filter ? compileIssueOrder(filter) : [{ updatedAt: "desc" }, { id: "desc" }], select: { id: true } }),
       prisma.issue.count({ where: { ...where, blockedFromStateId: { not: null } } }),
       prisma.issue.count({ where: { ...where, state: { category: "completed" } } }),
-      prisma.project.findMany({ where: { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor), ...(filter ? { issues: { some: where } } : {}) }, select: { id: true, initiativeId: true, name: true, computedProgress: true, manualProgress: true, health: true, progressMode: true } }),
+      prisma.project.findMany({
+        where: { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor), ...(filter ? { issues: { some: where } } : {}) },
+        select: {
+          ...projectSummarySelect,
+          issues: {
+            where: { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) },
+            select: { id: true, stateId: true, version: true, updatedAt: true, blockedFromStateId: true, state: { select: { category: true } } },
+          },
+        },
+      }),
       prisma.issue.count({ where: { ...where, committedAt: { not: null }, deliveredAt: null, state: { category: { not: "cancelled" } } } }),
       prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, teamId: { in: teamIds }, ...(filter ? { issue: where } : {}), deliveredAt: { gte: from, lte: new Date() }, cancelledAt: null, dataQuality: "exact" } }),
       prisma.issueFlowRun.count({ where: { workspaceId: actor.workspaceId, teamId: { in: teamIds }, ...(filter ? { issue: where } : {}), deliveredAt: { gte: previousFrom, lt: from }, cancelledAt: null, dataQuality: "exact" } }),
     ]);
     const initiativeIds = projects.flatMap((project) => project.initiativeId ? [project.initiativeId] : []);
-    const initiatives = await prisma.initiative.findMany({ where: filter ? { ...visibleInitiativeWhere(actor), id: { in: initiativeIds } } : visibleInitiativeWhere(actor), select: { id: true, name: true, computedProgress: true, manualProgress: true, progressMode: true } });
+    const initiatives = await prisma.initiative.findMany({ where: filter ? { ...visibleInitiativeWhere(actor), id: { in: initiativeIds } } : visibleInitiativeWhere(actor), select: initiativeSummarySelect });
+    const projectEvidence = projects.map((project) => {
+      const rollup = buildProjectRollup({
+        projectId: project.id,
+        progressMode: project.progressMode,
+        manualProgress: project.manualProgress,
+        issues: project.issues.map((issue) => issueEvidence(issue)),
+      });
+      return {
+        project,
+        rollup,
+        initiativeEvidence: {
+          id: project.id,
+          version: project.version,
+          updatedAt: project.updatedAt.toISOString(),
+          state: project.state,
+          health: project.health,
+          rollup,
+        },
+      };
+    });
     const dailyRows = filter ? [] : await prisma.kanbanMetricDaily.findMany({ where: { workspaceId: actor.workspaceId, teamId: { in: teamIds }, reportingDate: { gte: from } }, select: { teamId: true, workflowId: true, reportingDate: true, stateId: true, classOfService: true, endOfDayWip: true, arrivals: true, commitments: true, deliveries: true, cancellations: true, blockedItems: true, accumulatedBlockedSeconds: true, dataQuality: true, lastObservedAt: true }, orderBy: [{ reportingDate: "asc" }, { teamId: "asc" }, { stateId: "asc" }, { classOfService: "asc" }, { lastObservedAt: "asc" }] });
     const daily = consolidateDailyMetrics(dailyRows);
     const dataQuality = dailyRows.some((row) => row.dataQuality === "unavailable") ? "unavailable" as const : dailyRows.some((row) => row.dataQuality === "estimated") ? "estimated" as const : dailyRows.length ? "exact" as const : "unavailable" as const;
-    return { openByState: Object.fromEntries(groups.map((group) => [group.stateId, group._count._all])), issueIds: issueIdentity.map(({ id }) => id), total: issueIdentity.length, blockedCount, completedCount, projects: projects.map((project) => ({ id: project.id, name: project.name, progress: project.progressMode === "manual" ? project.manualProgress ?? 0 : project.computedProgress, health: project.health })), initiatives: initiatives.map((initiative) => ({ id: initiative.id, name: initiative.name, progress: initiative.progressMode === "manual" ? initiative.manualProgress ?? 0 : initiative.computedProgress })), flow: { wip: currentWip, throughput, previousThroughput, daily: daily.map((metric) => ({ date: metric.date, wip: metric.wip, arrivals: metric.arrivals, commitments: metric.commitments, deliveries: metric.deliveries, cancellations: metric.cancellations, blockedItems: metric.blockedItems, blockedSeconds: metric.blockedSeconds })), dataQuality } };
+    return {
+      openByState: Object.fromEntries(groups.map((group) => [group.stateId, group._count._all])),
+      issueIds: issueIdentity.map(({ id }) => id),
+      total: issueIdentity.length,
+      blockedCount,
+      completedCount,
+      projects: projectEvidence.map(({ project, rollup }) => ({ id: project.id, name: project.name, progress: rollup.progress, health: project.health, rollup })),
+      initiatives: initiatives.map((initiative) => {
+        const rollup = buildInitiativeRollup({
+          initiativeId: initiative.id,
+          progressMode: initiative.progressMode,
+          manualProgress: initiative.manualProgress,
+          projects: projectEvidence.filter(({ project }) => project.initiativeId === initiative.id).map(({ initiativeEvidence }) => initiativeEvidence),
+        });
+        return { id: initiative.id, name: initiative.name, progress: rollup.progress, rollup };
+      }),
+      flow: { wip: currentWip, throughput, previousThroughput, daily: daily.map((metric) => ({ date: metric.date, wip: metric.wip, arrivals: metric.arrivals, commitments: metric.commitments, deliveries: metric.deliveries, cancellations: metric.cancellations, blockedItems: metric.blockedItems, blockedSeconds: metric.blockedSeconds })), dataQuality },
+    };
   },
 
   async getProject(actor: TransitionActor, id: string) {
-    if (!isPostgresMode()) { const { projects } = await getDemoState(); const project = projects.find((candidate) => candidate.id === id && isDemoActive(candidate) && (actor.role === "admin" || actor.teamIds.includes(candidate.teamId))); if (!project) throw Object.assign(new Error("Project was not found."), { code: "NOT_FOUND" }); return { ...project, issues: (await demoVisibleIssues(actor)).filter((issue) => issue.projectId === id) }; }
+    if (!isPostgresMode()) {
+      const { projects, workflow } = await getDemoState();
+      const project = projects.find((candidate) => candidate.id === id && isDemoActive(candidate) && (actor.role === "admin" || actor.teamIds.includes(candidate.teamId)));
+      if (!project) throw Object.assign(new Error("Project was not found."), { code: "NOT_FOUND" });
+      const issues = (await demoVisibleIssues(actor)).filter((issue) => issue.projectId === id);
+      const stateCategories = new Map(workflow.states.map((state) => [state.id, state.category]));
+      const rollup = buildProjectRollup({
+        projectId: project.id,
+        progressMode: project.progressMode,
+        manualProgress: project.progress,
+        issues: issues.map((issue) => issueEvidence(issue, stateCategories.get(issue.stateId))),
+      });
+      const currentSnapshot = buildProjectUpdateSourceSnapshot({
+        capturedAt: new Date().toISOString(),
+        project: {
+          id: project.id,
+          version: (project as Project & DemoLifecycleRecord).version ?? 1,
+          state: project.state,
+          health: project.health,
+          updatedAt: demoUpdatedAt(project).toISOString(),
+        },
+        rollup,
+        milestones: [],
+        risks: [],
+        decisions: [],
+      });
+      const updates = demoProjectUpdates.filter((update) => update.workspaceId === actor.workspaceId && update.projectId === project.id).sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+      return {
+        ...project,
+        version: (project as Project & DemoLifecycleRecord).version ?? 1,
+        updatedAt: demoUpdatedAt(project).toISOString(),
+        progress: rollup.progress,
+        rollup,
+        currentSnapshotVersion: currentSnapshot.datasetVersion,
+        updateStaleness: evaluateProjectUpdateStaleness(updates[0], currentSnapshot.datasetVersion),
+        latestUpdate: updates[0] ?? null,
+        updates,
+        milestones: [],
+        risks: [],
+        decisions: [],
+        issues,
+      };
+    }
     const prisma = getPrisma();
     const project = await createWorkRepository(prisma).findProject(
       { id, workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) },
@@ -593,8 +853,33 @@ export const workRuntime = {
     );
     if (!project) throw Object.assign(new Error("Project was not found."), { code: "NOT_FOUND" });
     const [milestones, risks, decisions, updates] = await Promise.all([prisma.projectMilestone.findMany({ where: { projectId: id, workspaceId: actor.workspaceId }, orderBy: { targetDate: "asc" } }), prisma.projectRisk.findMany({ where: { projectId: id, workspaceId: actor.workspaceId }, orderBy: { createdAt: "desc" } }), prisma.projectDecision.findMany({ where: { projectId: id, workspaceId: actor.workspaceId }, orderBy: { createdAt: "desc" } }), prisma.projectUpdate.findMany({ where: { projectId: id, workspaceId: actor.workspaceId }, orderBy: { createdAt: "desc" }, take: 20 })]);
+    const rollup = buildProjectRollup({
+      projectId: project.id,
+      progressMode: project.progressMode,
+      manualProgress: project.manualProgress,
+      issues: project.issues.map((issue) => issueEvidence(issue)),
+    });
+    const currentSnapshot = buildProjectUpdateSourceSnapshot({
+      capturedAt: new Date().toISOString(),
+      project: {
+        id: project.id,
+        version: project.version,
+        state: project.state,
+        health: project.health,
+        updatedAt: project.updatedAt.toISOString(),
+      },
+      rollup,
+      milestones: milestones as unknown as Array<Record<string, unknown>>,
+      risks: risks as unknown as Array<Record<string, unknown>>,
+      decisions: decisions as unknown as Array<Record<string, unknown>>,
+    });
     return {
       ...mapProject(project),
+      progress: rollup.progress,
+      rollup,
+      currentSnapshotVersion: currentSnapshot.datasetVersion,
+      updateStaleness: evaluateProjectUpdateStaleness(updates[0] ? { ...updates[0], createdAt: updates[0].createdAt } : null, currentSnapshot.datasetVersion),
+      latestUpdate: updates[0] ?? null,
       description: textFromJson(project.description),
       createdAt: project.createdAt.toISOString(),
       team: project.team,
@@ -652,7 +937,7 @@ export const workRuntime = {
     });
   },
 
-  async updateProject(actor: TransitionActor, id: string, version: number, patch: { name?: string; description?: string; state?: string; health?: string; targetDate?: string | null; manualProgress?: number | null; archived?: boolean }, requestId: string, idempotencyKey?: string) {
+  async updateProject(actor: TransitionActor, id: string, version: number, patch: { name?: string; description?: string; state?: string; health?: string; targetDate?: string | null; progressMode?: "manual" | "automatic"; manualProgress?: number | null; archived?: boolean }, requestId: string, idempotencyKey?: string) {
     if (!isPostgresMode()) {
       const { projects } = await getDemoState();
       const project = projects.find((candidate) => candidate.id === id && (actor.role === "admin" || actor.teamIds.includes(candidate.teamId)));
@@ -667,6 +952,7 @@ export const workRuntime = {
       if (patch.state) project.state = patch.state as typeof project.state;
       if (patch.health) project.health = patch.health as typeof project.health;
       if (patch.targetDate !== undefined) project.targetDate = patch.targetDate ?? "";
+      if (patch.progressMode !== undefined) project.progressMode = patch.progressMode;
       if (patch.manualProgress !== undefined) project.progress = patch.manualProgress ?? project.progress;
       if (patch.archived !== undefined) versioned.archivedAt = patch.archived ? new Date().toISOString() : undefined;
       versioned.version = version + 1;
@@ -691,7 +977,7 @@ export const workRuntime = {
       if (current.version !== version) throw Object.assign(new Error("The project changed after this request was prepared."), { code: "CONFLICT", details: { expectedVersion: version, currentVersion: current.version } });
       const row = await tx.project.update({
         where: { id },
-        data: { name: patch.name, description: patch.description === undefined ? undefined : { text: patch.description }, state: patch.state, health: patch.health, targetDate: patch.targetDate === undefined ? undefined : patch.targetDate ? new Date(patch.targetDate) : null, manualProgress: patch.manualProgress, archivedAt: patch.archived === undefined ? undefined : patch.archived ? new Date() : null, version: { increment: 1 } },
+        data: { name: patch.name, description: patch.description === undefined ? undefined : { text: patch.description }, state: patch.state, health: patch.health, targetDate: patch.targetDate === undefined ? undefined : patch.targetDate ? new Date(patch.targetDate) : null, progressMode: patch.progressMode, manualProgress: patch.manualProgress, archivedAt: patch.archived === undefined ? undefined : patch.archived ? new Date() : null, version: { increment: 1 } },
         select: projectSummarySelect,
       });
       const updated = mapProject(row);
@@ -706,11 +992,42 @@ export const workRuntime = {
 
   async getInitiative(actor: TransitionActor, id: string) {
     if (!isPostgresMode()) {
-      const { initiatives, projects } = await getDemoState();
+      const { initiatives, projects, issues, workflow } = await getDemoState();
       const visibleProjects = projects.filter((project) => isDemoActive(project) && project.initiativeId === id && (actor.role === "admin" || actor.teamIds.includes(project.teamId)));
       const initiative = initiatives.find((candidate) => candidate.id === id && isDemoActive(candidate) && (actor.role === "admin" || visibleProjects.length > 0));
       if (!initiative) throw Object.assign(new Error("Initiative was not found."), { code: "NOT_FOUND" });
-      return { ...initiative, projects: visibleProjects };
+      const stateCategories = new Map(workflow.states.map((state) => [state.id, state.category]));
+      const projectDetails = visibleProjects.map((project) => {
+        const projectIssues = issues.filter((issue) => issue.projectId === project.id && (actor.role === "admin" || actor.teamIds.includes(issue.teamId)));
+        const rollup = buildProjectRollup({
+          projectId: project.id,
+          progressMode: project.progressMode,
+          manualProgress: project.progress,
+          issues: projectIssues.map((issue) => issueEvidence(issue, stateCategories.get(issue.stateId))),
+        });
+        return { ...project, progress: rollup.progress, rollup, issues: projectIssues };
+      });
+      const rollup = buildInitiativeRollup({
+        initiativeId: initiative.id,
+        progressMode: initiative.progressMode,
+        manualProgress: initiative.progress,
+        projects: projectDetails.map((project) => ({
+          id: project.id,
+          version: (project as Project & DemoLifecycleRecord).version ?? 1,
+          updatedAt: demoUpdatedAt(project).toISOString(),
+          state: project.state,
+          health: project.health,
+          rollup: project.rollup,
+        })),
+      });
+      return {
+        ...initiative,
+        version: (initiative as Initiative & DemoLifecycleRecord).version ?? 1,
+        updatedAt: demoUpdatedAt(initiative).toISOString(),
+        progress: rollup.progress,
+        rollup,
+        projects: projectDetails,
+      };
     }
     const prisma = getPrisma();
     const initiative = await createWorkRepository(prisma).findInitiative(
@@ -719,17 +1036,43 @@ export const workRuntime = {
       { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) },
     );
     if (!initiative) throw Object.assign(new Error("Initiative was not found."), { code: "NOT_FOUND" });
-    return {
-      ...mapInitiative(initiative),
-      description: textFromJson(initiative.description),
-      createdAt: initiative.createdAt.toISOString(),
-      projects: initiative.projects.map((project) => ({
+    const projectDetails = initiative.projects.map((project) => {
+      const rollup = buildProjectRollup({
+        projectId: project.id,
+        progressMode: project.progressMode,
+        manualProgress: project.manualProgress,
+        issues: project.issues.map((issue) => issueEvidence(issue)),
+      });
+      return {
         ...mapProject(project),
+        progress: rollup.progress,
+        rollup,
         description: textFromJson(project.description),
         createdAt: project.createdAt.toISOString(),
         team: project.team,
         issues: project.issues.map(mapIssue),
+      };
+    });
+    const rollup = buildInitiativeRollup({
+      initiativeId: initiative.id,
+      progressMode: initiative.progressMode,
+      manualProgress: initiative.manualProgress,
+      projects: projectDetails.map((project) => ({
+        id: project.id,
+        version: project.version,
+        updatedAt: project.updatedAt,
+        state: project.state,
+        health: project.health,
+        rollup: project.rollup,
       })),
+    });
+    return {
+      ...mapInitiative(initiative),
+      progress: rollup.progress,
+      rollup,
+      description: textFromJson(initiative.description),
+      createdAt: initiative.createdAt.toISOString(),
+      projects: projectDetails,
     };
   },
 
@@ -737,7 +1080,7 @@ export const workRuntime = {
     if (actor.role !== "admin") throw Object.assign(new Error("A workspace administrator is required to create initiatives."), { code: "FORBIDDEN" });
     if (!isPostgresMode()) {
       const { initiatives } = await getDemoState();
-      const initiative = { id: crypto.randomUUID(), version: 1, name: input.name, summary: input.description ?? "", state: (input.state ?? "planned") as Initiative["state"], owner: unassignedPerson, startDate: input.startDate ?? "", targetDate: input.targetDate ?? "", progress: input.manualProgress ?? 0, projectIds: [], updatedAt: new Date().toISOString() };
+      const initiative = { id: crypto.randomUUID(), version: 1, name: input.name, summary: input.description ?? "", state: (input.state ?? "planned") as Initiative["state"], owner: unassignedPerson, startDate: input.startDate ?? "", targetDate: input.targetDate ?? "", progressMode: input.progressMode ?? "automatic" as const, progress: input.manualProgress ?? 0, projectIds: [], updatedAt: new Date().toISOString() };
       initiatives.push(initiative);
       return initiative;
     }
@@ -764,7 +1107,7 @@ export const workRuntime = {
     });
   },
 
-  async updateInitiative(actor: TransitionActor, id: string, version: number, patch: { name?: string; description?: string; state?: string; targetDate?: string | null; manualProgress?: number | null; archived?: boolean }, requestId: string, idempotencyKey?: string) {
+  async updateInitiative(actor: TransitionActor, id: string, version: number, patch: { name?: string; description?: string; state?: string; targetDate?: string | null; progressMode?: "manual" | "automatic"; manualProgress?: number | null; archived?: boolean }, requestId: string, idempotencyKey?: string) {
     if (actor.role !== "admin") throw Object.assign(new Error("A workspace administrator is required to update initiatives."), { code: "FORBIDDEN" });
     if (!isPostgresMode()) {
       const { initiatives } = await getDemoState();
@@ -777,6 +1120,7 @@ export const workRuntime = {
       if (patch.description !== undefined) initiative.summary = patch.description;
       if (patch.state) initiative.state = patch.state as typeof initiative.state;
       if (patch.targetDate !== undefined) initiative.targetDate = patch.targetDate ?? "";
+      if (patch.progressMode !== undefined) initiative.progressMode = patch.progressMode;
       if (patch.manualProgress !== undefined) initiative.progress = patch.manualProgress ?? initiative.progress;
       if (patch.archived !== undefined) versioned.archivedAt = patch.archived ? new Date().toISOString() : undefined;
       versioned.version = version + 1;
@@ -799,7 +1143,7 @@ export const workRuntime = {
       if (current.version !== version) throw Object.assign(new Error("The initiative changed after this request was prepared."), { code: "CONFLICT", details: { expectedVersion: version, currentVersion: current.version } });
       const row = await tx.initiative.update({
         where: { id },
-        data: { name: patch.name, description: patch.description === undefined ? undefined : { text: patch.description }, state: patch.state, targetDate: patch.targetDate === undefined ? undefined : patch.targetDate ? new Date(patch.targetDate) : null, manualProgress: patch.manualProgress, archivedAt: patch.archived === undefined ? undefined : patch.archived ? new Date() : null, version: { increment: 1 } },
+        data: { name: patch.name, description: patch.description === undefined ? undefined : { text: patch.description }, state: patch.state, targetDate: patch.targetDate === undefined ? undefined : patch.targetDate ? new Date(patch.targetDate) : null, progressMode: patch.progressMode, manualProgress: patch.manualProgress, archivedAt: patch.archived === undefined ? undefined : patch.archived ? new Date() : null, version: { increment: 1 } },
         select: { ...initiativeSummarySelect, projects: { where: { workspaceId: actor.workspaceId, archivedAt: null }, select: { id: true } } },
       });
       const updated = mapInitiative(row);
@@ -812,8 +1156,191 @@ export const workRuntime = {
     });
   },
 
-  async createProjectUpdate(actor: TransitionActor, projectId: string, input: { health: "on_track" | "at_risk" | "off_track"; changeSummary: string; confidence: number; sourceSnapshot: Record<string, unknown>; decisionsNeeded?: string[]; ownerIds?: string[]; followUpAt?: string }, requestId: string, idempotencyKey?: string) {
-    if (!isPostgresMode()) return { id: crypto.randomUUID(), projectId, ...input, createdBy: actor.userId, createdAt: new Date().toISOString() };
-    const prisma = getPrisma(); return prisma.$transaction(async (tx) => { const project = await tx.project.findFirst({ where: { id: projectId, workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) }, select: { id: true, teamId: true } }); if (!project) throw Object.assign(new Error("Project was not found."), { code: "NOT_FOUND" }); assertTeamAccess(actor, actor.workspaceId, project.teamId, "issue.write"); if (actor.role !== "admin" && effectiveTeamRole(actor, project.teamId) !== "manager") throw Object.assign(new Error("A team manager or workspace administrator is required."), { code: "FORBIDDEN" }); const payloadHash = createHash("sha256").update(JSON.stringify({ projectId, input })).digest("hex"); if (idempotencyKey) { const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey }); if (replay) { if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" }); return JSON.parse(JSON.stringify(replay.response)); } } const update = await tx.projectUpdate.create({ data: { workspaceId: actor.workspaceId, projectId, sourceSnapshot: input.sourceSnapshot as Prisma.InputJsonValue, health: input.health, changeSummary: input.changeSummary, confidence: input.confidence, decisionsNeeded: (input.decisionsNeeded ?? []) as Prisma.InputJsonValue, ownerIds: (input.ownerIds ?? []) as Prisma.InputJsonValue, followUpAt: input.followUpAt ? new Date(input.followUpAt) : undefined, createdBy: actor.userId } }); await tx.activity.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, eventType: "project.update.created", newValue: { projectId, updateId: update.id }, requestId } }); await tx.auditEvent.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, action: "project.update.created", resourceType: "project_update", resourceId: update.id, requestId, metadata: { projectId, teamId: project.teamId } } }); await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "project.update.created", aggregateType: "project_update", aggregateId: update.id, payload: { projectId, updateId: update.id }, deduplicationKey: `project-update-created:${update.id}` } }); if (idempotencyKey) await tx.idempotencyKey.create({ data: { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey, payloadHash, response: JSON.parse(JSON.stringify(update)) as Prisma.InputJsonValue, expiresAt: idempotencyRetentionUntil() } }); return update; });
+  async createProjectUpdate(actor: TransitionActor, projectId: string, input: ProjectUpdateInput, requestId: string, idempotencyKey?: string) {
+    if (!isPostgresMode()) {
+      const { projects, issues, workflow } = await getDemoState();
+      const project = projects.find((candidate) => candidate.id === projectId && isDemoActive(candidate) && (actor.role === "admin" || actor.teamIds.includes(candidate.teamId)));
+      if (!project) throw Object.assign(new Error("Project was not found."), { code: "NOT_FOUND" });
+      assertTeamAccess(actor, actor.workspaceId, project.teamId, "issue.write");
+      if (actor.role !== "admin" && effectiveTeamRole(actor, project.teamId) !== "manager") {
+        throw Object.assign(new Error("A team manager or workspace administrator is required."), { code: "FORBIDDEN" });
+      }
+      const now = new Date().toISOString();
+      const versioned = project as Project & DemoLifecycleRecord;
+      const previousHealth = project.health;
+      project.health = input.health;
+      versioned.version = (versioned.version ?? 1) + 1;
+      versioned.updatedAt = now;
+      const stateCategories = new Map(workflow.states.map((state) => [state.id, state.category]));
+      const rollup = buildProjectRollup({
+        projectId,
+        progressMode: project.progressMode,
+        manualProgress: project.progress,
+        issues: issues.filter((issue) => issue.projectId === projectId).map((issue) => issueEvidence(issue, stateCategories.get(issue.stateId))),
+      });
+      const sourceSnapshot = buildProjectUpdateSourceSnapshot({
+        capturedAt: now,
+        project: { id: project.id, version: versioned.version, state: project.state, health: project.health, updatedAt: now },
+        rollup,
+        milestones: [],
+        risks: [],
+        decisions: [],
+      });
+      const update = {
+        id: crypto.randomUUID(),
+        workspaceId: actor.workspaceId,
+        projectId,
+        sourceSnapshot,
+        health: input.health,
+        changeSummary: input.changeSummary,
+        confidence: input.confidence,
+        decisionsNeeded: input.decisionsNeeded,
+        ownerIds: input.ownerIds,
+        followUpAt: input.followUpAt,
+        createdBy: actor.userId,
+        createdAt: now,
+        healthTransition: { from: previousHealth, to: input.health },
+      };
+      demoProjectUpdates.push(update);
+      return update;
+    }
+    const prisma = getPrisma();
+    return prisma.$transaction(async (tx) => {
+      const project = await tx.project.findFirst({
+        where: { id: projectId, workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) },
+        select: {
+          id: true,
+          teamId: true,
+          version: true,
+          state: true,
+          health: true,
+          updatedAt: true,
+          progressMode: true,
+          manualProgress: true,
+          issues: {
+            where: { workspaceId: actor.workspaceId, archivedAt: null },
+            select: { id: true, stateId: true, version: true, updatedAt: true, blockedFromStateId: true, state: { select: { category: true } } },
+            orderBy: { id: "asc" },
+          },
+        },
+      });
+      if (!project) throw Object.assign(new Error("Project was not found."), { code: "NOT_FOUND" });
+      assertTeamAccess(actor, actor.workspaceId, project.teamId, "issue.write");
+      if (actor.role !== "admin" && effectiveTeamRole(actor, project.teamId) !== "manager") {
+        throw Object.assign(new Error("A team manager or workspace administrator is required."), { code: "FORBIDDEN" });
+      }
+      const payloadHash = createHash("sha256").update(JSON.stringify({ projectId, input })).digest("hex");
+      if (idempotencyKey) {
+        const replay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: idempotencyKey });
+        if (replay) {
+          if (replay.payloadHash !== payloadHash) throw Object.assign(new Error("The idempotency key was already used with a different request."), { code: "CONFLICT" });
+          return JSON.parse(JSON.stringify(replay.response));
+        }
+      }
+      const uniqueOwnerIds = [...new Set(input.ownerIds)];
+      if (uniqueOwnerIds.length) {
+        const memberships = await tx.membership.findMany({
+          where: { workspaceId: actor.workspaceId, userId: { in: uniqueOwnerIds }, status: "active" },
+          select: { userId: true },
+        });
+        if (memberships.length !== uniqueOwnerIds.length) {
+          throw Object.assign(new Error("Every update owner must be an active workspace member."), { code: "VALIDATION_FAILED" });
+        }
+      }
+      const [milestones, risks, decisions] = await Promise.all([
+        tx.projectMilestone.findMany({ where: { projectId, workspaceId: actor.workspaceId }, orderBy: [{ targetDate: "asc" }, { id: "asc" }] }),
+        tx.projectRisk.findMany({ where: { projectId, workspaceId: actor.workspaceId }, orderBy: [{ createdAt: "desc" }, { id: "asc" }] }),
+        tx.projectDecision.findMany({ where: { projectId, workspaceId: actor.workspaceId }, orderBy: [{ createdAt: "desc" }, { id: "asc" }] }),
+      ]);
+      const rollup = buildProjectRollup({
+        projectId,
+        progressMode: project.progressMode,
+        manualProgress: project.manualProgress,
+        issues: project.issues.map((issue) => issueEvidence(issue)),
+      });
+      const updatedProject = await tx.project.update({
+        where: { id: projectId },
+        data: {
+          health: input.health,
+          computedProgress: project.progressMode === "automatic" ? rollup.progress : undefined,
+          version: { increment: 1 },
+        },
+        select: { id: true, version: true, state: true, health: true, updatedAt: true },
+      });
+      const sourceSnapshot = buildProjectUpdateSourceSnapshot({
+        capturedAt: updatedProject.updatedAt.toISOString(),
+        project: {
+          id: updatedProject.id,
+          version: updatedProject.version,
+          state: updatedProject.state,
+          health: updatedProject.health,
+          updatedAt: updatedProject.updatedAt.toISOString(),
+        },
+        rollup,
+        milestones: milestones as unknown as Array<Record<string, unknown>>,
+        risks: risks as unknown as Array<Record<string, unknown>>,
+        decisions: decisions as unknown as Array<Record<string, unknown>>,
+      });
+      const update = await tx.projectUpdate.create({
+        data: {
+          workspaceId: actor.workspaceId,
+          projectId,
+          sourceSnapshot: sourceSnapshot as unknown as Prisma.InputJsonValue,
+          health: input.health,
+          changeSummary: input.changeSummary,
+          confidence: input.confidence,
+          decisionsNeeded: input.decisionsNeeded as Prisma.InputJsonValue,
+          ownerIds: uniqueOwnerIds as Prisma.InputJsonValue,
+          followUpAt: input.followUpAt ? new Date(input.followUpAt) : undefined,
+          createdBy: actor.userId,
+        },
+      });
+      const healthTransition = { from: project.health, to: updatedProject.health };
+      await tx.activity.create({
+        data: {
+          workspaceId: actor.workspaceId,
+          actorId: actor.userId,
+          eventType: "project.update.created",
+          oldValue: { projectId, health: project.health, version: project.version },
+          newValue: { projectId, updateId: update.id, health: updatedProject.health, version: updatedProject.version, datasetVersion: sourceSnapshot.datasetVersion },
+          requestId,
+        },
+      });
+      await tx.auditEvent.create({
+        data: {
+          workspaceId: actor.workspaceId,
+          actorId: actor.userId,
+          action: "project.update.created",
+          resourceType: "project_update",
+          resourceId: update.id,
+          requestId,
+          metadata: { projectId, teamId: project.teamId, healthTransition, datasetVersion: sourceSnapshot.datasetVersion },
+        },
+      });
+      await tx.outboxEvent.create({
+        data: {
+          workspaceId: actor.workspaceId,
+          eventType: "project.update.created",
+          aggregateType: "project_update",
+          aggregateId: update.id,
+          payload: { projectId, updateId: update.id, healthTransition, datasetVersion: sourceSnapshot.datasetVersion },
+          deduplicationKey: `project-update-created:${update.id}`,
+        },
+      });
+      const response = { ...update, sourceSnapshot, healthTransition };
+      if (idempotencyKey) {
+        await tx.idempotencyKey.create({
+          data: {
+            workspaceId: actor.workspaceId,
+            actorId: actor.userId,
+            keyHash: idempotencyKey,
+            payloadHash,
+            response: JSON.parse(JSON.stringify(response)) as Prisma.InputJsonValue,
+            expiresAt: idempotencyRetentionUntil(),
+          },
+        });
+      }
+      return response;
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   },
 };

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { initiativeListQuerySchema, issueListQuerySchema, projectListQuerySchema, workspaceSearchQuerySchema } from "./schemas";
+import { initiativeListQuerySchema, issueListQuerySchema, projectListQuerySchema, projectUpdateSchema, workspaceSearchQuerySchema } from "./schemas";
 import { curveOpenApiDocument } from "@/modules/kanban/application/openapi";
 
 describe("work query contracts", () => {
@@ -36,6 +36,24 @@ describe("work query contracts", () => {
       ProjectPatchInput: expect.any(Object),
       InitiativeCreateInput: expect.any(Object),
       InitiativePatchInput: expect.any(Object),
+      ProjectUpdateInput: expect.any(Object),
+      ProjectRollup: expect.any(Object),
+      InitiativeRollup: expect.any(Object),
+      ProjectUpdateSourceSnapshot: expect.any(Object),
+      ProjectUpdateStaleness: expect.any(Object),
+      ProjectUpdateRecord: expect.any(Object),
+      ProjectOperatingDetail: expect.any(Object),
+      InitiativeOperatingDetail: expect.any(Object),
     }));
+    expect(document.paths["/api/v1/projects/{id}/updates"].post.requestBody.content["application/json"].schema).toEqual({ $ref: "#/components/schemas/ProjectUpdateInput" });
+  });
+
+  it("rejects browser-authored update snapshots at the shared contract boundary", () => {
+    const valid = { health: "on_track", changeSummary: "Canonical evidence", confidence: 80 };
+    expect(projectUpdateSchema.parse(valid)).toEqual({ ...valid, decisionsNeeded: [], ownerIds: [] });
+    expect(() => projectUpdateSchema.parse({ ...valid, sourceSnapshot: { progress: 100 } })).toThrow();
+    const schema = curveOpenApiDocument().components.schemas.ProjectUpdateInput as { properties?: Record<string, unknown>; additionalProperties?: boolean };
+    expect(schema.properties).not.toHaveProperty("sourceSnapshot");
+    expect(schema.additionalProperties).toBe(false);
   });
 });

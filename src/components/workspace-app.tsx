@@ -50,8 +50,12 @@ type ActionItem = { id: string; label: string; category: string; description: st
 type IntegrationWebhookHealth = { id: string; providerEventId: string; status: string; attempts: number; receivedAt: string; processedAt?: string | null; verificationResult?: string; failureClass?: string | null; errorMessage?: string | null; replayAvailable?: boolean };
 type IntegrationHealth = { id: string; provider: string; status: string; health?: "healthy" | "processing" | "degraded" | "needs_configuration"; credentialConfigured: boolean; ownerId?: string | null; scopes?: string[]; lastSuccessAt?: string; lastFailureAt?: string; lastErrorClass?: string | null; cursor?: string | null; secretRotationDueAt?: string | null; lastWebhook: IntegrationWebhookHealth | null; recentWebhooks?: IntegrationWebhookHealth[] };
 type DashboardData = { blockedCount: number; completedCount: number; flow: { wip: number; throughput: number; previousThroughput: number; daily: Array<{ date: string; deliveries: number }>; dataQuality: "exact" | "unavailable" } };
-type ProjectDetailData = { id: string; name: string; description?: string; summary?: string; state: string; health: string; progress?: number; targetDate?: string | null; issues: Issue[]; milestones?: Array<{ id: string; name?: string; title?: string; status?: string; targetDate?: string | null }>; risks?: Array<{ id: string; title?: string; description?: string; status?: string }>; decisions?: Array<{ id: string; title?: string; decision?: string; status?: string }>; updates?: Array<{ id: string; health?: string; changeSummary?: string; confidence?: number; createdAt?: string }> };
-type InitiativeDetailData = { id: string; name: string; description?: string; summary?: string; state: string; version?: number; progress?: number; targetDate?: string | null; projects: Array<{ id: string; name: string; description?: string; state?: string; health?: string; targetDate?: string | null; issues?: Issue[] }> };
+type ProjectRollupData = { projectId: string; progressSource: "issues" | "manual"; progress: number; totalIssues: number; completedIssues: number; blockedIssues: number; issueIds: string[]; completedIssueIds: string[]; blockedIssueIds: string[]; datasetVersion: string };
+type InitiativeRollupData = { initiativeId: string; progressSource: "projects" | "manual"; progress: number; totalProjects: number; projectIds: string[]; atRiskProjectIds: string[]; datasetVersion: string; projects: Array<{ id: string; progress: number; progressSource: "issues" | "manual"; totalIssues: number; completedIssues: number; blockedIssues: number; datasetVersion: string }> };
+type UpdateStalenessData = { status: "missing" | "fresh" | "stale"; reasons: Array<"no_update" | "source_changed" | "elapsed">; ageSeconds: number | null; thresholdSeconds: number; latestUpdateId: string | null; snapshotDatasetVersion: string | null; currentDatasetVersion: string };
+type ProjectUpdateData = { id: string; health?: string; changeSummary?: string; confidence?: number; createdAt?: string; sourceSnapshot?: { datasetVersion: string }; healthTransition?: { from: string; to: string } };
+type ProjectDetailData = { id: string; version?: number; name: string; description?: string; summary?: string; state: string; health: "on_track" | "at_risk" | "off_track"; progressMode: "manual" | "automatic"; progress?: number; targetDate?: string | null; rollup: ProjectRollupData; currentSnapshotVersion: string; updateStaleness: UpdateStalenessData; latestUpdate?: ProjectUpdateData | null; issues: Issue[]; milestones?: Array<{ id: string; name?: string; title?: string; status?: string; targetDate?: string | null }>; risks?: Array<{ id: string; title?: string; description?: string; status?: string }>; decisions?: Array<{ id: string; title?: string; decision?: string; status?: string }>; updates?: ProjectUpdateData[] };
+type InitiativeDetailData = { id: string; name: string; description?: string; summary?: string; state: string; version?: number; progressMode: "manual" | "automatic"; progress?: number; targetDate?: string | null; rollup: InitiativeRollupData; projects: Array<{ id: string; name: string; description?: string; state?: string; health?: string; progress?: number; targetDate?: string | null; rollup: ProjectRollupData; issues?: Issue[] }> };
 const fallbackState = (id: string): WorkflowState => ({ id, name: "Unknown state", category: "unstarted", color: "#94a3b8", position: 0 });
 const stateFor = (id: string, states: WorkflowState[]) => states.find((state) => state.id === id) ?? fallbackState(id);
 
@@ -345,7 +349,7 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
         </header>
         <main className="content">
           {section === "issues" && <IssuesView issues={issues} teams={workspaceTeams} states={workflowStates} workspaceId={workspace.id} workspaceSlug={workspace.slug} currentUserId={currentUser.id} announce={announce} onSelect={selectIssue} onBulkUpdate={bulkUpdateIssues} hasMoreIssues={Boolean(issuesNextCursor)} loadingMoreIssues={issuesLoadingMore} onLoadMoreIssues={loadMoreIssues} />}
-          {section === "roadmap" && (projectDetail ? <ProjectDetailView detail={projectDetail} workspaceSlug={workspace.slug} announce={announce} onBack={() => { setProjectDetail(null); router.replace(`/w/${workspace.slug}/roadmap`); }} onSelect={selectIssue} /> : <RoadmapView initiatives={workspaceInitiatives} projects={workspaceProjects} teams={workspaceTeams} onProjectSelect={(id) => router.replace(`/w/${workspace.slug}/roadmap?project=${id}`)} />)}
+          {section === "roadmap" && (projectDetail ? <ProjectDetailView detail={projectDetail} workspaceSlug={workspace.slug} currentUser={currentUser} announce={announce} onBack={() => { setProjectDetail(null); router.replace(`/w/${workspace.slug}/roadmap`); }} onSelect={selectIssue} /> : <RoadmapView initiatives={workspaceInitiatives} projects={workspaceProjects} teams={workspaceTeams} onProjectSelect={(id) => router.replace(`/w/${workspace.slug}/roadmap?project=${id}`)} />)}
           {section === "initiatives" && (initiativeDetail ? <InitiativeDetailView detail={initiativeDetail} workspaceSlug={workspace.slug} onBack={() => { setInitiativeDetail(null); router.replace(`/w/${workspace.slug}/initiatives`); }} onSelect={selectIssue} currentUser={currentUser} announce={announce} /> : <InitiativesView initiatives={workspaceInitiatives} currentUser={currentUser} onInitiativeSelect={(id) => router.replace(`/w/${workspace.slug}/initiatives?initiative=${id}`)} onCreate={(initiative) => setWorkspaceInitiatives((current) => [initiative, ...current])} />)}
           {section === "demand" && <PersistedDemandView teams={workspaceTeams} announce={announce} />}
           {section === "settings" && <SettingsView announce={announce} currentUser={currentUser} />}
@@ -528,7 +532,7 @@ function CreateInitiativeDialog({ onClose, onCreate }: { onClose: () => void; on
     if (!trimmed) return;
     setSaving(true);
     try {
-      const response = await fetch("/api/v1/initiatives", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ name: trimmed, description: description.trim(), state, targetDate: targetDate || undefined, manualProgress: progress }) });
+      const response = await fetch("/api/v1/initiatives", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ name: trimmed, description: description.trim(), state, targetDate: targetDate || undefined, progressMode: "manual", manualProgress: progress }) });
       const result = await response.json() as { data?: Initiative; error?: { message?: string } };
       if (!response.ok || !result.data) throw new Error(result.error?.message ?? "Initiative could not be created.");
       onCreate(result.data);
@@ -539,9 +543,58 @@ function CreateInitiativeDialog({ onClose, onCreate }: { onClose: () => void; on
   return <div className="overlay" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><form className="modal" role="dialog" aria-modal="true" aria-labelledby="initiative-create-title" onSubmit={(event) => { event.preventDefault(); void submit(); }}><div className="modal-header"><div className="brand-mark" style={{ width: 26, height: 26, fontSize: 11 }}>C</div><h2 id="initiative-create-title">Create a new initiative</h2><button type="button" className="icon-button" onClick={onClose} aria-label="Close"><X size={16} /></button></div><div className="modal-body"><label className="property-label" htmlFor="initiative-name">Name</label><input ref={input} id="initiative-name" className="field" value={name} onChange={(event) => setName(event.target.value)} required /><label className="property-label" htmlFor="initiative-description">Description</label><textarea id="initiative-description" className="field description-field" rows={3} value={description} onChange={(event) => setDescription(event.target.value)} /><div className="form-row"><label>State<select className="field" value={state} onChange={(event) => setState(event.target.value)}><option value="planned">Planned</option><option value="active">Active</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select></label><label>Target date<input className="field" type="date" value={targetDate} onChange={(event) => setTargetDate(event.target.value)} /></label><label>Progress %<input className="field" type="number" min="0" max="100" value={progress} onChange={(event) => setProgress(Number(event.target.value))} /></label></div></div><div className="modal-footer"><Button variant="secondary" type="button" onClick={onClose}>Cancel</Button><Button type="submit" disabled={saving || !name.trim()}>{saving ? "Creating…" : "Create initiative"}</Button></div></form></div>;
 }
 
-function ProjectDetailView({ detail, workspaceSlug, announce, onBack, onSelect }: { detail: ProjectDetailData; workspaceSlug: string; announce: (message: string) => void; onBack: () => void; onSelect: (issue: Issue) => void }) {
+function ProjectDetailView({ detail, workspaceSlug, currentUser, announce, onBack, onSelect }: { detail: ProjectDetailData; workspaceSlug: string; currentUser: CurrentUser; announce: (message: string) => void; onBack: () => void; onSelect: (issue: Issue) => void }) {
   const [updates, setUpdates] = useState(detail.updates ?? []);
-  return <div className="page page-wide"><PageHeader eyebrow="Project detail" title={detail.name} description={detail.description ?? detail.summary ?? "Canonical project delivery context."}><Button variant="secondary" size="sm" onClick={onBack}><ChevronRight size={13} style={{ transform: "rotate(180deg)" }} /> Back to roadmap</Button></PageHeader><div className="metric-grid"><Metric icon={Activity} label="Progress" value={`${detail.progress ?? 0}%`} foot={`${detail.state} · ${detail.health}`} /><Metric icon={CircleDot} label="Linked issues" value={detail.issues.length} foot="Canonical issue query" onClick={() => window.location.assign(`/w/${workspaceSlug}/issues?project=${detail.id}`)} /><Metric icon={CalendarDays} label="Target date" value={detail.targetDate ? formatDate(detail.targetDate) : "—"} foot="Project target" /></div><section className="panel"><div className="panel-header"><h2>Issues</h2><span>{detail.issues.length} linked</span></div>{detail.issues.length ? <div className="issue-table">{detail.issues.map((issue) => <button className="issue-row" style={{ width: "100%", border: 0, textAlign: "left", cursor: "pointer" }} key={issue.id} onClick={() => onSelect(issue)}><span className="issue-id">{issue.identifier}</span><span className="issue-title">{issue.title}</span><PriorityIcon priority={issue.priority} /><span className="date-cell">{issue.dueDate ? formatDate(issue.dueDate) : "—"}</span></button>)}</div> : <div className="empty-settings">No issues are linked to this project yet.</div>}</section><ProjectUpdateComposer projectId={detail.id} sourceSnapshot={{ projectId: detail.id, issueCount: detail.issues.length, progress: detail.progress ?? 0, health: detail.health }} announce={announce} onCreated={(update) => setUpdates((current) => [update, ...current])} /><div className="dashboard-grid"><DetailList title="Milestones" items={(detail.milestones ?? []).map((item) => `${item.name ?? item.title ?? "Milestone"} · ${item.status ?? "planned"}`)} /><DetailList title="Risks" items={(detail.risks ?? []).map((item) => `${item.title ?? "Risk"}${item.status ? ` · ${item.status}` : ""}`)} /><DetailList title="Recent updates" items={updates.map((item) => `${item.changeSummary ?? "Update"} · ${item.health ?? "unknown"}`)} /></div></div>;
+  const [updateStatus, setUpdateStatus] = useState(detail.updateStaleness);
+  const rollup = detail.rollup;
+  const progressFoot = rollup.progressSource === "manual"
+    ? "Manual progress · issue evidence remains visible"
+    : `${rollup.completedIssues} of ${rollup.totalIssues} issues completed`;
+  const statusFoot = updateStatus.reasons.length
+    ? updateStatus.reasons.map((reason) => reason === "source_changed" ? "source evidence changed" : reason === "elapsed" ? "cadence elapsed" : "no update published").join(" · ")
+    : updateStatus.ageSeconds === null ? "No update age available" : `Published ${formatElapsed(updateStatus.ageSeconds)} ago`;
+  const canPublish = currentUser.role === "admin" || currentUser.role === "manager";
+  return (
+    <div className="page page-wide">
+      <PageHeader eyebrow="Project detail" title={detail.name} description={detail.description ?? detail.summary ?? "Canonical project delivery context."}>
+        <Button variant="secondary" size="sm" onClick={onBack}><ChevronRight size={13} style={{ transform: "rotate(180deg)" }} /> Back to roadmap</Button>
+      </PageHeader>
+      <div className="metric-grid">
+        <Metric icon={Activity} label="Progress" value={`${rollup.progress}%`} foot={progressFoot} />
+        <Metric icon={CircleDot} label="Issue evidence" value={rollup.totalIssues} foot={`${rollup.blockedIssues} blocked · open drill-through`} onClick={() => window.location.assign(`/w/${workspaceSlug}/issues?project=${detail.id}`)} />
+        <Metric icon={AlertTriangle} label="Update status" value={formatLabel(updateStatus.status)} foot={statusFoot} />
+        <Metric icon={CalendarDays} label="Target date" value={detail.targetDate ? formatDate(detail.targetDate) : "—"} foot="Project target" />
+      </div>
+      <section className="panel">
+        <div className="panel-header"><h2>Canonical issue evidence</h2><span>{rollup.datasetVersion.slice(0, 10)}</span></div>
+        {detail.issues.length
+          ? <div className="issue-table">{detail.issues.map((issue) => <button className="issue-row" style={{ width: "100%", border: 0, textAlign: "left", cursor: "pointer" }} key={issue.id} onClick={() => onSelect(issue)}><span className="issue-id">{issue.identifier}</span><span className="issue-title">{issue.title}</span><PriorityIcon priority={issue.priority} /><span className="date-cell">{rollup.blockedIssueIds.includes(issue.id) ? "Blocked" : issue.dueDate ? formatDate(issue.dueDate) : "—"}</span></button>)}</div>
+          : <div className="empty-settings">No issues are linked to this project yet.</div>}
+      </section>
+      {canPublish && <ProjectUpdateComposer
+        projectId={detail.id}
+        initialHealth={detail.health}
+        announce={announce}
+        onCreated={(update) => {
+          setUpdates((current) => [update, ...current]);
+          setUpdateStatus((current) => ({
+            ...current,
+            status: "fresh",
+            reasons: [],
+            ageSeconds: 0,
+            latestUpdateId: update.id,
+            snapshotDatasetVersion: update.sourceSnapshot?.datasetVersion ?? current.currentDatasetVersion,
+            currentDatasetVersion: update.sourceSnapshot?.datasetVersion ?? current.currentDatasetVersion,
+          }));
+        }}
+      />}
+      <div className="dashboard-grid">
+        <DetailList title="Milestones" items={(detail.milestones ?? []).map((item) => `${item.name ?? item.title ?? "Milestone"} · ${item.status ?? "planned"}`)} />
+        <DetailList title="Risks" items={(detail.risks ?? []).map((item) => `${item.title ?? "Risk"}${item.status ? ` · ${item.status}` : ""}`)} />
+        <DetailList title="Recent updates" items={updates.map((item) => `${item.changeSummary ?? "Update"} · ${item.health ?? "unknown"}${item.sourceSnapshot?.datasetVersion ? ` · evidence ${item.sourceSnapshot.datasetVersion.slice(0, 10)}` : ""}`)} />
+      </div>
+    </div>
+  );
 }
 
 function formatLabel(value?: string) {
@@ -549,20 +602,28 @@ function formatLabel(value?: string) {
   return value.replace(/_/g, " ").replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
-function InitiativeDetailView({ detail, onBack, onSelect, currentUser, announce }: { detail: InitiativeDetailData; workspaceSlug: string; onBack: () => void; onSelect: (issue: Issue) => void; currentUser: CurrentUser; announce: (message: string) => void }) {
+function formatElapsed(seconds: number) {
+  if (seconds < 60) return "less than a minute";
+  if (seconds < 3_600) return `${Math.floor(seconds / 60)}m`;
+  if (seconds < 86_400) return `${Math.floor(seconds / 3_600)}h`;
+  return `${Math.floor(seconds / 86_400)}d`;
+}
+
+function InitiativeDetailView({ detail, workspaceSlug, onBack, onSelect, currentUser, announce }: { detail: InitiativeDetailData; workspaceSlug: string; onBack: () => void; onSelect: (issue: Issue) => void; currentUser: CurrentUser; announce: (message: string) => void }) {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editName, setEditName] = useState(detail.name);
   const [editDescription, setEditDescription] = useState(detail.description ?? "");
   const [editState, setEditState] = useState(detail.state);
   const [editTargetDate, setEditTargetDate] = useState(detail.targetDate ?? "");
+  const [editProgressMode, setEditProgressMode] = useState<"manual" | "automatic">(detail.progressMode);
   const [editProgress, setEditProgress] = useState(detail.progress ?? 0);
   const canEdit = currentUser.role === "admin";
   const save = async () => {
     const name = editName.trim(); if (!name) { announce("Initiative name is required."); return; }
     setSaving(true);
     try {
-      const response = await fetch(`/api/v1/initiatives/${detail.id}`, { method: "PATCH", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ version: detail.version ?? 1, name, description: editDescription.trim(), state: editState, targetDate: editTargetDate || null, manualProgress: editProgress }) });
+      const response = await fetch(`/api/v1/initiatives/${detail.id}`, { method: "PATCH", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ version: detail.version ?? 1, name, description: editDescription.trim(), state: editState, targetDate: editTargetDate || null, progressMode: editProgressMode, manualProgress: editProgressMode === "manual" ? editProgress : null }) });
       const result = await response.json() as { data?: InitiativeDetailData; error?: { message?: string } };
       if (!response.ok || !result.data) throw new Error(result.error?.message ?? "Initiative could not be updated.");
       Object.assign(detail, result.data);
@@ -572,7 +633,48 @@ function InitiativeDetailView({ detail, onBack, onSelect, currentUser, announce 
       announce(error instanceof Error ? error.message : "Initiative update failed.");
     } finally { setSaving(false); }
   };
-  return <div className="page page-wide"><PageHeader eyebrow="Initiative detail" title={detail.name} description={detail.description ?? detail.summary ?? "Canonical initiative rollup."}><Button variant="secondary" size="sm" onClick={onBack}><ChevronRight size={13} style={{ transform: "rotate(180deg)" }} /> Back to initiatives</Button>{canEdit && <Button variant="ghost" size="sm" onClick={() => setEditing((current) => !current)}>{editing ? "Cancel" : "Edit"}</Button>}</PageHeader>{editing ? <section className="panel" style={{ marginBottom: 18 }}><div className="panel-header"><h2>Edit initiative</h2></div><div className="form-row" style={{ padding: "16px 18px 0" }}><label>Name<input className="field" value={editName} onChange={(event) => setEditName(event.target.value)} /></label><label>State<select className="field" value={editState} onChange={(event) => setEditState(event.target.value)}><option value="planned">Planned</option><option value="active">Active</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select></label></div><div className="form-row" style={{ padding: "0 18px" }}><label>Description<textarea className="field" rows={3} value={editDescription} onChange={(event) => setEditDescription(event.target.value)} /></label></div><div className="form-row" style={{ padding: "0 18px 16px" }}><label>Target date<input className="field" type="date" value={editTargetDate} onChange={(event) => setEditTargetDate(event.target.value)} /></label><label>Progress %<input className="field" type="number" min="0" max="100" value={editProgress} onChange={(event) => setEditProgress(Number(event.target.value))} /></label></div><div className="modal-footer" style={{ padding: "12px 18px" }}><Button variant="secondary" onClick={() => setEditing(false)}>Cancel</Button><Button onClick={() => void save()} disabled={saving || !editName.trim()}>{saving ? "Saving…" : "Save changes"}</Button></div></section> : <><div className="metric-grid"><Metric icon={Activity} label="Progress" value={`${detail.progress ?? 0}%`} foot={formatLabel(detail.state)} /><Metric icon={CircleDot} label="Projects" value={detail.projects.length} foot="Canonical project rollup" /><Metric icon={CalendarDays} label="Target date" value={detail.targetDate ? formatDate(detail.targetDate) : "—"} foot="Initiative target" /></div></>}{!editing && <div className="initiative-grid">{detail.projects.map((project) => <article className="initiative-card" key={project.id}><div className="panel-header" style={{ padding: 0, marginBottom: 8 }}><span className="label">{formatLabel(project.health ?? project.state)}</span><span className="date-cell">{project.targetDate ? formatDate(project.targetDate) : "No target date"}</span></div><h2>{project.name}</h2><p>{project.description ?? "No project description."}</p><div className="detail-issue-links">{(project.issues ?? []).slice(0, 5).map((issue) => <button className="filter-chip" key={issue.id} onClick={() => onSelect(issue)}>{issue.identifier}</button>)}</div></article>)}</div>}</div>;
+  return (
+    <div className="page page-wide">
+      <PageHeader eyebrow="Initiative detail" title={detail.name} description={detail.description ?? detail.summary ?? "Canonical initiative rollup."}>
+        <Button variant="secondary" size="sm" onClick={onBack}><ChevronRight size={13} style={{ transform: "rotate(180deg)" }} /> Back to initiatives</Button>
+        {canEdit && <Button variant="ghost" size="sm" onClick={() => setEditing((current) => !current)}>{editing ? "Cancel" : "Edit"}</Button>}
+      </PageHeader>
+      {editing ? (
+        <section className="panel" style={{ marginBottom: 18 }}>
+          <div className="panel-header"><h2>Edit initiative</h2></div>
+          <div className="form-row" style={{ padding: "16px 18px 0" }}>
+            <label>Name<input className="field" value={editName} onChange={(event) => setEditName(event.target.value)} /></label>
+            <label>State<select className="field" value={editState} onChange={(event) => setEditState(event.target.value)}><option value="planned">Planned</option><option value="active">Active</option><option value="completed">Completed</option><option value="cancelled">Cancelled</option></select></label>
+          </div>
+          <div className="form-row" style={{ padding: "0 18px" }}><label>Description<textarea className="field" rows={3} value={editDescription} onChange={(event) => setEditDescription(event.target.value)} /></label></div>
+          <div className="form-row" style={{ padding: "0 18px 16px" }}>
+            <label>Target date<input className="field" type="date" value={editTargetDate} onChange={(event) => setEditTargetDate(event.target.value)} /></label>
+            <label>Progress source<select className="field" value={editProgressMode} onChange={(event) => setEditProgressMode(event.target.value as "manual" | "automatic")}><option value="automatic">Project evidence</option><option value="manual">Manual</option></select></label>
+            <label>Progress %<input className="field" type="number" min="0" max="100" value={editProgress} disabled={editProgressMode === "automatic"} onChange={(event) => setEditProgress(Number(event.target.value))} /></label>
+          </div>
+          <div className="modal-footer" style={{ padding: "12px 18px" }}><Button variant="secondary" onClick={() => setEditing(false)}>Cancel</Button><Button onClick={() => void save()} disabled={saving || !editName.trim()}>{saving ? "Saving…" : "Save changes"}</Button></div>
+        </section>
+      ) : (
+        <div className="metric-grid">
+          <Metric icon={Activity} label="Progress" value={`${detail.rollup.progress}%`} foot={detail.rollup.progressSource === "manual" ? "Manual progress" : `Derived from ${detail.rollup.totalProjects} projects`} />
+          <Metric icon={CircleDot} label="Projects" value={detail.rollup.totalProjects} foot={`${detail.rollup.atRiskProjectIds.length} require attention`} />
+          <Metric icon={CalendarDays} label="Target date" value={detail.targetDate ? formatDate(detail.targetDate) : "—"} foot="Initiative target" />
+        </div>
+      )}
+      {!editing && <div className="initiative-grid">{detail.projects.map((project) => (
+        <article className="initiative-card" key={project.id}>
+          <div className="panel-header" style={{ padding: 0, marginBottom: 8 }}><span className="label">{formatLabel(project.health ?? project.state)}</span><span className="date-cell">{project.targetDate ? formatDate(project.targetDate) : "No target date"}</span></div>
+          <h2>{project.name}</h2>
+          <p>{project.description ?? "No project description."}</p>
+          <div className="initiative-meta">
+            <span>{project.rollup.progress}% · {project.rollup.completedIssues}/{project.rollup.totalIssues} issues</span>
+            <a className="filter-chip" href={`/w/${workspaceSlug}/roadmap?project=${project.id}`}>Open project evidence</a>
+          </div>
+          <div className="detail-issue-links">{(project.issues ?? []).slice(0, 5).map((issue) => <button className="filter-chip" key={issue.id} onClick={() => onSelect(issue)}>{issue.identifier}</button>)}</div>
+        </article>
+      ))}</div>}
+    </div>
+  );
 }
 
 function DetailList({ title, items }: { title: string; items: string[] }) {

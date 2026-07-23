@@ -10,8 +10,18 @@ import {
   projectCreateSchema,
   projectListQuerySchema,
   projectPatchSchema,
+  projectUpdateSchema,
   workspaceSearchQuerySchema,
 } from "@/modules/work/application/schemas";
+import {
+  initiativeOperatingDetailSchema,
+  initiativeRollupSchema,
+  projectOperatingDetailSchema,
+  projectRollupSchema,
+  projectUpdateRecordSchema,
+  projectUpdateSourceSnapshotSchema,
+  projectUpdateStalenessSchema,
+} from "@/modules/work/application/rollup-schemas";
 import { demandCreateSchema, demandTriageSchema } from "@/modules/demand/application/schemas";
 import { customerRequestSchema, customerSchema, evidenceSchema } from "@/modules/evidence/application/customer-schemas";
 import { threatFindingReviewSchema } from "@/modules/architecture/application/schemas";
@@ -79,16 +89,49 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
         post: { operationId: "createProject", summary: "Create a project in an authorized team", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ProjectCreateInput" } } } }, responses: { "201": { description: "Canonical persisted project" } } },
       },
       "/api/v1/projects/{id}": {
-        get: { operationId: "getProject", summary: "Read a project and its operating records" },
+        get: {
+          operationId: "getProject",
+          summary: "Read a project, canonical rollup evidence, update history, and staleness",
+          responses: {
+            "200": {
+              description: "Canonical project operating detail",
+              content: { "application/json": { schema: { type: "object", properties: { data: { $ref: "#/components/schemas/ProjectOperatingDetail" } } } } },
+            },
+          },
+        },
         patch: { operationId: "updateProject", summary: "Update a project with optimistic concurrency", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ProjectPatchInput" } } } } },
       },
-      "/api/v1/projects/{id}/updates": { post: { operationId: "createProjectUpdate", summary: "Freeze a structured project update" } },
+      "/api/v1/projects/{id}/updates": {
+        post: {
+          operationId: "createProjectUpdate",
+          summary: "Freeze a structured project update from server-authoritative evidence",
+          parameters: [idempotencyParameter],
+          requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ProjectUpdateInput" } } } },
+          responses: {
+            "201": {
+              description: "Structured update with immutable server-generated source snapshot",
+              content: { "application/json": { schema: { type: "object", properties: { data: { $ref: "#/components/schemas/ProjectUpdateRecord" } } } } },
+            },
+            "403": { description: "A team manager or workspace administrator is required" },
+            "422": { description: "The input or owner scope is invalid" },
+          },
+        },
+      },
       "/api/v1/initiatives": {
         get: { operationId: "listInitiatives", summary: "List team-visible initiatives using bounded cursor pagination and the canonical filter query", parameters: [{ name: "page[size]", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 50 } }, { name: "after", in: "query", schema: { type: "string", maxLength: 1024 } }, { name: "filter", in: "query", schema: { type: "string" } }] },
         post: { operationId: "createInitiative", summary: "Create a workspace initiative", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/InitiativeCreateInput" } } } }, responses: { "201": { description: "Canonical persisted initiative" } } },
       },
       "/api/v1/initiatives/{id}": {
-        get: { operationId: "getInitiative", summary: "Read a team-visible initiative" },
+        get: {
+          operationId: "getInitiative",
+          summary: "Read a team-visible initiative with canonical project evidence",
+          responses: {
+            "200": {
+              description: "Canonical initiative operating detail",
+              content: { "application/json": { schema: { type: "object", properties: { data: { $ref: "#/components/schemas/InitiativeOperatingDetail" } } } } },
+            },
+          },
+        },
         patch: { operationId: "updateInitiative", summary: "Update an initiative with optimistic concurrency", parameters: [idempotencyParameter], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/InitiativePatchInput" } } } } },
       },
       "/api/v1/search": { get: { operationId: "searchWork", summary: "Search authorized persisted issues, projects, and initiatives with deterministic ranking and cursor pagination", parameters: [{ name: "q", in: "query", required: true, schema: { type: "string", minLength: 1, maxLength: 200 } }, { name: "page[size]", in: "query", schema: { type: "integer", minimum: 1, maximum: 50, default: 20 } }, { name: "after", in: "query", schema: { type: "string", maxLength: 1024 } }] } },
@@ -131,6 +174,14 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       ProjectPatchInput: z.toJSONSchema(projectPatchSchema, { unrepresentable: "any" }),
       InitiativeCreateInput: z.toJSONSchema(initiativeCreateSchema, { unrepresentable: "any" }),
       InitiativePatchInput: z.toJSONSchema(initiativePatchSchema, { unrepresentable: "any" }),
+      ProjectUpdateInput: z.toJSONSchema(projectUpdateSchema, { unrepresentable: "any" }),
+      ProjectRollup: z.toJSONSchema(projectRollupSchema, { unrepresentable: "any" }),
+      InitiativeRollup: z.toJSONSchema(initiativeRollupSchema, { unrepresentable: "any" }),
+      ProjectUpdateSourceSnapshot: z.toJSONSchema(projectUpdateSourceSnapshotSchema, { unrepresentable: "any" }),
+      ProjectUpdateStaleness: z.toJSONSchema(projectUpdateStalenessSchema, { unrepresentable: "any" }),
+      ProjectUpdateRecord: z.toJSONSchema(projectUpdateRecordSchema, { unrepresentable: "any" }),
+      ProjectOperatingDetail: z.toJSONSchema(projectOperatingDetailSchema, { unrepresentable: "any" }),
+      InitiativeOperatingDetail: z.toJSONSchema(initiativeOperatingDetailSchema, { unrepresentable: "any" }),
       AgentRunInput: z.toJSONSchema(agentRunCreateSchema, { unrepresentable: "any" }),
       AgentConfigurationMutation: z.toJSONSchema(agentConfigurationMutationSchema, { unrepresentable: "any" }),
       AgentApprovalDecision: z.toJSONSchema(approvalDecisionSchema, { unrepresentable: "any" }),

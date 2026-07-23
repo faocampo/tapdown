@@ -4,8 +4,13 @@ import type { TransitionActor } from "@/modules/kanban/domain/types";
 const database = vi.hoisted(() => {
   const tx = {
     team: { findFirst: vi.fn() },
+    membership: { findMany: vi.fn() },
     initiative: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
     project: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
+    projectMilestone: { findMany: vi.fn() },
+    projectRisk: { findMany: vi.fn() },
+    projectDecision: { findMany: vi.fn() },
+    projectUpdate: { create: vi.fn() },
     activity: { create: vi.fn() },
     auditEvent: { create: vi.fn() },
     outboxEvent: { create: vi.fn() },
@@ -69,6 +74,10 @@ describe("persistent project and initiative runtime", () => {
     database.client.$transaction.mockImplementation(async (callback: (value: typeof database.tx) => Promise<unknown>) => callback(database.tx));
     database.tx.project.findMany.mockResolvedValue([]);
     database.tx.initiative.findMany.mockResolvedValue([]);
+    database.tx.membership.findMany.mockResolvedValue([]);
+    database.tx.projectMilestone.findMany.mockResolvedValue([]);
+    database.tx.projectRisk.findMany.mockResolvedValue([]);
+    database.tx.projectDecision.findMany.mockResolvedValue([]);
     database.tx.activity.create.mockResolvedValue({});
     database.tx.auditEvent.create.mockResolvedValue({});
     database.tx.outboxEvent.create.mockResolvedValue({});
@@ -227,5 +236,104 @@ describe("persistent project and initiative runtime", () => {
   it("requires workspace administration for initiative mutations", async () => {
     await expect(workRuntime.createInitiative(manager, { name: "Workspace initiative" }, "request-manager")).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(workRuntime.updateInitiative(manager, "initiative-a", 1, { name: "Changed" }, "request-manager")).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  it("freezes a canonical project update and its health transition atomically", async () => {
+    const ownerId = "88888888-8888-4888-8888-888888888888";
+    database.tx.project.findFirst.mockResolvedValue({
+      ...projectRow,
+      issues: [{
+        id: "99999999-9999-4999-8999-999999999999",
+        stateId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        version: 3,
+        updatedAt: new Date("2026-07-23T10:00:00.000Z"),
+        blockedFromStateId: null,
+        state: { category: "completed" },
+      }],
+    });
+    database.tx.membership.findMany.mockResolvedValue([{ userId: ownerId }]);
+    database.tx.projectMilestone.findMany.mockResolvedValue([{ id: "milestone-1", name: "Beta", status: "planned" }]);
+    database.tx.projectRisk.findMany.mockResolvedValue([{ id: "risk-1", title: "Capacity", status: "open" }]);
+    database.tx.projectDecision.findMany.mockResolvedValue([{ id: "decision-1", text: "Keep scope" }]);
+    database.tx.project.update.mockResolvedValue({
+      id: projectRow.id,
+      version: 2,
+      state: "active",
+      health: "at_risk",
+      updatedAt: new Date("2026-07-23T12:00:00.000Z"),
+    });
+    database.tx.projectUpdate.create.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
+      id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      ...data,
+      createdAt: new Date("2026-07-23T12:00:00.000Z"),
+    }));
+
+    const update = await workRuntime.createProjectUpdate(manager, projectRow.id, {
+      health: "at_risk",
+      changeSummary: "Capacity risk increased.",
+      confidence: 60,
+      decisionsNeeded: ["Reduce scope"],
+      ownerIds: [ownerId],
+    }, "request-project-update", "project-update-key");
+
+    expect(update).toMatchObject({
+      projectId: projectRow.id,
+      healthTransition: { from: "on_track", to: "at_risk" },
+      sourceSnapshot: {
+        schemaVersion: 1,
+        project: { id: projectRow.id, version: 2, state: "active", health: "at_risk" },
+        rollup: { projectId: projectRow.id, progressSource: "issues", progress: 100, totalIssues: 1, completedIssues: 1 },
+        milestones: [expect.objectContaining({ id: "milestone-1" })],
+        risks: [expect.objectContaining({ id: "risk-1" })],
+        decisions: [expect.objectContaining({ id: "decision-1" })],
+      },
+    });
+    expect(database.tx.project.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: projectRow.id },
+      data: expect.objectContaining({ health: "at_risk", computedProgress: 100, version: { increment: 1 } }),
+    }));
+    expect(database.tx.projectUpdate.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        projectId: projectRow.id,
+        sourceSnapshot: expect.objectContaining({ schemaVersion: 1, datasetVersion: expect.stringMatching(/^[a-f0-9]{64}$/) }),
+      }),
+    }));
+    expect(database.tx.activity.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ eventType: "project.update.created", requestId: "request-project-update" }) }));
+    expect(database.tx.auditEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ metadata: expect.objectContaining({ healthTransition: { from: "on_track", to: "at_risk" } }) }) }));
+    expect(database.tx.outboxEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ payload: expect.objectContaining({ datasetVersion: update.sourceSnapshot.datasetVersion }) }) }));
+    expect(database.tx.idempotencyKey.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ keyHash: "project-update-key", response: expect.objectContaining({ sourceSnapshot: expect.objectContaining({ datasetVersion: update.sourceSnapshot.datasetVersion }) }) }) }));
+    expect(database.client.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: "Serializable" });
+  });
+
+  it("rejects inactive or cross-workspace update owners without persisting a snapshot", async () => {
+    database.tx.project.findFirst.mockResolvedValue({ ...projectRow, issues: [] });
+    database.tx.membership.findMany.mockResolvedValue([]);
+
+    await expect(workRuntime.createProjectUpdate(manager, projectRow.id, {
+      health: "on_track",
+      changeSummary: "Owner scope test.",
+      confidence: 90,
+      decisionsNeeded: [],
+      ownerIds: ["88888888-8888-4888-8888-888888888888"],
+    }, "request-invalid-owner")).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+
+    expect(database.tx.project.update).not.toHaveBeenCalled();
+    expect(database.tx.projectUpdate.create).not.toHaveBeenCalled();
+    expect(database.tx.activity.create).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when a member attempts to publish a project update", async () => {
+    database.tx.project.findFirst.mockResolvedValue({ ...projectRow, issues: [] });
+
+    await expect(workRuntime.createProjectUpdate(member, projectRow.id, {
+      health: "on_track",
+      changeSummary: "Unauthorized.",
+      confidence: 90,
+      decisionsNeeded: [],
+      ownerIds: [],
+    }, "request-member-update")).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+    expect(database.tx.project.update).not.toHaveBeenCalled();
+    expect(database.tx.projectUpdate.create).not.toHaveBeenCalled();
   });
 });
