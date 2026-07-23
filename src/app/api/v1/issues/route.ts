@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { apiError, idempotencyKey, requestId, scopedIdempotencyKey, withApiErrorBoundary } from "@/lib/api";
 import { resolveActor } from "@/lib/auth/actor";
 import { issueCreateRequestSchema } from "@/modules/work/application/schemas";
+import { issueListQuerySchema } from "@/modules/work/application/schemas";
 import { workRuntime } from "@/modules/work/application/runtime";
 import { parseFilterAst } from "@/modules/work/application/filter";
 
@@ -9,11 +10,8 @@ export async function GET(request: NextRequest) {
   const id = requestId(request.headers);
   return withApiErrorBoundary(async () => {
     const actor = await resolveActor();
-    const size = Math.min(Math.max(Number(request.nextUrl.searchParams.get("page[size]") ?? 50), 1), 100);
-    const query = request.nextUrl.searchParams.get("q")?.trim() || undefined;
-    const cursor = request.nextUrl.searchParams.get("after") || undefined;
-    const rawFilter = request.nextUrl.searchParams.get("filter"); const filter = rawFilter ? parseFilterAst(rawFilter) : undefined;
-    const page = await workRuntime.listIssues(actor, { size, query, cursor, filter });
+    const input = issueListQuerySchema.parse({ query: request.nextUrl.searchParams.get("q") ?? undefined, pageSize: request.nextUrl.searchParams.get("page[size]") ?? undefined, after: request.nextUrl.searchParams.get("after") ?? undefined, filter: request.nextUrl.searchParams.get("filter") ?? undefined });
+    const page = await workRuntime.listIssues(actor, { size: input.pageSize, query: input.query, cursor: input.after, filter: input.filter ? parseFilterAst(input.filter) : undefined });
     return NextResponse.json({ data: page.records, meta: { nextCursor: page.nextCursor }, requestId: id }, { headers: { "x-request-id": id, "cache-control": "private, no-store" } });
   }, id);
 }

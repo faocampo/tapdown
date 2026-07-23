@@ -8,23 +8,11 @@ import type { IssueCreateInput } from "./schemas";
 import { matchesFilter, type FilterAst } from "./filter";
 import { compileInitiativeFilter, compileIssueFilter, compileProjectFilter } from "./query-compiler";
 import { findValidIdempotencyReplay, idempotencyRetentionUntil } from "@/lib/idempotency";
+import { createWorkRepository, issueInclude, type IssueRow } from "../infrastructure/repositories";
 
 const isPostgresMode = () => process.env.KANBAN_PERSISTENCE_MODE === "postgres";
 const isUuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 async function getDemoState() { return (await import("./demo-runtime")).demoState; }
-
-const issueInclude = {
-  team: { select: { id: true, key: true, name: true, workflowId: true } },
-  project: { select: { id: true, name: true, initiativeId: true } },
-  state: { select: { id: true, name: true, category: true, color: true, position: true } },
-  assignees: { include: { user: true } },
-  labels: { include: { label: true } },
-  comments: { where: { deletedAt: null }, orderBy: { createdAt: "asc" as const }, include: { author: true } },
-  activities: { orderBy: { createdAt: "asc" as const } },
-  links: true,
-} satisfies Prisma.IssueInclude;
-
-type IssueRow = Prisma.IssueGetPayload<{ include: typeof issueInclude }>;
 
 function person(user: { id: string; displayName: string; email: string; avatarUrl: string | null }): Person {
   const name = user.displayName || user.email;
@@ -130,17 +118,18 @@ export const workRuntime = {
       return { records: page, nextCursor: filtered.length > start + input.size ? page.at(-1)?.id ?? null : null };
     }
     const prisma = getPrisma();
+    const repository = createWorkRepository(prisma);
     const where: Prisma.IssueWhereInput = input.filter ? compileIssueFilter(actor, input.filter) : { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) };
     if (input.query) where.OR = [{ identifier: { contains: input.query, mode: "insensitive" } }, { title: { contains: input.query, mode: "insensitive" } }, { searchText: { contains: input.query, mode: "insensitive" } }];
-    const rows = await prisma.issue.findMany({ where, include: issueInclude, orderBy: [{ updatedAt: "desc" }, { id: "desc" }], take: input.size + 1, ...(input.cursor ? { skip: 1, cursor: { id: input.cursor } } : {}) });
+    const rows = await repository.listIssues({ where, take: input.size, cursor: input.cursor });
     const page = rows.slice(0, input.size).map(mapIssue);
     return { records: page, nextCursor: rows.length > input.size ? page.at(-1)?.id ?? null : null };
   },
 
   async findIssue(actor: TransitionActor, identifier: string) {
     if (!isPostgresMode()) return (await demoVisibleIssues(actor)).find((issue) => issue.id === identifier || issue.identifier === identifier) ?? null;
-    const prisma = getPrisma();
-    const row = await prisma.issue.findFirst({ where: { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor), OR: [{ identifier }, ...(isUuid(identifier) ? [{ id: identifier }] : [])] }, include: issueInclude });
+    const repository = createWorkRepository(getPrisma());
+    const row = await repository.findIssue({ workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor), OR: [{ identifier }, ...(isUuid(identifier) ? [{ id: identifier }] : [])] });
     return row ? mapIssue(row) : null;
   },
 

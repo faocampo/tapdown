@@ -2,6 +2,7 @@ import { z } from "zod";
 import { forecastSchema, kanbanPolicyInputSchema, notificationPreferenceSchema, transitionIssueSchema } from "./schemas";
 import { agentConfigurationMutationSchema, agentRunCreateSchema, approvalDecisionSchema } from "@/modules/agent/application/schemas";
 import { filterAstSchema } from "@/modules/work/application/filter";
+import { issueListQuerySchema } from "@/modules/work/application/schemas";
 import { demandCreateSchema, demandTriageSchema } from "@/modules/demand/application/schemas";
 import { customerRequestSchema, customerSchema, evidenceSchema } from "@/modules/evidence/application/customer-schemas";
 import { threatFindingReviewSchema } from "@/modules/architecture/application/schemas";
@@ -14,6 +15,8 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
     info: { title: "Curve API", version: "1.0.0", description: "Server-authoritative work management and Kanban flow contracts." },
     servers: [{ url: origin }],
     paths: {
+      "/api/v1/issues": { get: { operationId: "listIssues", summary: "List authorized issues with cursor pagination and canonical filters", parameters: [{ name: "q", in: "query", schema: { type: "string", maxLength: 200 } }, { name: "page[size]", in: "query", schema: { type: "integer", minimum: 1, maximum: 100, default: 50 } }, { name: "after", in: "query", schema: { type: "string" } }, { name: "filter", in: "query", schema: { type: "string" } }] }, post: { operationId: "createIssue", summary: "Create an authorized issue" } },
+      "/api/v1/issues/{id}": { get: { operationId: "getIssue", summary: "Read an authorized issue detail" }, patch: { operationId: "updateIssue", summary: "Update an authorized issue with optimistic concurrency" } },
       "/api/v1/issues/{id}/transition": { post: { operationId: "transitionIssue", summary: "Transition an issue through its team workflow", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }], requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/TransitionIssueInput" } } } }, responses: { "200": { description: "Transition accepted with a fresh capacity snapshot" }, "409": { description: "FLOW_VERSION_CONFLICT" }, "422": { description: "WIP_LIMIT_EXCEEDED or policy validation error" } } } },
       "/api/v1/workflows/{id}/kanban-policy": { get: { operationId: "getWorkflowPolicy", summary: "Read the active Definition of Workflow", responses: { "200": { description: "Active policy or null" } } } },
       "/api/v1/workflows/{id}/kanban-policies": { post: { operationId: "createKanbanPolicy", summary: "Create an immutable policy draft version", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/KanbanPolicyInput" } } } }, responses: { "201": { description: "Policy draft created" } } } },
@@ -73,6 +76,7 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       ForecastInput: z.toJSONSchema(forecastSchema, { unrepresentable: "any" }),
       NotificationPreferenceInput: z.toJSONSchema(notificationPreferenceSchema, { unrepresentable: "any" }),
       SavedViewFilter: z.toJSONSchema(filterAstSchema, { unrepresentable: "any" }),
+      IssueListQuery: z.toJSONSchema(issueListQuerySchema, { unrepresentable: "any" }),
       AgentRunInput: z.toJSONSchema(agentRunCreateSchema, { unrepresentable: "any" }),
       AgentConfigurationMutation: z.toJSONSchema(agentConfigurationMutationSchema, { unrepresentable: "any" }),
       AgentApprovalDecision: z.toJSONSchema(approvalDecisionSchema, { unrepresentable: "any" }),
