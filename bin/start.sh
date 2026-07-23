@@ -4,7 +4,7 @@ set -e
 cd "$(dirname "$0")/.."
 
 if [ ! -f .env.local ]; then
-  echo "Missing .env.local. Run scripts/install.sh first." >&2
+  echo "Missing .env.local. Run bin/install.sh first." >&2
   exit 1
 fi
 
@@ -40,6 +40,11 @@ start_service() {
   CURVE_RUNTIME_ROLE="$role" nohup "$@" > "$PID_DIR/curve-$role.log" 2>&1 &
   echo $! > "$pid_file"
   echo "$name started (PID $(cat "$pid_file")). Logs: $PID_DIR/curve-$role.log"
+  if [ "$role" = "web" ]; then
+    port="${PORT:-3000}"
+    url="${NEXT_PUBLIC_APP_URL:-http://localhost:$port}"
+    echo "Open $url in your browser."
+  fi
 }
 
 start_service "web" "$WEB_PID" "web" npm run dev
