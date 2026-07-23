@@ -15,6 +15,15 @@ describe("work runtime", () => {
     expect(page.records.some((issue) => issue.teamId === "team-ai")).toBe(false);
   });
 
+  it("returns a stable cursor for bounded issue pages", async () => {
+    const first = await workRuntime.listIssues(actor, { size: 2 });
+    expect(first.records).toHaveLength(2);
+    expect(first.nextCursor).toBeTruthy();
+    const second = await workRuntime.listIssues(actor, { size: 2, cursor: first.nextCursor ?? undefined });
+    expect(second.records).toHaveLength(2);
+    expect(second.records.map((issue) => issue.id)).not.toEqual(expect.arrayContaining(first.records.map((issue) => issue.id)));
+  });
+
   it("keeps search and dashboard scoped to the same visible dataset", async () => {
     const search = await workRuntime.search({ ...actor, role: "member" }, "web");
     const dashboard = await workRuntime.dashboard({ ...actor, role: "member" });

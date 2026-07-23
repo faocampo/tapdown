@@ -54,6 +54,8 @@ export function WorkspaceApp() {
   const searchParams = useSearchParams();
   const section = pathname.split("/")[3] || "my-work";
   const [issues, setIssues] = useState<Issue[]>([]);
+  const [issuesNextCursor, setIssuesNextCursor] = useState<string | null>(null);
+  const [issuesLoadingMore, setIssuesLoadingMore] = useState(false);
   const [workspaceTeams, setWorkspaceTeams] = useState<Team[]>([]);
   const [workspaceWorkflows, setWorkspaceWorkflows] = useState<Workflow[]>([]);
   const [workspaceProjects, setWorkspaceProjects] = useState<Project[]>([]);
@@ -98,10 +100,26 @@ export function WorkspaceApp() {
     void fetch(`/api/v1/issues?${params.toString()}`, { cache: "no-store" }).then(async (response) => {
       const body = await response.json() as { data?: Issue[]; error?: { message?: string } };
       if (!response.ok) throw new Error(body.error?.message ?? "Issues could not be loaded.");
-      if (active) setIssues(body.data ?? []);
+      if (active) { setIssues(body.data ?? []); setIssuesNextCursor((body as { meta?: { nextCursor?: string | null } }).meta?.nextCursor ?? null); }
     }).catch((error) => { if (active) announce(error instanceof Error ? error.message : "Issues could not be loaded."); });
     return () => { active = false; };
   }, [announce, section, searchParams]);
+
+  const loadMoreIssues = useCallback(async () => {
+    if (section !== "issues" || !issuesNextCursor || issuesLoadingMore) return;
+    setIssuesLoadingMore(true);
+    try {
+      const params = new URLSearchParams({ "page[size]": "100", after: issuesNextCursor });
+      const query = searchParams.get("q"); const filter = searchParams.get("filter");
+      if (query) params.set("q", query); if (filter) params.set("filter", filter);
+      const response = await fetch(`/api/v1/issues?${params.toString()}`, { cache: "no-store" });
+      const body = await response.json() as { data?: Issue[]; meta?: { nextCursor?: string | null }; error?: { message?: string } };
+      if (!response.ok) throw new Error(body.error?.message ?? "More issues could not be loaded.");
+      setIssues((current) => { const existing = new Set(current.map((issue) => issue.id)); return [...current, ...(body.data ?? []).filter((issue) => !existing.has(issue.id))]; });
+      setIssuesNextCursor(body.meta?.nextCursor ?? null);
+    } catch (error) { announce(error instanceof Error ? error.message : "More issues could not be loaded."); }
+    finally { setIssuesLoadingMore(false); }
+  }, [announce, issuesLoadingMore, issuesNextCursor, searchParams, section]);
 
   useEffect(() => {
     const selected = searchParams.get("selected");
@@ -275,7 +293,7 @@ export function WorkspaceApp() {
           <Button size="sm" onClick={() => setCreateOpen(true)}><Plus size={14} /> New issue <kbd style={{ background: "transparent", borderColor: "rgba(255,255,255,.3)", color: "white", boxShadow: "none" }}>C</kbd></Button>
         </header>
         <main className="content">
-          {section === "issues" && <IssuesView issues={issues} teams={workspaceTeams} states={workflowStates} workspaceId={workspace.id} workspaceSlug={workspace.slug} announce={announce} onSelect={selectIssue} onBulkUpdate={bulkUpdateIssues} />}
+          {section === "issues" && <IssuesView issues={issues} teams={workspaceTeams} states={workflowStates} workspaceId={workspace.id} workspaceSlug={workspace.slug} announce={announce} onSelect={selectIssue} onBulkUpdate={bulkUpdateIssues} hasMoreIssues={Boolean(issuesNextCursor)} loadingMoreIssues={issuesLoadingMore} onLoadMoreIssues={loadMoreIssues} />}
           {section === "roadmap" && (projectDetail ? <ProjectDetailView detail={projectDetail} workspaceSlug={workspace.slug} announce={announce} onBack={() => router.replace(`/w/${workspace.slug}/roadmap`)} onSelect={selectIssue} /> : <RoadmapView initiatives={workspaceInitiatives} projects={workspaceProjects} teams={workspaceTeams} onProjectSelect={(id) => router.replace(`/w/${workspace.slug}/roadmap?project=${id}`)} />)}
           {section === "initiatives" && (initiativeDetail ? <InitiativeDetailView detail={initiativeDetail} workspaceSlug={workspace.slug} onBack={() => router.replace(`/w/${workspace.slug}/initiatives`)} onSelect={selectIssue} /> : <InitiativesView initiatives={workspaceInitiatives} onInitiativeSelect={(id) => router.replace(`/w/${workspace.slug}/initiatives?initiative=${id}`)} />)}
           {section === "demand" && <PersistedDemandView teams={workspaceTeams} announce={announce} />}
@@ -353,7 +371,7 @@ function Metric({ icon: Icon, label, value, foot, positive, onClick }: { icon: t
   return <button className="metric-card" style={{ textAlign: "left" }} onClick={onClick}><div className="metric-label"><Icon size={14} />{label}</div><div className="metric-value">{value}</div><div className={`metric-foot ${positive ? "positive" : ""}`}>{foot}</div></button>;
 }
 
-function IssuesView({ issues, teams, states, workspaceId, workspaceSlug, announce, onSelect, onBulkUpdate }: { issues: Issue[]; teams: Team[]; states: WorkflowState[]; workspaceId: string; workspaceSlug: string; announce: (message: string) => void; onSelect: (issue: Issue) => void; onBulkUpdate: (issueIds: string[], patch: { priority?: Priority; dueDate?: string | null }) => Promise<void> }) {
+function IssuesView({ issues, teams, states, workspaceId, workspaceSlug, announce, onSelect, onBulkUpdate, hasMoreIssues, loadingMoreIssues, onLoadMoreIssues }: { issues: Issue[]; teams: Team[]; states: WorkflowState[]; workspaceId: string; workspaceSlug: string; announce: (message: string) => void; onSelect: (issue: Issue) => void; onBulkUpdate: (issueIds: string[], patch: { priority?: Priority; dueDate?: string | null }) => Promise<void>; hasMoreIssues: boolean; loadingMoreIssues: boolean; onLoadMoreIssues: () => Promise<void> }) {
   const router = useRouter(); const params = useSearchParams();
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkPriority, setBulkPriority] = useState<Priority>("medium");
@@ -383,6 +401,7 @@ function IssuesView({ issues, teams, states, workspaceId, workspaceSlug, announc
       <div className="toolbar"><span className="toolbar-divider" /><div style={{ position: "relative" }}><Search size={13} style={{ position: "absolute", left: 9, top: 8, color: "var(--faint)" }} /><input aria-label="Search issues" value={query} onChange={(event) => updateQuery(event.target.value)} className="field" placeholder="Search issues…" style={{ height: 30, width: 190, padding: "0 8px 0 28px", fontSize: 11 }} /></div>{teamFilter && <button className="filter-chip" onClick={() => { const next = new URLSearchParams(params.toString()); next.delete("team"); router.replace(`/w/${workspaceSlug}/issues${next.toString() ? `?${next.toString()}` : ""}`, { scroll: false }); }}>Team filter <X size={11} /></button>}<span className="toolbar-count">{filtered.length} issues</span></div>
       {selectedVisibleCount > 0 && <div className="toolbar" role="toolbar" aria-label="Bulk issue actions"><strong>{selectedVisibleCount} selected</strong><label className="property-hint" htmlFor="bulk-priority">Priority</label><select id="bulk-priority" className="field" value={bulkPriority} onChange={(event) => setBulkPriority(event.target.value as Priority)} style={{ height: 30, width: 120 }}><option value="urgent">Urgent</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="none">No priority</option></select><Button size="sm" onClick={() => void applyBulkUpdate()} disabled={bulkBusy}>{bulkBusy ? "Updating…" : "Update priority"}</Button><Button variant="ghost" size="sm" onClick={() => setSelectedIds(new Set())} disabled={bulkBusy}>Clear</Button></div>}
       {view === "list" ? <IssueList issues={filtered} teams={teams} states={states} group={group} onSelect={onSelect} selectedIds={selectedIds} onToggle={toggleSelected} allSelected={selectedVisibleCount === filtered.length && filtered.length > 0} onToggleAll={toggleAllVisible} onContextMenu={openContextMenu} /> : <IssueBoard issues={filtered} states={states} onSelect={onSelect} selectedIds={selectedIds} onToggle={toggleSelected} onContextMenu={openContextMenu} />}
+      {hasMoreIssues && <div className="load-more"><Button variant="secondary" size="sm" onClick={() => void onLoadMoreIssues()} disabled={loadingMoreIssues}>{loadingMoreIssues ? "Loading more issues…" : "Load more issues"}</Button></div>}
       {contextMenu && <div className="context-menu" role="menu" aria-label={`Actions for ${contextMenu.issue.identifier}`} style={{ position: "fixed", left: contextMenu.x, top: contextMenu.y, zIndex: 30 }} onClick={(event) => event.stopPropagation()}><strong className="context-menu-label">{contextMenu.issue.identifier}</strong><button role="menuitem" onClick={() => void runContextAction("open")}>Open issue</button><button role="menuitem" onClick={() => void runContextAction("select")}>{selectedIds.has(contextMenu.issue.id) ? "Unselect issue" : "Select issue"}</button><button role="menuitem" disabled={bulkBusy} onClick={() => void runContextAction("priority")}>Set priority to {bulkPriority}</button></div>}
     </div>
   );
