@@ -23,12 +23,42 @@ export const kanbanRuntime = {
     assertTeamAccess(actor, actor.workspaceId, teamId);
     if (!isPostgresMode()) {
       const response = await (await demoApplication()).getMetrics(teamId, filters);
-      return { ...response, datasetVersion: flowMetricDatasetVersion({ metrics: response.metrics, previous: response.previous, filters: response.filters }), dataQuality: response.metrics.dataQuality };
+      const generatedAt = new Date().toISOString();
+      return {
+        ...response,
+        datasetVersion: flowMetricDatasetVersion({
+          current: { ...response.metrics, workItemAgesSeconds: [] },
+          previous: { ...response.previous, workItemAgesSeconds: [] },
+        }),
+        sourceWatermark: generatedAt,
+        exclusions: {
+          estimatedHistory: response.metrics.dataQuality.estimated,
+          unavailableHistory: response.metrics.dataQuality.unavailable,
+          cancelledRuns: 0,
+          cycleTimePolicy: "Cycle-time percentiles include exact delivered flow runs and exclude estimated, unavailable, and cancelled history.",
+          forecastPolicy: "Forecasts include exact delivered flow runs and exclude estimated, unavailable, cancelled, and incomplete history.",
+        },
+        dataQuality: response.metrics.dataQuality,
+        generatedAt,
+      };
     }
     const to = filters.to ?? new Date(); const from = filters.from ?? new Date(to.getTime() - 30 * 86_400_000); const span = Math.max(1, to.getTime() - from.getTime());
-    const [metrics, previous] = await Promise.all([postgres.getMetrics(teamId, actor, filters.classOfService, { from, to }, filters.projectId, filters.workflowId), postgres.getMetrics(teamId, actor, filters.classOfService, { from: new Date(from.getTime() - span), to: from }, filters.projectId, filters.workflowId)]);
+    const [currentResult, previousResult] = await Promise.all([postgres.getMetrics(teamId, actor, filters.classOfService, { from, to }, filters.projectId, filters.workflowId), postgres.getMetrics(teamId, actor, filters.classOfService, { from: new Date(from.getTime() - span), to: from }, filters.projectId, filters.workflowId)]);
+    const { metrics } = currentResult;
+    const previous = previousResult.metrics;
     const responseFilters = { ...filters, from, to };
-    return { metrics, previous, filters: responseFilters, datasetVersion: flowMetricDatasetVersion({ metrics, previous, filters: responseFilters }), dataQuality: metrics.dataQuality, generatedAt: new Date().toISOString(), definitions: { wip: "Committed and unfinished flow runs.", throughput: "Delivered flow runs in the selected interval.", age: "Elapsed calendar time since commitment.", cycleTime: "Elapsed calendar time from commitment through delivery." } };
+    const sourceWatermarks = [currentResult.source.sourceWatermark, previousResult.source.sourceWatermark].filter((value): value is string => Boolean(value));
+    return {
+      metrics,
+      previous,
+      filters: responseFilters,
+      datasetVersion: flowMetricDatasetVersion({ current: currentResult.source.datasetVersion, previous: previousResult.source.datasetVersion }),
+      sourceWatermark: sourceWatermarks.length ? sourceWatermarks.sort().at(-1)! : null,
+      exclusions: currentResult.source.exclusions,
+      dataQuality: metrics.dataQuality,
+      generatedAt: new Date().toISOString(),
+      definitions: { wip: "Committed and unfinished flow runs.", throughput: "Delivered flow runs in the selected interval.", age: "Elapsed calendar time since commitment.", cycleTime: "Elapsed calendar time from commitment through delivery." },
+    };
   },
   async transition(command: TransitionCommand, actor: TransitionActor, requestId: string, idempotencyKey?: string) { if (!flowEnabled()) return isPostgresMode() ? postgres.transitionLegacy(command, actor, requestId, idempotencyKey) : (await demoApplication()).transitionLegacy(command, actor); return isPostgresMode() ? postgres.transition(command, actor, requestId, idempotencyKey) : (await demoApplication()).transition(command, actor, requestId); },
   async pullNext(teamId: string, actor: TransitionActor, expectedVersion: number | undefined, requestId: string, idempotencyKey: string) { assertTeamAccess(actor, actor.workspaceId, teamId, "issue.transition"); return isPostgresMode() ? postgres.pullNext(teamId, actor, expectedVersion, requestId, idempotencyKey) : (await demoApplication()).pullNext(teamId, actor, expectedVersion); },

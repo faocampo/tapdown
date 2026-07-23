@@ -1,5 +1,5 @@
 import { Prisma } from "@/generated/prisma/client";
-import { evaluateAdditionalFlowSignals } from "@/modules/kanban/domain/signals";
+import { evaluateAdditionalFlowSignals, flowSignalWindow } from "@/modules/kanban/domain/signals";
 import { ingestIntegrationDemandSignal } from "@/modules/integrations/demand-ingestion";
 import { sanitizeWorkerDiagnostic } from "./diagnostics";
 
@@ -15,10 +15,56 @@ export function resolveNotificationRecipients(input: { userIds: string[]; teamId
   });
 }
 
-async function evaluateKanbanAlerts(workspaceId: string) {
+function optionalDate(value: unknown) {
+  if (typeof value !== "string") return undefined;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+}
+
+async function rebuildMetricProjection(job: Job, context: JobContext) {
+  if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") {
+    context.log({ event: "kanban_metric_rebuild_skipped", workspace_id: job.workspaceId, job_id: job.id, persistence: "disabled" });
+    return;
+  }
+  const payload = job.payload as { issueId?: string; teamId?: string; occurredAt?: string; scheduledAt?: string; delivered?: boolean; workflowId?: string };
+  const { rebuildKanbanMetrics } = await import("./kanban-metrics");
+  const result = await rebuildKanbanMetrics(job.workspaceId, {
+    issueId: payload.issueId,
+    teamId: payload.teamId,
+    from: optionalDate(payload.occurredAt),
+    observedAt: job.type === "kanban.metric.rebuild" ? optionalDate(payload.scheduledAt) : undefined,
+  });
+  context.log({
+    event: "kanban_metric_rebuild",
+    workspace_id: job.workspaceId,
+    job_id: job.id,
+    source_event: job.type,
+    issue_id: payload.issueId,
+    team_id: payload.teamId,
+    ...result,
+  });
+  if (job.type === "kanban.issue.transitioned" && payload.delivered) {
+    const { getPrisma } = await import("@/lib/db");
+    const invalidated = await getPrisma().forecastCache.deleteMany({
+      where: { workspaceId: job.workspaceId, teamId: payload.teamId, workflowId: payload.workflowId },
+    });
+    context.log({
+      event: "kanban_forecast_cache_invalidated",
+      workspace_id: job.workspaceId,
+      job_id: job.id,
+      team_id: payload.teamId,
+      workflow_id: payload.workflowId,
+      deleted: invalidated.count,
+      reason: "delivery",
+    });
+  }
+}
+
+async function evaluateKanbanAlerts(workspaceId: string, now = new Date()) {
   if (process.env.KANBAN_PERSISTENCE_MODE !== "postgres") return 0;
   const { getPrisma } = await import("@/lib/db");
-  const prisma = getPrisma(); const now = new Date();
+  const prisma = getPrisma();
+  const windowKey = flowSignalWindow(now);
   const recipientCache = new Map<string, string[]>();
   const recipientsFor = async (teamId: string, outcome: string) => {
     const cacheKey = `${teamId}:${outcome}`;
@@ -35,7 +81,15 @@ async function evaluateKanbanAlerts(workspaceId: string) {
     recipientCache.set(cacheKey, eligible);
     return eligible;
   };
-  const issues = await prisma.issue.findMany({ where: { workspaceId, archivedAt: null, deliveredAt: null }, include: { team: { select: { id: true, workflowId: true } }, blocks: { where: { resolvedAt: null }, select: { id: true, escalationAt: true } } }, take: 5_000 });
+  const [issues, overdueOverrides] = await Promise.all([
+    prisma.issue.findMany({ where: { workspaceId, archivedAt: null, deliveredAt: null }, include: { team: { select: { id: true, workflowId: true } }, blocks: { where: { resolvedAt: null }, select: { id: true, escalationAt: true } } }, take: 5_000 }),
+    prisma.wipLimitOverride.findMany({
+      where: { workspaceId, resolvedAt: null, expiresAt: { lte: now }, issue: { archivedAt: null } },
+      select: { id: true, expiresAt: true, issue: { select: { id: true, teamId: true, identifier: true } }, limit: { select: { name: true } } },
+      take: 5_000,
+      orderBy: [{ expiresAt: "asc" }, { id: "asc" }],
+    }),
+  ]);
   const issuesByTeam = new Map<string, typeof issues>();
   for (const issue of issues) issuesByTeam.set(issue.teamId, [...(issuesByTeam.get(issue.teamId) ?? []), issue]);
   const workflowIds = [...new Set(issues.map((issue) => issue.team.workflowId).filter((id): id is string => Boolean(id)))];
@@ -46,12 +100,35 @@ async function evaluateKanbanAlerts(workspaceId: string) {
   let created = 0;
   const emit = async (input: { teamId: string; issueId?: string; outcome: string; type: string; title: string; body: string; actionUrl: string; deduplicationKey: string }) => {
     const recipients = await recipientsFor(input.teamId, input.outcome);
-    for (const recipientId of recipients) {
-      const deduplicationKey = `${input.deduplicationKey}:${recipientId}`;
-      const result = await prisma.kanbanNotification.upsert({ where: { deduplicationKey }, update: {}, create: { workspaceId, teamId: input.teamId, issueId: input.issueId, recipientId, type: input.type, title: input.title, body: input.body, actionUrl: input.actionUrl, deduplicationKey } });
-      if (result.createdAt.getTime() >= now.getTime() - 1_000) created += 1;
-    }
+    if (!recipients.length) return;
+    const result = await prisma.kanbanNotification.createMany({
+      data: recipients.map((recipientId) => ({
+        workspaceId,
+        teamId: input.teamId,
+        issueId: input.issueId,
+        recipientId,
+        type: input.type,
+        title: input.title,
+        body: input.body,
+        actionUrl: input.actionUrl,
+        deduplicationKey: `${input.deduplicationKey}:${recipientId}`,
+      })),
+      skipDuplicates: true,
+    });
+    created += result.count;
   };
+  for (const override of overdueOverrides) {
+    await emit({
+      teamId: override.issue.teamId,
+      issueId: override.issue.id,
+      outcome: "wip_override_overdue",
+      type: "wip_override_overdue",
+      title: `${override.issue.identifier} WIP override is overdue`,
+      body: `${override.limit.name} remained overridden after ${override.expiresAt?.toISOString() ?? "its expiry"}.`,
+      actionUrl: `/w/curve/issues?selected=${override.issue.id}`,
+      deduplicationKey: `hourly:override:${override.id}:${windowKey}`,
+    });
+  }
   for (const issue of issues) {
     const policy = issue.team.workflowId ? policiesByWorkflow.get(issue.team.workflowId) ?? null : null;
     if (!policy) continue;
@@ -59,12 +136,12 @@ async function evaluateKanbanAlerts(workspaceId: string) {
     if (issue.committedAt && sle) {
       const progress = (now.getTime() - issue.committedAt.getTime()) / 1000 / sle.targetSeconds;
       const status = progress >= 1 ? "breached" : progress >= .7 ? "warning" : null;
-      if (status) await emit({ teamId: issue.teamId, issueId: issue.id, outcome: status === "breached" ? "sle_breach" : "sle_warning", type: `sle_${status}`, title: `${issue.identifier} SLE ${status}`, body: `Work-item age is ${Math.round(progress * 100)}% of the ${sle.targetProbability}% target.`, actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `hourly:sle:${issue.id}:${policy.version}:${status}` });
+      if (status) await emit({ teamId: issue.teamId, issueId: issue.id, outcome: status === "breached" ? "sle_breach" : "sle_warning", type: `sle_${status}`, title: `${issue.identifier} SLE ${status}`, body: `Work-item age is ${Math.round(progress * 100)}% of the ${sle.targetProbability}% target.`, actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `hourly:sle:${issue.id}:${policy.version}:${status}:${windowKey}` });
     }
-    if (issue.committedAt) for (const block of issue.blocks) if (block.escalationAt && block.escalationAt <= now) await emit({ teamId: issue.teamId, issueId: issue.id, outcome: "blocker_escalation", type: "blocker_escalation", title: `${issue.identifier} blocker requires escalation`, body: "A blocker passed its configured escalation time.", actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `hourly:block:${block.id}` });
+    if (issue.committedAt) for (const block of issue.blocks) if (block.escalationAt && block.escalationAt <= now) await emit({ teamId: issue.teamId, issueId: issue.id, outcome: "blocker_escalation", type: "blocker_escalation", title: `${issue.identifier} blocker requires escalation`, body: "A blocker passed its configured escalation time.", actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `hourly:block:${block.id}:${windowKey}` });
     const classPolicy = policy.classPolicies.find((candidate) => candidate.key === issue.classOfService);
     const threshold = classPolicy?.inactivityThresholdSeconds;
-    if (issue.committedAt && threshold && issue.currentStateEnteredAt && now.getTime() - issue.currentStateEnteredAt.getTime() >= threshold * 1000) await emit({ teamId: issue.teamId, issueId: issue.id, outcome: "stale_work", type: "stale_work", title: `${issue.identifier} may be stale`, body: `No state change for ${Math.round((now.getTime() - issue.currentStateEnteredAt.getTime()) / 86_400_000)} days.`, actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `hourly:stale:${issue.id}:${policy.version}` });
+    if (issue.committedAt && threshold && issue.currentStateEnteredAt && now.getTime() - issue.currentStateEnteredAt.getTime() >= threshold * 1000) await emit({ teamId: issue.teamId, issueId: issue.id, outcome: "stale_work", type: "stale_work", title: `${issue.identifier} may be stale`, body: `No state change for ${Math.round((now.getTime() - issue.currentStateEnteredAt.getTime()) / 86_400_000)} days.`, actionUrl: `/w/curve/issues?selected=${issue.id}`, deduplicationKey: `hourly:stale:${issue.id}:${policy.version}:${windowKey}` });
     const signalCacheKey = `${issue.teamId}:${policy.id}`;
     if (!additionalSignalsEmitted.has(signalCacheKey)) {
       const signals = evaluateAdditionalFlowSignals({
@@ -79,6 +156,7 @@ async function evaluateKanbanAlerts(workspaceId: string) {
         },
         issues: issuesByTeam.get(issue.teamId) ?? [],
         now,
+        windowKey,
       });
       for (const signal of signals) await emit(signal);
       additionalSignalsEmitted.add(signalCacheKey);
@@ -188,7 +266,7 @@ const handlers: Record<string, (job: Job, context: JobContext) => Promise<void>>
       skipDuplicates: true,
     });
   },
-  "issue.created": async (job, context) => context.log({ event: "issue_arrival_projected", workspace_id: job.workspaceId, job_id: job.id }),
+  "issue.created": rebuildMetricProjection,
   "gitlab.event": async (job, context) => context.log({ event: "gitlab_event_processing", workspace_id: job.workspaceId, job_id: job.id }),
   "slack.delivery": async (job, context) => context.log({ event: "slack_delivery_processing", workspace_id: job.workspaceId, job_id: job.id }),
   "integration.webhook.received": async (job, context) => {
@@ -216,16 +294,15 @@ const handlers: Record<string, (job: Job, context: JobContext) => Promise<void>>
     const payload = job.payload as { resourceId?: string; action?: string };
     context.log({ event: "command_audit_projected", workspace_id: job.workspaceId, job_id: job.id, aggregate_id: payload.resourceId, action: payload.action });
   },
-  "kanban.issue.transitioned": async (job, context) => {
-    context.log({ event: "kanban_metric_aggregation_requested", workspace_id: job.workspaceId, job_id: job.id, aggregate: "daily_flow_and_capacity" });
-    context.log({ event: "kanban_signal_evaluation_requested", workspace_id: job.workspaceId, job_id: job.id, signals: ["sle", "wip_violation", "fixed_date_risk", "bottleneck", "stale_work"] });
+  "kanban.issue.transitioned": rebuildMetricProjection,
+  "kanban.block.created": rebuildMetricProjection,
+  "kanban.block.resolved": rebuildMetricProjection,
+  "kanban.metric.rebuild": rebuildMetricProjection,
+  "kanban.alert.evaluate": async (job, context) => {
+    const scheduledAt = optionalDate((job.payload as { scheduledAt?: string }).scheduledAt) ?? new Date();
+    const created = await evaluateKanbanAlerts(job.workspaceId, scheduledAt);
+    context.log({ event: "kanban_alert_evaluation", workspace_id: job.workspaceId, job_id: job.id, evaluation_window: scheduledAt.toISOString(), notifications_created: created });
   },
-  "kanban.metric.rebuild": async (job, context) => {
-    const { rebuildKanbanMetrics } = await import("./kanban-metrics");
-    const result = await rebuildKanbanMetrics(job.workspaceId);
-    context.log({ event: "kanban_metric_rebuild", workspace_id: job.workspaceId, job_id: job.id, ...result });
-  },
-  "kanban.alert.evaluate": async (job, context) => { const created = await evaluateKanbanAlerts(job.workspaceId); context.log({ event: "kanban_alert_evaluation", workspace_id: job.workspaceId, job_id: job.id, notifications_created: created }); },
   "agent.run.queued": async (job, context) => { const { dispatchAgentRun } = await import("@/modules/agent/application/dispatcher"); const result = await dispatchAgentRun((job.payload as { runId?: string }).runId ?? job.id); context.log({ event: "agent_execution_dispatch", workspace_id: job.workspaceId, job_id: job.id, result }); },
   "report.delivery.queued": async (job, context) => {
     const { markReportDeliveryNeedsProvider } = await import("@/modules/reports/application/runtime");

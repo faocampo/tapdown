@@ -11,7 +11,8 @@ describe("flow metrics", () => {
       { issueId: "c", teamId: "t", workflowId: "w", classOfService: "standard" as const, committedAt: "2026-07-01T00:00:00Z", cancelledAt: "2026-07-02T00:00:00Z", blockedSeconds: 0, activeSeconds: 0, dataQuality: "exact" as const },
     ];
     const metrics = calculateFlowMetrics(samples, [flowIssue({ stateId: "development", committedAt: "2026-07-02T00:00:00Z" })], new Date("2026-07-03T00:00:00Z"));
-    expect(metrics).toMatchObject({ wip: 1, throughput: 1, cycleTimesSeconds: [86400], blockedSeconds: 3600 });
+    expect(metrics).toMatchObject({ wip: 1, throughput: 1, cycleTimesSeconds: [86400], blockedSeconds: 3600, activeSeconds: 43200 });
+    expect(metrics.dataQuality).toEqual({ exact: 3, estimated: 1, unavailable: 0 });
     expect(metrics.flowEfficiency).toBe(0.5);
   });
   it("buckets reporting dates in workspace timezone", () => expect(bucketDate("2026-07-21T01:00:00Z", "America/Argentina/Buenos_Aires")).toBe("2026-07-20"));
@@ -41,6 +42,15 @@ describe("flow metrics", () => {
       { reportingDate: "2026-07-01", stateId: "ready", classOfService: "standard", endOfDayWip: 2, arrivals: 0, commitments: 0, deliveries: 0, cancellations: 0, blockedItems: 1, accumulatedBlockedSeconds: 240, lastObservedAt: "2026-07-01T10:00:00Z" },
       { reportingDate: "2026-07-01", stateId: "development", classOfService: "standard", endOfDayWip: 3, arrivals: 0, commitments: 0, deliveries: 0, cancellations: 0, blockedItems: 0, accumulatedBlockedSeconds: 240, lastObservedAt: "2026-07-01T10:00:00Z" },
     ]);
-    expect(daily[0]).toMatchObject({ wip: 5, blockedItems: 1, blockedSeconds: 240 });
+    expect(daily[0]).toMatchObject({ wip: 5, blockedItems: 1, blockedSeconds: 480 });
+  });
+
+  it("keeps team and workflow dimensions distinct when consolidating workspace metrics", () => {
+    const rows = [
+      { teamId: "team-a", workflowId: "workflow-a", reportingDate: "2026-07-01", stateId: "ready", classOfService: "standard", endOfDayWip: 2, arrivals: 1, commitments: 1, deliveries: 0, cancellations: 0, blockedItems: 1, accumulatedBlockedSeconds: 120, lastObservedAt: "2026-07-01T10:00:00Z" },
+      { teamId: "team-b", workflowId: "workflow-b", reportingDate: "2026-07-01", stateId: "ready", classOfService: "standard", endOfDayWip: 3, arrivals: 2, commitments: 2, deliveries: 1, cancellations: 0, blockedItems: 2, accumulatedBlockedSeconds: 240, lastObservedAt: "2026-07-01T10:00:00Z" },
+    ];
+    expect(consolidateDailyMetrics(rows)[0]).toMatchObject({ wip: 5, arrivals: 3, commitments: 3, deliveries: 1, blockedItems: 3, blockedSeconds: 360 });
+    expect(consolidateCumulativeFlow(rows)[0]).toMatchObject({ states: [{ stateId: "ready", wip: 5 }], totalWip: 5 });
   });
 });

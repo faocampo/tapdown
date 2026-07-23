@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateAdditionalFlowSignals } from "./signals";
+import { evaluateAdditionalFlowSignals, flowSignalWindow } from "./signals";
 
 const policy = {
   id: "policy-1", version: 2, commitmentStateId: "ready", deliveryStateId: "done",
@@ -40,5 +40,15 @@ describe("Kanban flow signals", () => {
       now: new Date("2026-07-20T00:00:00Z"),
     });
     expect(signals).toEqual(expect.arrayContaining([expect.objectContaining({ outcome: "fixed_date_risk", issueId: "candidate" })]));
+  });
+
+  it("uses stable hourly windows for replay-safe notification keys", () => {
+    expect(flowSignalWindow(new Date("2026-07-21T12:59:59Z"))).toBe("2026-07-21T12:00:00.000Z");
+    const issue = { id: "a", teamId: "team-1", identifier: "CUR-1", stateId: "build", classOfService: "standard" as const, committedAt: "2026-07-20T00:00:00Z" };
+    const first = evaluateAdditionalFlowSignals({ policy, issues: [issue], now: new Date("2026-07-21T12:10:00Z") });
+    const replay = evaluateAdditionalFlowSignals({ policy, issues: [issue], now: new Date("2026-07-21T12:55:00Z") });
+    const nextWindow = evaluateAdditionalFlowSignals({ policy, issues: [issue], now: new Date("2026-07-21T13:00:00Z") });
+    expect(first[0]?.deduplicationKey).toBe(replay[0]?.deduplicationKey);
+    expect(nextWindow[0]?.deduplicationKey).not.toBe(first[0]?.deduplicationKey);
   });
 });

@@ -48,7 +48,16 @@ export const kanbanBoardQuerySchema = z.object({
 });
 export const flowMetricsResponseSchema = z.object({
   datasetVersion: z.string().regex(/^[0-9a-f]{64}$/),
+  generatedAt: z.string().datetime(),
+  sourceWatermark: z.string().datetime().nullable(),
   dataQuality: z.object({ exact: z.number().int().nonnegative(), estimated: z.number().int().nonnegative(), unavailable: z.number().int().nonnegative() }),
+  exclusions: z.object({
+    estimatedHistory: z.number().int().nonnegative(),
+    unavailableHistory: z.number().int().nonnegative(),
+    cancelledRuns: z.number().int().nonnegative(),
+    cycleTimePolicy: z.string().min(1),
+    forecastPolicy: z.string().min(1),
+  }),
 }).passthrough();
 
 export const forecastSchema = z.object({
@@ -112,7 +121,7 @@ export const experimentUpdateSchema = z.object({
 export const notificationPreferenceSchema = z.object({
   scopeType: z.enum(["user", "team", "view"]),
   scopeId: z.string().uuid().optional(),
-  outcome: z.enum(["sle_warning", "sle_breach", "wip_violation", "fixed_date_risk", "bottleneck", "blocker_escalation", "stale_work", "review_reminder", "report_delivery", "view_updates"]),
+  outcome: z.enum(["sle_warning", "sle_breach", "wip_violation", "wip_override_overdue", "fixed_date_risk", "bottleneck", "blocker_escalation", "stale_work", "review_reminder", "report_delivery", "view_updates"]),
   channel: z.enum(["in_app", "slack", "email"]),
   enabled: z.boolean(),
 }).superRefine((value, context) => {

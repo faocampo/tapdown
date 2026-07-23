@@ -1,10 +1,15 @@
 import { bucketDate } from "./metrics";
+import {
+  buildFlowIntervals,
+  intersectIntervals,
+  intervalSeconds,
+  stateAt,
+  type EvidenceBlock,
+  type EvidenceFlowKind,
+  type EvidenceTransition,
+  type FlowIntervalSummary,
+} from "./flow-intervals";
 import type { ClassOfService, DataQuality } from "./types";
-
-export interface RebuildTransition {
-  toStateId: string;
-  occurredAt: string | Date;
-}
 
 export interface RebuildFlowRun {
   workspaceId: string;
@@ -14,11 +19,21 @@ export interface RebuildFlowRun {
   committedAt: string | Date;
   deliveredAt?: string | Date | null;
   cancelledAt?: string | Date | null;
-  blockedTimeSeconds: number;
-  blocked: boolean;
   dataQuality: DataQuality;
   initialStateId?: string;
-  transitions: RebuildTransition[];
+  transitions: EvidenceTransition[];
+  stateKinds: Record<string, EvidenceFlowKind>;
+  blocks: EvidenceBlock[];
+}
+
+export interface RebuildArrival {
+  workspaceId: string;
+  teamId: string;
+  workflowId: string;
+  stateId: string;
+  classOfService: ClassOfService;
+  occurredAt: string | Date;
+  dataQuality: DataQuality;
 }
 
 export interface RebuiltDailyMetric {
@@ -44,77 +59,144 @@ function worseQuality(left: DataQuality, right: DataQuality): DataQuality {
   return qualityRank[left] >= qualityRank[right] ? left : right;
 }
 
-function localDate(value: string | Date, timezone: string) {
-  return bucketDate(value, timezone);
-}
-
 function dateParts(value: string) {
   const [year, month, day] = value.split("-").map(Number);
   return { year, month, day };
 }
 
-function nextDate(value: string) {
+export function nextLocalDate(value: string) {
   const parts = dateParts(value);
-  const next = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + 1));
-  return next.toISOString().slice(0, 10);
+  return new Date(Date.UTC(parts.year, parts.month - 1, parts.day + 1)).toISOString().slice(0, 10);
+}
+
+export function zonedStartOfDay(value: string, timezone: string) {
+  const target = dateParts(value);
+  const desired = Date.UTC(target.year, target.month - 1, target.day);
+  let candidate = desired;
+  const formatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const parts = formatter.formatToParts(new Date(candidate));
+    const part = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((entry) => entry.type === type)?.value);
+    const represented = Date.UTC(part("year"), part("month") - 1, part("day"), part("hour"), part("minute"), part("second"));
+    const adjustment = desired - represented;
+    candidate += adjustment;
+    if (adjustment === 0) break;
+  }
+  return new Date(candidate);
 }
 
 function datesBetween(from: string, to: string) {
   const dates: string[] = [];
-  let cursor = from;
-  while (cursor <= to) { dates.push(cursor); cursor = nextDate(cursor); }
+  for (let cursor = from; cursor <= to; cursor = nextLocalDate(cursor)) dates.push(cursor);
   return dates;
 }
 
-function stateAt(run: RebuildFlowRun, date: string, timezone: string) {
-  const ordered = [...run.transitions].sort((left, right) => new Date(left.occurredAt).getTime() - new Date(right.occurredAt).getTime());
-  let state = run.initialStateId;
-  for (const transition of ordered) {
-    if (localDate(transition.occurredAt, timezone) > date) break;
-    state = transition.toStateId;
-  }
-  return state;
+function summaryState(summary: FlowIntervalSummary, value: Date) {
+  return stateAt(summary, value) ?? summary.stateIntervals.at(-1);
 }
 
-/**
- * Rebuild daily dimensions from immutable flow-run evidence. The function is
- * pure so workers can retry the same dataset and produce byte-equivalent rows.
- */
-export function rebuildDailyMetrics(input: { runs: RebuildFlowRun[]; timezone: string; from: Date; to: Date }) {
-  const fromDate = localDate(input.from, input.timezone);
-  const toDate = localDate(input.to, input.timezone);
+export function rebuildDailyMetrics(input: {
+  runs: RebuildFlowRun[];
+  arrivals?: RebuildArrival[];
+  timezone: string;
+  from: Date;
+  to: Date;
+}) {
+  const fromDate = bucketDate(input.from, input.timezone);
+  const toDate = bucketDate(input.to, input.timezone);
+  const observationExclusive = new Date(input.to.getTime() + 1);
   const rows = new Map<string, RebuiltDailyMetric>();
   const dates = datesBetween(fromDate, toDate);
+  const ensureRow = (value: {
+    workspaceId: string;
+    teamId: string;
+    workflowId: string;
+    reportingDate: string;
+    stateId: string;
+    classOfService: ClassOfService;
+    dataQuality: DataQuality;
+  }) => {
+    const key = `${value.reportingDate}:${value.stateId}:${value.classOfService}`;
+    const row = rows.get(key) ?? {
+      ...value,
+      endOfDayWip: 0,
+      arrivals: 0,
+      commitments: 0,
+      deliveries: 0,
+      cancellations: 0,
+      blockedItems: 0,
+      accumulatedBlockedSeconds: 0,
+    };
+    row.dataQuality = worseQuality(row.dataQuality, value.dataQuality);
+    rows.set(key, row);
+    return row;
+  };
+
+  for (const arrival of input.arrivals ?? []) {
+    const reportingDate = bucketDate(arrival.occurredAt, input.timezone);
+    if (reportingDate < fromDate || reportingDate > toDate) continue;
+    ensureRow({ ...arrival, reportingDate }).arrivals += 1;
+  }
 
   for (const run of input.runs) {
-    const committedDate = localDate(run.committedAt, input.timezone);
+    const summary = buildFlowIntervals(run, observationExclusive);
     const terminal = run.deliveredAt ?? run.cancelledAt;
-    const terminalDate = terminal ? localDate(terminal, input.timezone) : null;
-    const firstDate = committedDate < fromDate ? fromDate : committedDate;
-    const lastDate = terminalDate && terminalDate < toDate ? terminalDate : toDate;
-    if (lastDate < firstDate) continue;
-    for (const date of dates) {
-      if (date < firstDate || date > lastDate) continue;
-      const stateId = stateAt(run, date, input.timezone);
-      if (!stateId) continue;
-      const activeAtEndOfDay = committedDate <= date && (!terminalDate || terminalDate > date);
-      const key = `${date}:${stateId}:${run.classOfService}`;
-      const row = rows.get(key) ?? {
-        workspaceId: run.workspaceId, teamId: run.teamId, workflowId: run.workflowId, reportingDate: date,
-        stateId, classOfService: run.classOfService, endOfDayWip: 0, arrivals: 0, commitments: 0,
-        deliveries: 0, cancellations: 0, blockedItems: 0, accumulatedBlockedSeconds: 0, dataQuality: "exact",
-      };
-      row.endOfDayWip += activeAtEndOfDay ? 1 : 0;
-      row.blockedItems += activeAtEndOfDay && run.blocked ? 1 : 0;
-      row.accumulatedBlockedSeconds += run.blockedTimeSeconds;
-      row.dataQuality = worseQuality(row.dataQuality, run.dataQuality);
-      if (date === committedDate) { row.arrivals += 1; row.commitments += 1; }
-      if (terminalDate === date) {
-        if (run.deliveredAt) row.deliveries += 1;
+    const committedDate = bucketDate(run.committedAt, input.timezone);
+    const terminalDate = terminal ? bucketDate(terminal, input.timezone) : null;
+    const commitmentState = summaryState(summary, new Date(Math.min(summary.end.getTime(), summary.start.getTime() + 1)));
+    if (commitmentState && committedDate >= fromDate && committedDate <= toDate) {
+      ensureRow({ ...run, reportingDate: committedDate, stateId: commitmentState.stateId }).commitments += 1;
+    }
+    if (terminal && terminalDate && terminalDate >= fromDate && terminalDate <= toDate) {
+      const terminalState = summaryState(summary, new Date(Math.max(summary.start.getTime(), summary.end.getTime() - 1)));
+      if (terminalState) {
+        const row = ensureRow({ ...run, reportingDate: terminalDate, stateId: terminalState.stateId });
+        if (run.deliveredAt && run.dataQuality === "exact") row.deliveries += 1;
         if (run.cancelledAt) row.cancellations += 1;
       }
-      rows.set(key, row);
+    }
+
+    for (const reportingDate of dates) {
+      const dayStart = zonedStartOfDay(reportingDate, input.timezone);
+      const dayEnd = zonedStartOfDay(nextLocalDate(reportingDate), input.timezone);
+      const observedEnd = new Date(Math.min(dayEnd.getTime(), observationExclusive.getTime()));
+      if (observedEnd <= dayStart || summary.start >= observedEnd) continue;
+      const terminalAt = terminal ? new Date(terminal) : null;
+      const activeAtObservation = summary.start < observedEnd && (!terminalAt || terminalAt >= observedEnd);
+      const observationPoint = new Date(Math.max(dayStart.getTime(), observedEnd.getTime() - 1));
+      const observedState = activeAtObservation ? summaryState(summary, observationPoint) : undefined;
+      if (observedState) {
+        const row = ensureRow({ ...run, reportingDate, stateId: observedState.stateId });
+        row.endOfDayWip += 1;
+        if (summary.blockedIntervals.some((interval) => interval.start <= observationPoint && observationPoint < interval.end)) row.blockedItems += 1;
+      }
+
+      const dayInterval = { start: dayStart, end: observedEnd };
+      for (const stateInterval of summary.stateIntervals) {
+        const stateDay = intersectIntervals(stateInterval, dayInterval);
+        if (!stateDay) continue;
+        let blockedSeconds = 0;
+        for (const block of summary.blockedIntervals) {
+          const overlap = intersectIntervals(stateDay, block);
+          if (overlap) blockedSeconds += intervalSeconds(overlap);
+        }
+        if (blockedSeconds > 0) {
+          ensureRow({ ...run, reportingDate, stateId: stateInterval.stateId }).accumulatedBlockedSeconds += blockedSeconds;
+        }
+      }
     }
   }
-  return [...rows.values()].sort((left, right) => `${left.reportingDate}:${left.stateId}:${left.classOfService}`.localeCompare(`${right.reportingDate}:${right.stateId}:${right.classOfService}`));
+
+  return [...rows.values()].sort((left, right) =>
+    `${left.reportingDate}:${left.stateId}:${left.classOfService}`.localeCompare(`${right.reportingDate}:${right.stateId}:${right.classOfService}`),
+  );
 }

@@ -187,11 +187,26 @@ export interface FlowMetrics {
   workItemAgesSeconds: number[];
   cycleTimesSeconds: number[];
   blockedSeconds: number;
+  activeSeconds: number;
   flowEfficiency: number | null;
   percentiles: Record<"p50" | "p70" | "p85" | "p95", number | null>;
   dataQuality: { exact: number; estimated: number; unavailable: number };
   daily: DailyFlowMetric[];
   cumulativeFlow: CumulativeFlowMetric[];
+}
+
+export interface FlowMetricExclusions {
+  estimatedHistory: number;
+  unavailableHistory: number;
+  cancelledRuns: number;
+  cycleTimePolicy: string;
+  forecastPolicy: string;
+}
+
+export interface FlowMetricSource {
+  datasetVersion: string;
+  sourceWatermark: string | null;
+  exclusions: FlowMetricExclusions;
 }
 
 export interface DailyFlowMetric {

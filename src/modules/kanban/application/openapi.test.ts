@@ -11,6 +11,14 @@ describe("Kanban OpenAPI contract", () => {
     expect(forecast.properties).toEqual(expect.objectContaining({ mode: expect.any(Object), simulations: expect.any(Object), seed: expect.any(Object) }));
     expect(document.paths["/api/v1/kanban/forecasts/{id}"]).toEqual(expect.objectContaining({ get: expect.any(Object) }));
     expect(document.components.schemas).toHaveProperty("FlowMetricsResponse");
+    const flowMetrics = document.components.schemas.FlowMetricsResponse as { properties?: Record<string, unknown>; required?: string[] };
+    expect(flowMetrics.properties).toEqual(expect.objectContaining({
+      datasetVersion: expect.any(Object),
+      generatedAt: expect.any(Object),
+      sourceWatermark: expect.any(Object),
+      exclusions: expect.any(Object),
+    }));
+    expect(flowMetrics.required).toEqual(expect.arrayContaining(["datasetVersion", "generatedAt", "sourceWatermark", "dataQuality", "exclusions"]));
     expect(document.components.schemas).toHaveProperty("KanbanBoardQuery");
     expect(document.paths["/api/v1/teams/{teamId}/flow-metrics"]).toMatchObject({ get: { parameters: expect.arrayContaining([expect.objectContaining({ name: "filter" })]) } });
     expect(document.paths["/api/v1/teams/{teamId}/kanban-board"]).toMatchObject({ get: { parameters: expect.arrayContaining([expect.objectContaining({ name: "filter" })]) } });

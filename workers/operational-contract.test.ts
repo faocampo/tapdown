@@ -30,12 +30,23 @@ describe("worker operational contracts", () => {
     expect(main).toContain("WORKER_SHUTDOWN_GRACE_MS");
     expect(main).toContain("WORKER_CONCURRENCY");
     expect(outbox).toContain('"outbox_failed"');
-    expect(outbox).toContain("correlationId: correlation.correlationId");
+    expect(outbox).toContain("correlation_id: correlation.correlationId");
     expect(outbox).toContain("outbox_event_id: correlation.outboxEventId");
     expect(deployment).toContain('command: ["npm", "run", "worker"]');
     expect(deployment).toContain("CURVE_RUNTIME_ROLE, value: worker");
     expect(dockerfile).toContain("FROM node:22-alpine@sha256:");
     expect(dockerfile).toContain("npm prune --omit=dev");
     expect(dockerfile).toContain("USER curve");
+  });
+
+  it("rebuilds flow projections from evidence instead of incrementing outbox counters", () => {
+    const outbox = read("workers/outbox.ts");
+    const handlers = read("workers/index.ts");
+    expect(outbox).not.toContain("kanbanMetricDaily");
+    expect(outbox).not.toContain("increment:");
+    expect(handlers).toContain('"issue.created": rebuildMetricProjection');
+    expect(handlers).toContain('"kanban.issue.transitioned": rebuildMetricProjection');
+    expect(handlers).toContain('"kanban.block.created": rebuildMetricProjection');
+    expect(handlers).toContain('"kanban.block.resolved": rebuildMetricProjection');
   });
 });

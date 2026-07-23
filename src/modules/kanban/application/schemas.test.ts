@@ -5,6 +5,7 @@ import {
   experimentSchema,
   experimentUpdateSchema,
   flowMetricsQuerySchema,
+  flowMetricsResponseSchema,
   reviewStartSchema,
 } from "./schemas";
 
@@ -51,5 +52,24 @@ describe("Kanban request bounds", () => {
       from: "2025-01-01T00:00:00.000Z",
       to: "2026-07-01T00:00:00.000Z",
     }).success).toBe(false);
+  });
+
+  it("requires evidence and exclusion metadata on flow metric responses", () => {
+    const metadata = {
+      datasetVersion: "a".repeat(64),
+      generatedAt: "2026-07-23T12:00:00.000Z",
+      sourceWatermark: "2026-07-23T11:59:00.000Z",
+      dataQuality: { exact: 3, estimated: 1, unavailable: 0 },
+      exclusions: {
+        estimatedHistory: 1,
+        unavailableHistory: 0,
+        cancelledRuns: 2,
+        cycleTimePolicy: "Exact delivered runs only.",
+        forecastPolicy: "Exact completed observations only.",
+      },
+    };
+    expect(flowMetricsResponseSchema.safeParse(metadata).success).toBe(true);
+    expect(flowMetricsResponseSchema.safeParse({ ...metadata, sourceWatermark: undefined }).success).toBe(false);
+    expect(flowMetricsResponseSchema.safeParse({ ...metadata, exclusions: undefined }).success).toBe(false);
   });
 });

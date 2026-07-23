@@ -1,9 +1,11 @@
 import { getPrisma } from "@/lib/db";
 import { Prisma } from "@/generated/prisma/client";
-import { bucketDate, calculateFlowMetrics, consolidateCumulativeFlow, consolidateDailyMetrics } from "../domain/metrics";
+import { bucketDate, calculateFlowMetrics, consolidateCumulativeFlow, consolidateDailyMetrics, flowMetricDatasetVersion, type DailyMetricRow } from "../domain/metrics";
+import { rebuildDailyMetrics } from "../domain/daily-rebuild";
+import { buildFlowIntervals } from "../domain/flow-intervals";
 import { capacitySnapshotFromProjection, evaluateSle, evaluateTransitionFromProjection, KanbanError, recommendWipLimit, validatePolicy } from "../domain/policy";
 import type { CapacityProjection } from "../domain/policy";
-import type { ClassOfService, FlowIssue, KanbanPolicy, TransitionActor, TransitionCommand } from "../domain/types";
+import type { ClassOfService, FlowIssue, FlowMetricSource, KanbanPolicy, TransitionActor, TransitionCommand } from "../domain/types";
 import { recordSecurityEvent, withTransactionRetry } from "@/lib/observability";
 import { notificationPreferenceSchema } from "../application/schemas";
 import { flowMetricDelta } from "../domain/transition-delta";
@@ -121,6 +123,49 @@ const policyInclude = {
 
 const MAX_BOARD_ISSUES = 10_000;
 const MAX_METRIC_FLOW_RUNS = 50_000;
+
+const metricRunInclude = {
+  issue: {
+    select: {
+      id: true,
+      workspaceId: true,
+      teamId: true,
+      stateId: true,
+      identifier: true,
+      title: true,
+      classOfService: true,
+      dueDate: true,
+      version: true,
+      archivedAt: true,
+      currentStateEnteredAt: true,
+      committedAt: true,
+      deliveredAt: true,
+      activeFlowRunId: true,
+      blockedFromStateId: true,
+      createdAt: true,
+      updatedAt: true,
+      team: { select: { workflowId: true } },
+      blocks: {
+        select: { id: true, startedAt: true, resolvedAt: true },
+        orderBy: [{ startedAt: "asc" as const }, { id: "asc" as const }],
+      },
+    },
+  },
+  policy: {
+    select: {
+      statePolicies: {
+        select: { stateId: true, flowKind: true },
+        orderBy: { stateId: "asc" as const },
+      },
+    },
+  },
+  transitions: {
+    select: { id: true, fromStateId: true, toStateId: true, occurredAt: true, dataQuality: true },
+    orderBy: [{ occurredAt: "asc" as const }, { id: "asc" as const }],
+  },
+} satisfies Prisma.IssueFlowRunInclude;
+
+type MetricRunRow = Prisma.IssueFlowRunGetPayload<{ include: typeof metricRunInclude }>;
 
 type PolicyRow = Prisma.KanbanPolicyGetPayload<{ include: typeof policyInclude }>;
 
@@ -300,44 +345,205 @@ export class PostgresKanbanRepository {
 
   async getMetrics(teamId: string, actor: TransitionActor, classOfService?: ClassOfService, range?: { from: Date; to: Date }, projectId?: string, workflowId?: string) {
     const prisma = getPrisma();
-    const team = await prisma.team.findFirst({ where: { id: teamId, workspaceId: actor.workspaceId }, select: { id: true, workflowId: true } });
+    const team = await prisma.team.findFirst({ where: { id: teamId, workspaceId: actor.workspaceId }, select: { id: true, workflowId: true, workspace: { select: { timezone: true } } } });
     if (!team) throw new KanbanError("FORBIDDEN", "You do not have access to this team.");
     if (!team.workflowId) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "The team has no workflow configured.");
     if (workflowId && workflowId !== team.workflowId) throw new KanbanError("FORBIDDEN", "The requested workflow is not assigned to this team.");
     assertTeamAccess(actor, actor.workspaceId, teamId);
-    const dailyFrom = range?.from ?? new Date(Date.now() - 90 * 86_400_000);
-    const runWhere = { teamId, classOfService, dataQuality: "exact" as const, issue: projectId ? { projectId } : undefined, deliveredAt: { gte: dailyFrom, lte: range?.to ?? new Date() } };
-    const runCount = await prisma.issueFlowRun.count({ where: runWhere });
-    if (runCount > MAX_METRIC_FLOW_RUNS) throw new KanbanError("RATE_LIMITED", "The selected metric interval exceeds the query budget. Narrow the date range or team filter.", { runCount, maximum: MAX_METRIC_FLOW_RUNS });
-    const [runs, activeRows] = await Promise.all([
-      prisma.issueFlowRun.findMany({ where: runWhere, take: MAX_METRIC_FLOW_RUNS, orderBy: { committedAt: "asc" } }),
-      prisma.issue.findMany({ where: { teamId, projectId: projectId ?? undefined, archivedAt: null, committedAt: { not: null }, deliveredAt: null, classOfService }, include: { team: { select: { workflowId: true } } } }),
+    const to = range?.to ?? new Date();
+    const dailyFrom = range?.from ?? new Date(to.getTime() - 90 * 86_400_000);
+    const issueScope = { archivedAt: null, ...(projectId ? { projectId } : {}) };
+    const baseRunWhere = { workspaceId: actor.workspaceId, teamId, workflowId: team.workflowId, classOfService, issue: issueScope } satisfies Prisma.IssueFlowRunWhereInput;
+    const runWhere = {
+      ...baseRunWhere,
+      OR: [
+        { deliveredAt: { gte: dailyFrom, lte: to } },
+        { cancelledAt: { gte: dailyFrom, lte: to } },
+      ],
+    } satisfies Prisma.IssueFlowRunWhereInput;
+    const activeRunWhere = {
+      ...baseRunWhere,
+      committedAt: { lte: to },
+      OR: [
+        { deliveredAt: null, cancelledAt: null },
+        { deliveredAt: { gt: to } },
+        { cancelledAt: { gt: to } },
+      ],
+    } satisfies Prisma.IssueFlowRunWhereInput;
+    const [runCount, activeRunCount] = await Promise.all([
+      prisma.issueFlowRun.count({ where: runWhere }),
+      prisma.issueFlowRun.count({ where: activeRunWhere }),
     ]);
-    const dailyRows = projectId ? [] : await prisma.kanbanMetricDaily.findMany({
+    if (runCount + activeRunCount > MAX_METRIC_FLOW_RUNS) {
+      throw new KanbanError("RATE_LIMITED", "The selected metric interval exceeds the query budget. Narrow the date range or team filter.", {
+        runCount: runCount + activeRunCount,
+        maximum: MAX_METRIC_FLOW_RUNS,
+      });
+    }
+    const [runs, activeRuns] = await Promise.all([
+      prisma.issueFlowRun.findMany({ where: runWhere, include: metricRunInclude, take: MAX_METRIC_FLOW_RUNS, orderBy: [{ committedAt: "asc" }, { id: "asc" }] }),
+      prisma.issueFlowRun.findMany({ where: activeRunWhere, include: metricRunInclude, take: MAX_METRIC_FLOW_RUNS, orderBy: [{ committedAt: "asc" }, { id: "asc" }] }),
+    ]);
+    const persistedDailyRows = projectId ? [] : await prisma.kanbanMetricDaily.findMany({
       where: { teamId, workflowId: team.workflowId, classOfService, reportingDate: { gte: dailyFrom, ...(range?.to ? { lte: range.to } : {}) } },
-      select: { reportingDate: true, stateId: true, classOfService: true, endOfDayWip: true, arrivals: true, commitments: true, deliveries: true, cancellations: true, blockedItems: true, accumulatedBlockedSeconds: true, dataQuality: true, lastObservedAt: true },
-      orderBy: [{ reportingDate: "asc" }, { lastObservedAt: "asc" }],
+      select: { teamId: true, workflowId: true, reportingDate: true, stateId: true, classOfService: true, endOfDayWip: true, arrivals: true, commitments: true, deliveries: true, cancellations: true, blockedItems: true, accumulatedBlockedSeconds: true, dataQuality: true, lastObservedAt: true },
+      orderBy: [{ reportingDate: "asc" }, { stateId: "asc" }, { classOfService: "asc" }, { lastObservedAt: "asc" }],
     });
-    const [transitions, statePolicies] = await Promise.all([
-      prisma.issueStateTransition.findMany({ where: { flowRunId: { in: runs.map((run) => run.id) } }, orderBy: { occurredAt: "asc" } }),
-      prisma.kanbanStatePolicy.findMany({ where: { policyId: { in: [...new Set(runs.map((run) => run.policyId))] }, flowKind: "active" }, select: { policyId: true, stateId: true } }),
-    ]);
+
+    const summaryFor = (run: MetricRunRow, observedAt = to) => buildFlowIntervals({
+      committedAt: run.committedAt,
+      deliveredAt: run.deliveredAt,
+      cancelledAt: run.cancelledAt,
+      initialStateId: run.transitions[0]?.fromStateId ?? run.transitions[0]?.toStateId,
+      stateKinds: Object.fromEntries(run.policy.statePolicies.map((state) => [state.stateId, state.flowKind])),
+      transitions: run.transitions,
+      blocks: run.issue.blocks,
+      dataQuality: run.dataQuality,
+    }, observedAt);
     const samples = runs.map((run) => {
-      const ledger = transitions.filter((transition) => transition.flowRunId === run.id); const activeStates = new Set(statePolicies.filter((state) => state.policyId === run.policyId).map((state) => state.stateId));
-      let activeSeconds = 0; let enteredAt = run.committedAt; let currentStateId = ledger[0]?.toStateId;
-      for (const transition of ledger.slice(1)) { if (currentStateId && activeStates.has(currentStateId)) activeSeconds += Math.max(0, Math.floor((transition.occurredAt.getTime() - enteredAt.getTime()) / 1000)); enteredAt = transition.occurredAt; currentStateId = transition.toStateId; }
-      const terminal = run.deliveredAt ?? run.cancelledAt; if (terminal && currentStateId && activeStates.has(currentStateId)) activeSeconds += Math.max(0, Math.floor((terminal.getTime() - enteredAt.getTime()) / 1000));
-      if (!ledger.length) activeSeconds = Math.max(0, (run.cycleTimeSeconds ?? 0) - run.blockedTimeSeconds);
-      return { issueId: run.issueId, teamId: run.teamId, workflowId: run.workflowId, classOfService: run.classOfService, committedAt: run.committedAt.toISOString(), deliveredAt: toIso(run.deliveredAt), cancelledAt: toIso(run.cancelledAt), blockedSeconds: run.blockedTimeSeconds, activeSeconds: Math.max(0, activeSeconds - run.blockedTimeSeconds), dataQuality: run.dataQuality };
+      const summary = summaryFor(run);
+      return {
+        issueId: run.issueId,
+        teamId: run.teamId,
+        workflowId: run.workflowId,
+        classOfService: run.classOfService,
+        committedAt: run.committedAt.toISOString(),
+        deliveredAt: toIso(run.deliveredAt),
+        cancelledAt: toIso(run.cancelledAt),
+        blockedSeconds: summary.blockedSeconds,
+        activeSeconds: summary.activeTouchSeconds,
+        dataQuality: run.dataQuality,
+      };
     });
-    const metrics = calculateFlowMetrics(samples, activeRows.map(mapIssue));
+    const activeIssues = activeRuns.map((run) => ({
+      ...mapIssue(run.issue),
+      committedAt: run.committedAt.toISOString(),
+      deliveredAt: undefined,
+      activeFlowRunId: run.id,
+      dataQuality: run.dataQuality,
+    }));
+    const metrics = calculateFlowMetrics(samples, activeIssues, to);
+    let dailyRows: DailyMetricRow[] = persistedDailyRows;
+    let projectDailyRuns: MetricRunRow[] = [];
+    let projectArrivals: Array<{
+      id: string;
+      workspaceId: string;
+      teamId: string;
+      stateId: string;
+      classOfService: ClassOfService;
+      createdAt: Date;
+      stateTransitions: Array<{ fromStateId: string }>;
+    }> = [];
+    if (projectId) {
+      const projectRunWhere = {
+        ...baseRunWhere,
+        committedAt: { lte: to },
+        OR: [
+          { deliveredAt: null, cancelledAt: null },
+          { deliveredAt: { gte: dailyFrom } },
+          { cancelledAt: { gte: dailyFrom } },
+        ],
+      } satisfies Prisma.IssueFlowRunWhereInput;
+      [projectDailyRuns, projectArrivals] = await Promise.all([
+        prisma.issueFlowRun.findMany({ where: projectRunWhere, include: metricRunInclude, take: MAX_METRIC_FLOW_RUNS, orderBy: [{ committedAt: "asc" }, { id: "asc" }] }),
+        prisma.issue.findMany({
+          where: { workspaceId: actor.workspaceId, teamId, projectId, archivedAt: null, classOfService, createdAt: { gte: dailyFrom, lte: to } },
+          select: { id: true, workspaceId: true, teamId: true, stateId: true, classOfService: true, createdAt: true, stateTransitions: { select: { fromStateId: true }, orderBy: { occurredAt: "asc" }, take: 1 } },
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        }),
+      ]);
+      const rebuilt = rebuildDailyMetrics({
+        timezone: team.workspace.timezone || "UTC",
+        from: dailyFrom,
+        to,
+        runs: projectDailyRuns.map((run) => ({
+          workspaceId: run.workspaceId,
+          teamId: run.teamId,
+          workflowId: run.workflowId,
+          classOfService: run.classOfService,
+          committedAt: run.committedAt,
+          deliveredAt: run.deliveredAt,
+          cancelledAt: run.cancelledAt,
+          dataQuality: run.dataQuality,
+          initialStateId: run.transitions[0]?.fromStateId ?? run.transitions[0]?.toStateId,
+          stateKinds: Object.fromEntries(run.policy.statePolicies.map((state) => [state.stateId, state.flowKind])),
+          transitions: run.transitions,
+          blocks: run.issue.blocks,
+        })),
+        arrivals: projectArrivals.map((issue) => ({
+          workspaceId: issue.workspaceId,
+          teamId: issue.teamId,
+          workflowId: team.workflowId!,
+          stateId: issue.stateTransitions[0]?.fromStateId ?? issue.stateId,
+          classOfService: issue.classOfService,
+          occurredAt: issue.createdAt,
+          dataQuality: "exact",
+        })),
+      });
+      dailyRows = rebuilt.map((row) => ({ ...row, lastObservedAt: to }));
+    }
     metrics.daily = consolidateDailyMetrics(dailyRows);
     metrics.cumulativeFlow = consolidateCumulativeFlow(dailyRows);
-    if (range && range.to.getTime() < Date.now() - 60_000) {
-      const snapshot = projectId ? null : await prisma.kanbanMetricDaily.findFirst({ where: { teamId, workflowId: team.workflowId, reportingDate: { lte: range.to }, classOfService }, orderBy: [{ reportingDate: "desc" }, { lastObservedAt: "desc" }], select: { endOfDayWip: true } });
-      if (snapshot) metrics.wip = snapshot.endOfDayWip;
-    }
-    return metrics;
+
+    const canonicalRun = (run: MetricRunRow) => ({
+      id: run.id,
+      issueId: run.issueId,
+      policyId: run.policyId,
+      sequence: run.sequence,
+      committedAt: run.committedAt,
+      deliveredAt: run.deliveredAt,
+      cancelledAt: run.cancelledAt,
+      classOfService: run.classOfService,
+      dataQuality: run.dataQuality,
+      createdAt: run.createdAt,
+      statePolicies: run.policy.statePolicies,
+      transitions: run.transitions,
+      blocks: run.issue.blocks,
+    });
+    const sourceRuns = [...new Map(
+      [...(projectId ? projectDailyRuns : runs), ...activeRuns].map((run) => [run.id, run]),
+    ).values()];
+    const sourceEvidence = {
+      workspaceId: actor.workspaceId,
+      teamId,
+      workflowId: team.workflowId,
+      projectId: projectId ?? null,
+      classOfService: classOfService ?? null,
+      runs: sourceRuns.map(canonicalRun),
+      arrivals: projectArrivals.map((issue) => ({ id: issue.id, stateId: issue.stateTransitions[0]?.fromStateId ?? issue.stateId, classOfService: issue.classOfService, createdAt: issue.createdAt })),
+      daily: dailyRows.map((row) => ({
+        reportingDate: bucketDate(row.reportingDate, "UTC"),
+        teamId: row.teamId ?? teamId,
+        workflowId: row.workflowId ?? team.workflowId,
+        stateId: row.stateId ?? null,
+        classOfService: row.classOfService ?? null,
+        endOfDayWip: row.endOfDayWip,
+        arrivals: row.arrivals,
+        commitments: row.commitments,
+        deliveries: row.deliveries,
+        cancellations: row.cancellations,
+        blockedItems: row.blockedItems,
+        accumulatedBlockedSeconds: row.accumulatedBlockedSeconds,
+        dataQuality: row.dataQuality ?? "exact",
+      })),
+    };
+    const watermarkDates = [
+      ...sourceRuns.flatMap((run) => [run.createdAt, run.committedAt, run.deliveredAt, run.cancelledAt, ...run.transitions.map((transition) => transition.occurredAt), ...run.issue.blocks.flatMap((block) => [block.startedAt, block.resolvedAt])]),
+      ...projectArrivals.map((issue) => issue.createdAt),
+      ...persistedDailyRows.map((row) => row.lastObservedAt),
+    ].filter((value): value is Date => value instanceof Date);
+    const source: FlowMetricSource = {
+      datasetVersion: flowMetricDatasetVersion(sourceEvidence),
+      sourceWatermark: watermarkDates.length ? new Date(Math.max(...watermarkDates.map((value) => value.getTime()))).toISOString() : null,
+      exclusions: {
+        estimatedHistory: sourceRuns.filter((run) => run.dataQuality === "estimated").length,
+        unavailableHistory: sourceRuns.filter((run) => run.dataQuality === "unavailable").length,
+        cancelledRuns: sourceRuns.filter((run) => Boolean(run.cancelledAt)).length,
+        cycleTimePolicy: "Cycle-time percentiles include exact delivered flow runs and exclude estimated, unavailable, and cancelled history.",
+        forecastPolicy: "Forecasts include exact delivered flow runs and exclude estimated, unavailable, cancelled, and incomplete history.",
+      },
+    };
+    return { metrics, source };
   }
 
   async pullNext(teamId: string, actor: TransitionActor, expectedVersion: number | undefined, requestId: string, commandKey: string) {
@@ -425,7 +631,9 @@ export class PostgresKanbanRepository {
     if (!cadence) throw new KanbanError("KANBAN_POLICY_INVALID", "The review cadence was not found.");
     if (cadence.teamId && cadence.teamId !== teamId) throw new KanbanError("FORBIDDEN", "The review is scoped to a different team.");
     await authorizeScopedManager(prisma, actor, cadence.teamId ?? teamId, cadence.workflowId, "review.manage");
-    const metrics = await this.getMetrics(teamId, actor); const datasetVersion = createHash("sha256").update(JSON.stringify(metrics)).digest("hex");
+    const metricResult = await this.getMetrics(teamId, actor);
+    const { metrics, source } = metricResult;
+    const datasetVersion = source.datasetVersion;
     return prisma.$transaction(async (tx) => {
       const transactionReplay = await findValidIdempotencyReplay(tx, { workspaceId: actor.workspaceId, actorId: actor.userId, keyHash: commandKey });
       if (transactionReplay) return JSON.parse(JSON.stringify(transactionReplay.response));

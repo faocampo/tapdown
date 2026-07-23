@@ -53,8 +53,14 @@ function appliesToLimit(policy: SignalPolicy, issue: SignalIssue, limit: SignalP
   return limit.stateIds.includes(effectiveStateId(issue));
 }
 
-export function evaluateAdditionalFlowSignals(input: { policy: SignalPolicy; issues: SignalIssue[]; now?: Date }): FlowSignal[] {
+export function flowSignalWindow(now: Date) {
+  const start = new Date(Math.floor(now.getTime() / 3_600_000) * 3_600_000);
+  return start.toISOString();
+}
+
+export function evaluateAdditionalFlowSignals(input: { policy: SignalPolicy; issues: SignalIssue[]; now?: Date; windowKey?: string }): FlowSignal[] {
   const now = input.now ?? new Date();
+  const windowKey = input.windowKey ?? flowSignalWindow(now);
   const { policy } = input;
   const signals: FlowSignal[] = [];
   const activeIssues = input.issues.filter((issue) => isCommitted(policy, issue));
@@ -72,7 +78,7 @@ export function evaluateAdditionalFlowSignals(input: { policy: SignalPolicy; iss
         title: `${limit.name} WIP limit exceeded`,
         body: `${matching.length} items are counted against a limit of ${limit.maxItems}.`,
         actionUrl: `/w/curve/issues?selected=${issue.id}`,
-        deduplicationKey: `hourly:wip:${policy.id}:${limit.id}`,
+        deduplicationKey: `hourly:wip:${policy.id}:${limit.id}:${windowKey}`,
       });
     } else if (matching.length === limit.maxItems && matching.length > 0 && limit.scope !== "workflow") {
       const issue = matching[0];
@@ -84,7 +90,7 @@ export function evaluateAdditionalFlowSignals(input: { policy: SignalPolicy; iss
         title: `${limit.name} is at capacity`,
         body: `The controlled area is at its ${limit.maxItems}-item capacity and may be a bottleneck.`,
         actionUrl: `/w/curve/issues?selected=${issue.id}`,
-        deduplicationKey: `hourly:bottleneck:${policy.id}:${limit.id}`,
+        deduplicationKey: `hourly:bottleneck:${policy.id}:${limit.id}:${windowKey}`,
       });
     }
   }
@@ -104,7 +110,7 @@ export function evaluateAdditionalFlowSignals(input: { policy: SignalPolicy; iss
       title: `${issue.identifier} has reached its latest responsible start`,
       body: `The Fixed-Date SLE window started ${latestResponsibleStart.toISOString()}; delivery is due ${new Date(issue.dueDate).toISOString()}.`,
       actionUrl: `/w/curve/issues?selected=${issue.id}`,
-      deduplicationKey: `hourly:fixed-date:${issue.id}:${policy.version}`,
+      deduplicationKey: `hourly:fixed-date:${issue.id}:${policy.version}:${windowKey}`,
     });
   }
   return signals;
