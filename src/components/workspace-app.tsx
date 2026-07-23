@@ -18,7 +18,7 @@ import { DemandView as PersistedDemandView } from "@/components/demand-view";
 import { ProjectUpdateComposer } from "@/components/project-update-composer";
 import { NotificationsPopover } from "@/components/notifications-popover";
 import { CustomerEvidenceView } from "@/components/customer-evidence-view";
-import { resolveWorkspaceHotkey, type WorkspaceHotkeySequence } from "@/components/workspace-hotkeys";
+import { hasTextEntryFocus, resolveWorkspaceHotkey, type WorkspaceHotkeySequence } from "@/components/workspace-hotkeys";
 import { useDialogFocus } from "@/components/ui/dialog-focus";
 import { menuTargetIndex } from "@/components/ui/menu-navigation";
 import { AvatarStack, HealthBadge, PriorityIcon, ProgressBar, WorkflowStateBadge } from "@/components/domain";
@@ -194,8 +194,18 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
       }
       if (event.key === "Escape") { setCreateOpen(false); setSearchOpen(false); setShortcutHelpOpen(false); closeIssue(); }
     };
+    const onFocusIn = (event: FocusEvent) => {
+      if (hasTextEntryFocus(event.target)) hotkeySequenceRef.current = null;
+    };
+    const clearSequence = () => { hotkeySequenceRef.current = null; };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("focusin", onFocusIn);
+    window.addEventListener("blur", clearSequence);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("focusin", onFocusIn);
+      window.removeEventListener("blur", clearSequence);
+    };
   }, [closeIssue, router, shortcutHelpOpen, workspace.slug]);
 
   const executeWorkspaceAction = async (actionId: string, input: unknown, resource: { teamId?: string; id?: string } = {}) => {
@@ -313,9 +323,9 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
         <header className="topbar">
           <div className="breadcrumbs"><span>Curve</span><ChevronRight size={12} /><strong>{title}</strong></div>
           <div className="topbar-spacer" />
-          <button className="search-trigger" onClick={() => setSearchOpen(true)} aria-label="Search workspace and actions"><Search size={14} /><span>Search workspace…</span><kbd>⌘K</kbd></button>
+          <button className="search-trigger" onClick={() => setSearchOpen(true)} aria-label="Search workspace and actions" aria-keyshortcuts="Meta+K Control+K /"><Search size={14} /><span>Search workspace…</span><kbd>⌘K</kbd></button>
           <NotificationsPopover />
-          <Button size="sm" onClick={() => setCreateOpen(true)}><Plus size={14} /> New issue <kbd style={{ background: "transparent", borderColor: "rgba(255,255,255,.3)", color: "white", boxShadow: "none" }}>C</kbd></Button>
+          <Button size="sm" onClick={() => setCreateOpen(true)} aria-keyshortcuts="C"><Plus size={14} /> New issue <kbd style={{ background: "transparent", borderColor: "rgba(255,255,255,.3)", color: "white", boxShadow: "none" }}>C</kbd></Button>
         </header>
         <main className="content">
           {section === "issues" && <IssuesView issues={issues} teams={workspaceTeams} states={workflowStates} workspaceId={workspace.id} workspaceSlug={workspace.slug} currentUserId={currentUser.id} announce={announce} onSelect={selectIssue} onBulkUpdate={bulkUpdateIssues} hasMoreIssues={Boolean(issuesNextCursor)} loadingMoreIssues={issuesLoadingMore} onLoadMoreIssues={loadMoreIssues} />}
@@ -356,7 +366,7 @@ function Sidebar({ section, teams, currentUser, workspace, collapsed, onToggle, 
       <div className="sidebar-bottom">
         <Link href={`/w/${workspace.slug}/settings`} className={`nav-item ${section === "settings" ? "active" : ""}`}><Settings size={15} /><span>Settings</span></Link>
         <button className="nav-item" style={{ border: 0, width: "100%", background: "transparent" }} onClick={onToggle} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>{collapsed ? <ChevronRight size={15} /> : <ChevronLeft size={15} />}<span>{collapsed ? "Expand" : "Collapse"}</span></button>
-        <button className="nav-item" style={{ border: 0, width: "100%", background: "transparent" }} onClick={onOpenShortcuts}><Command size={15} /><span>Keyboard shortcuts</span><kbd>?</kbd></button>
+        <button className="nav-item" style={{ border: 0, width: "100%", background: "transparent" }} onClick={onOpenShortcuts} aria-keyshortcuts="Shift+/"><Command size={15} /><span>Keyboard shortcuts</span><kbd>?</kbd></button>
         <div className="sidebar-profile"><span className="avatar" style={{ margin: 0, background: currentUser.color }}>{currentUser.initials}</span><div className="profile-text"><strong>{currentUser.name}</strong><span>Authenticated workspace member</span></div><MoreHorizontal size={14} color="#777780" /></div>
       </div>
     </aside>

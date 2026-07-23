@@ -2,7 +2,7 @@ export type WorkspaceHotkeyCommand = "create-issue" | "open-search" | "go-to-iss
 
 export type WorkspaceHotkeySequence = { key: "g"; expiresAt: number } | null;
 
-type KeyboardInput = Pick<KeyboardEvent, "altKey" | "ctrlKey" | "isComposing" | "key" | "metaKey" | "repeat" | "shiftKey" | "target">;
+type KeyboardInput = Pick<KeyboardEvent, "altKey" | "ctrlKey" | "defaultPrevented" | "isComposing" | "key" | "metaKey" | "repeat" | "shiftKey" | "target">;
 
 export type WorkspaceHotkeyResult = { command?: WorkspaceHotkeyCommand; nextSequence: WorkspaceHotkeySequence };
 
@@ -16,6 +16,7 @@ export function isTextEntryTarget(target: EventTarget | null) {
     const contentEditable = current.getAttribute("contenteditable")?.toLowerCase();
     if ((current as HTMLElement).isContentEditable || (contentEditable !== undefined && contentEditable !== "false")) return true;
     if (textEntryRoles.has(current.getAttribute("role")?.toLowerCase() ?? "")) return true;
+    if (current.getAttribute("aria-multiline")?.toLowerCase() === "true") return true;
   }
   return false;
 }
@@ -28,11 +29,12 @@ export function hasTextEntryFocus(
 }
 
 export function resolveWorkspaceHotkey(event: KeyboardInput, sequence: WorkspaceHotkeySequence, now = Date.now()): WorkspaceHotkeyResult {
-  if (event.isComposing || event.repeat || event.altKey || hasTextEntryFocus(event.target)) return { nextSequence: null };
+  if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || hasTextEntryFocus(event.target)) return { nextSequence: null };
 
   const key = event.key.toLowerCase();
   const hasCommandModifier = event.metaKey || event.ctrlKey;
-  if (hasCommandModifier) return key === "k" ? { command: "open-search", nextSequence: null } : { nextSequence: null };
+  if (hasCommandModifier) return key === "k" && !event.shiftKey ? { command: "open-search", nextSequence: null } : { nextSequence: null };
+  if (event.shiftKey && key !== "?") return { nextSequence: null };
   if (sequence && sequence.expiresAt >= now) {
     if (key === "i") return { command: "go-to-issues", nextSequence: null };
     if (key === "r") return { command: "go-to-roadmap", nextSequence: null };
