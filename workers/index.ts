@@ -1,5 +1,6 @@
 import { Prisma } from "@/generated/prisma/client";
 import { evaluateAdditionalFlowSignals } from "@/modules/kanban/domain/signals";
+import { ingestIntegrationDemandSignal } from "@/modules/integrations/demand-ingestion";
 
 export interface Job<T = unknown> { id: string; type: string; attempt: number; workspaceId: string; payload: T }
 export interface JobContext { log: (event: Record<string, unknown>) => void; markCompleted: (id: string) => Promise<void>; markFailed: (id: string, error: string, retryAt?: Date) => Promise<void>; enqueue?: (job: Omit<Job, "attempt">) => Promise<void> }
@@ -101,10 +102,21 @@ async function linkNormalizedIntegrationEvent(job: Job, context: JobContext) {
   const channelId = typeof normalized.channelId === "string" ? normalized.channelId : undefined;
   const threadId = typeof normalized.threadId === "string" ? normalized.threadId : undefined;
   let linkedCount = 0;
+  let demandCount = 0;
+  let demandStatus = "no_signal";
   await prisma.$transaction(async (tx) => {
-    const event = await tx.webhookEvent.findFirst({ where: { id: webhookEventId, integration: { workspaceId: job.workspaceId } }, select: { id: true, integration: { select: { provider: true } } } });
+    const event = await tx.webhookEvent.findFirst({
+      where: { id: webhookEventId, workspaceId: job.workspaceId, integration: { workspaceId: job.workspaceId } },
+      select: {
+        id: true,
+        providerEventId: true,
+        payloadHash: true,
+        integration: { select: { provider: true, config: true, ownerId: true } },
+      },
+    });
     if (!event) throw new Error("Webhook event was not found for processing.");
     const provider = event.integration.provider;
+    if (provider !== "gitlab" && provider !== "slack") throw new Error("The configured integration provider is not supported for demand ingestion.");
     if (provider !== payload.provider) throw new Error("Webhook provider does not match the configured integration.");
     const linked: string[] = [];
     const auditActor = await tx.membership.findFirst({
@@ -125,11 +137,27 @@ async function linkNormalizedIntegrationEvent(job: Job, context: JobContext) {
         linked.push(`${identifier}:${commitId}`);
       }
     }
+    const demand = await ingestIntegrationDemandSignal(tx, {
+      workspaceId: job.workspaceId,
+      provider,
+      providerEventId: event.providerEventId,
+      webhookEventId: event.id,
+      eventPayloadHash: event.payloadHash,
+      normalized,
+      integration: {
+        config: event.integration.config,
+        ownerId: event.integration.ownerId,
+      },
+      fallbackActorId: auditActor?.userId,
+      requestId: job.id,
+    });
+    demandCount = demand.created ? 1 : 0;
+    demandStatus = demand.status;
     linkedCount = linked.length;
-    await tx.webhookEvent.update({ where: { id: event.id }, data: { status: "completed", processedAt: new Date() } });
     if (linked.length && auditActor) await tx.activity.create({ data: { workspaceId: job.workspaceId, actorId: auditActor.userId, eventType: "integration.issue_links.created", newValue: { webhookEventId, provider, links: linked } as Prisma.InputJsonValue, requestId: job.id } });
+    await tx.webhookEvent.update({ where: { id: event.id }, data: { status: "completed", processedAt: new Date() } });
   });
-  context.log({ event: "integration_issue_linking_completed", workspace_id: job.workspaceId, job_id: job.id, request_id: payload.requestId, provider: payload.provider, linked_count: linkedCount });
+  context.log({ event: "integration_webhook_processing_completed", workspace_id: job.workspaceId, job_id: job.id, request_id: payload.requestId, provider: payload.provider, linked_count: linkedCount, demand_count: demandCount, demand_status: demandStatus });
 }
 
 function webhookFailure(error: unknown) {

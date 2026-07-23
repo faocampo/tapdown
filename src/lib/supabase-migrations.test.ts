@@ -83,4 +83,13 @@ describe("Supabase migration ordering", () => {
     expect(sql).toContain("idempotency_keys_workspace_expiry_idx");
     expect(sql).toContain("expires_at");
   });
+
+  it("enforces one demand item per provider source without deleting migrated demand", () => {
+    const migration = readFileSync(join(migrationDirectory, "20260727200000_demand_source_uniqueness.sql"), "utf8");
+    expect(migration).toContain("row_number() OVER");
+    expect(migration).toContain("detachedDuplicateSourceId");
+    expect(migration).toContain("source_id = NULL");
+    expect(migration).toContain("CREATE UNIQUE INDEX demand_items_source_id_key");
+    expect(migration.toLowerCase()).not.toContain("delete from");
+  });
 });

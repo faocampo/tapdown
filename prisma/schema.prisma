@@ -1520,7 +1520,7 @@ model DemandItem {
   id                 String           @id @default(uuid()) @db.Uuid
   workspaceId        String           @map("workspace_id") @db.Uuid
   teamId             String?          @map("team_id") @db.Uuid
-  sourceId           String?          @map("source_id") @db.Uuid
+  sourceId           String?          @unique(map: "demand_items_source_id_key") @map("source_id") @db.Uuid
   title              String
   description        String?
   status             DemandItemStatus @default(new)

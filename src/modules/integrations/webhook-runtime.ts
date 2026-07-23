@@ -5,6 +5,7 @@ import { getPrisma } from "@/lib/db";
 import { setDbRequestContext } from "@/lib/db-context";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 import { findValidIdempotencyReplay, idempotencyRetentionUntil } from "@/lib/idempotency";
+import { extractSlackDemandTitle } from "./demand-signal";
 
 type WebhookInput = { provider: "gitlab" | "slack"; workspaceId: string; providerEventId: string; payload: unknown; normalized: Record<string, unknown>; requestId: string; verificationResult?: string };
 
@@ -108,12 +109,42 @@ export async function replayWebhookEvent(actor: TransitionActor, integrationId: 
 export function normalizeGitLabWebhook(payload: Record<string, unknown>) {
   const project = payload.project && typeof payload.project === "object" ? payload.project as Record<string, unknown> : {};
   const object = payload.object_attributes && typeof payload.object_attributes === "object" ? payload.object_attributes as Record<string, unknown> : {};
+  const user = payload.user && typeof payload.user === "object" ? payload.user as Record<string, unknown> : {};
   const commits = Array.isArray(payload.commits) ? payload.commits : [];
-  return { event: String(payload.object_kind ?? payload.event_name ?? "unknown"), projectId: String(project.id ?? ""), projectUrl: typeof project.web_url === "string" ? project.web_url : undefined, issueIdentifiers: typeof object.title === "string" || typeof object.description === "string" ? `${object.title ?? ""} ${object.description ?? ""}`.match(/[A-Z][A-Z0-9]{1,9}-\d+/g) ?? [] : [], mergeRequestId: object.iid ? String(object.iid) : undefined, mergeRequestState: object.state ? String(object.state) : undefined, mergeRequestUrl: typeof object.url === "string" ? object.url : undefined, ref: typeof payload.ref === "string" ? payload.ref : undefined, commitIds: commits.map((commit) => commit && typeof commit === "object" && typeof (commit as Record<string, unknown>).id === "string" ? (commit as Record<string, unknown>).id : "").filter(Boolean).slice(0, 100) };
+  const event = String(payload.object_kind ?? payload.event_name ?? "unknown");
+  const issueAction = typeof object.action === "string" && ["open", "reopen"].includes(object.action.toLowerCase()) ? object.action.toLowerCase() : undefined;
+  const demandTitle = event === "issue" && issueAction && typeof object.title === "string" ? object.title.trim().replace(/\s+/g, " ").slice(0, 240) : undefined;
+  return {
+    event,
+    projectId: String(project.id ?? ""),
+    projectUrl: typeof project.web_url === "string" ? project.web_url : undefined,
+    userId: user.id !== undefined ? String(user.id) : payload.user_id !== undefined ? String(payload.user_id) : undefined,
+    issueIdentifiers: typeof object.title === "string" || typeof object.description === "string" ? `${object.title ?? ""} ${object.description ?? ""}`.match(/[A-Z][A-Z0-9]{1,9}-\d+/g) ?? [] : [],
+    ...(event === "merge_request" && object.iid ? { mergeRequestId: String(object.iid) } : {}),
+    ...(event === "merge_request" && object.state ? { mergeRequestState: String(object.state) } : {}),
+    ...(event === "merge_request" && typeof object.url === "string" ? { mergeRequestUrl: object.url } : {}),
+    ...(event === "issue" && object.iid ? { issueId: String(object.iid) } : {}),
+    ...(event === "issue" && issueAction ? { issueAction } : {}),
+    ...(event === "issue" && typeof object.url === "string" ? { issueUrl: object.url } : {}),
+    ...(demandTitle ? { demandTitle } : {}),
+    ref: typeof payload.ref === "string" ? payload.ref : undefined,
+    commitIds: commits.map((commit) => commit && typeof commit === "object" && typeof (commit as Record<string, unknown>).id === "string" ? (commit as Record<string, unknown>).id : "").filter(Boolean).slice(0, 100),
+  };
 }
 
 export function normalizeSlackWebhook(payload: Record<string, unknown>) {
   const event = payload.event && typeof payload.event === "object" ? payload.event as Record<string, unknown> : payload;
   const text = typeof event.text === "string" ? event.text : "";
-  return { eventId: typeof payload.event_id === "string" ? payload.event_id : undefined, eventType: String(event.type ?? payload.type ?? "unknown"), teamId: typeof payload.team_id === "string" ? payload.team_id : undefined, channelId: typeof event.channel === "string" ? event.channel : undefined, threadId: typeof event.thread_ts === "string" ? event.thread_ts : undefined, userId: typeof event.user === "string" ? event.user : undefined, issueIdentifiers: text.match(/[A-Z][A-Z0-9]{1,9}-\d+/g) ?? [], textHash: createHash("sha256").update(text).digest("hex") };
+  const demandTitle = extractSlackDemandTitle(text);
+  return {
+    eventId: typeof payload.event_id === "string" ? payload.event_id : undefined,
+    eventType: String(event.type ?? payload.type ?? "unknown"),
+    teamId: typeof payload.team_id === "string" ? payload.team_id : undefined,
+    channelId: typeof event.channel === "string" ? event.channel : undefined,
+    threadId: typeof event.thread_ts === "string" ? event.thread_ts : typeof event.ts === "string" ? event.ts : undefined,
+    userId: typeof event.user === "string" ? event.user : undefined,
+    issueIdentifiers: text.match(/[A-Z][A-Z0-9]{1,9}-\d+/g) ?? [],
+    textHash: createHash("sha256").update(text).digest("hex"),
+    ...(demandTitle ? { demandTitle } : {}),
+  };
 }

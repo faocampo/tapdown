@@ -19,10 +19,28 @@ describe("webhook normalization", () => {
     expect(JSON.stringify(normalized)).not.toContain("Improve flow");
   });
 
-  it("hashes Slack text and retains only routing metadata", () => {
+  it("normalizes opened GitLab issues as bounded demand without retaining descriptions", () => {
+    const normalized = normalizeGitLabWebhook({ object_kind: "issue", project: { id: 12, web_url: "https://gitlab.example/project" }, user: { id: 8 }, object_attributes: { iid: 4, action: "open", title: `Customer export ${"x".repeat(300)}`, description: "Private customer context CUR-7", url: "https://gitlab.example/issues/4" } });
+    expect(normalized).toMatchObject({ event: "issue", projectId: "12", issueId: "4", issueAction: "open", userId: "8", issueIdentifiers: ["CUR-7"], issueUrl: "https://gitlab.example/issues/4" });
+    expect(normalized.demandTitle).toHaveLength(240);
+    expect(normalized).not.toHaveProperty("mergeRequestId");
+    expect(JSON.stringify(normalized)).not.toContain("Private customer context");
+  });
+
+  it("hashes ordinary Slack text and retains only routing metadata", () => {
     const normalized = normalizeSlackWebhook({ type: "event_callback", event_id: "evt-1", team_id: "T1", event: { type: "message", channel: "C1", thread_ts: "t1", user: "U1", text: "CUR-42" } });
     expect(normalized).toMatchObject({ eventId: "evt-1", eventType: "message", teamId: "T1", channelId: "C1", threadId: "t1", userId: "U1", issueIdentifiers: ["CUR-42"] });
     expect(normalized).not.toHaveProperty("text");
+    expect(normalized).not.toHaveProperty("demandTitle");
+    const privateConversation = normalizeSlackWebhook({ event_id: "evt-private", event: { type: "message", channel: "C1", ts: "t-private", text: "Private product discussion without an explicit command" } });
+    expect(JSON.stringify(privateConversation)).not.toContain("Private product discussion");
+  });
+
+  it("retains only the bounded title from an explicit Slack demand command", () => {
+    const normalized = normalizeSlackWebhook({ type: "event_callback", event_id: "evt-2", team_id: "T1", event: { type: "message", channel: "C1", ts: "t2", user: "U1", text: "Curve demand: Improve mobile onboarding" } });
+    expect(normalized).toMatchObject({ eventId: "evt-2", channelId: "C1", threadId: "t2", demandTitle: "Improve mobile onboarding" });
+    expect(normalized).not.toHaveProperty("text");
+    expect(JSON.stringify(normalized)).not.toContain("Curve demand:");
   });
 
   it("requires explicit confirmation and a concurrency version for Slack transitions", () => {
