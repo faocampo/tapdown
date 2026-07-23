@@ -33,6 +33,7 @@ describe("Kanban OpenAPI contract", () => {
     const document = curveOpenApiDocument();
     const actionGet = document.paths["/api/v1/actions"].get as { parameters?: Array<{ name: string }> };
     expect(actionGet.parameters?.map((parameter) => parameter.name)).toEqual(expect.arrayContaining(["teamId", "resourceId"]));
+    expect(document.paths["/api/v1/actions/undo"]).toEqual(expect.objectContaining({ post: expect.any(Object) }));
   });
 
   it("publishes architecture issue-link reads and writes", () => {

@@ -48,6 +48,13 @@ enum JobStatus {
   dead_letter
 }
 
+enum ActionUndoStatus {
+  pending
+  processing
+  consumed
+  expired
+}
+
 enum KanbanPolicyStatus {
   draft
   observing
@@ -811,6 +818,27 @@ model OutboxEvent {
   @@index([status, availableAt])
   @@index([workspaceId, createdAt])
   @@map("outbox_events")
+}
+
+model ActionUndo {
+  id                 String           @id @default(uuid()) @db.Uuid
+  workspaceId        String           @map("workspace_id") @db.Uuid
+  actorId            String           @map("actor_id") @db.Uuid
+  actionId           String           @map("action_id")
+  commandKey         String           @map("command_key")
+  resourceId         String?          @map("resource_id")
+  resourceTeamId     String?          @map("resource_team_id")
+  compensationAction String           @map("compensation_action")
+  compensationInput  Json             @map("compensation_input")
+  status             ActionUndoStatus @default(pending)
+  createdAt          DateTime         @default(now()) @map("created_at")
+  expiresAt          DateTime         @map("expires_at")
+  consumedAt         DateTime?        @map("consumed_at")
+
+  @@index([workspaceId, actorId, status, expiresAt])
+  @@index([workspaceId, resourceId, createdAt])
+  @@unique([workspaceId, actorId, commandKey])
+  @@map("action_undos")
 }
 
 model IssueBlock {

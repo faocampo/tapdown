@@ -4,7 +4,7 @@ import { kanbanRuntime } from "@/modules/kanban/application/runtime";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 import { workRuntime } from "@/modules/work/application/runtime";
 import { getDemand, listDemand } from "@/modules/demand/application/runtime";
-import { executeAction } from "@/modules/actions/registry";
+import { executeAction, type ActionContext } from "@/modules/actions/registry";
 
 const content = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
 export const MCP_SCOPES = ["work:read", "work:write"] as const;
@@ -104,15 +104,17 @@ export function createCurveMcpServer(actor: TransitionActor, scopes: readonly st
     if (typeof patch.stateId === "string") {
       try {
         const board = overrideReason ? await kanbanRuntime.getBoard(issue.teamId, actor) : null;
-        const result = await executeAction("issue.transition", { issueId: issue.id, toStateId: patch.stateId, expectedVersion, reason: "Confirmed MCP issue change.", override: overrideReason ? { limitIds: board?.limits.filter((limit) => limit.remaining === 0).map((limit) => limit.id) ?? [], reason: overrideReason } : undefined }, { actor, resource: { workspaceId: actor.workspaceId, teamId: issue.teamId, id: issue.id }, requestId: idempotencyKey, idempotencyKey });
-        return content({ applied: confirmed, identifier, result, auditEvent: "mcp.issue.transitioned" });
+        const context: ActionContext = { actor, resource: { workspaceId: actor.workspaceId, teamId: issue.teamId, id: issue.id }, requestId: idempotencyKey, idempotencyKey };
+        const result = await executeAction("issue.transition", { issueId: issue.id, toStateId: patch.stateId, expectedVersion, reason: "Confirmed MCP issue change.", override: overrideReason ? { limitIds: board?.limits.filter((limit) => limit.remaining === 0).map((limit) => limit.id) ?? [], reason: overrideReason } : undefined }, context);
+        return content({ applied: confirmed, identifier, result, undoId: context.undoId, auditEvent: "mcp.issue.transitioned" });
       } catch (error) { return content({ error: error && typeof error === "object" && "code" in error ? error.code : "INTERNAL_ERROR", message: error instanceof Error ? error.message : "Transition failed.", requiresAuthorizedOverrideReason: true }); }
     }
     const allowed = Object.keys(patch).every((field) => ["title", "description", "priority", "dueDate"].includes(field));
     if (!allowed) return content({ error: "VALIDATION_FAILED", message: "Only title, description, priority, dueDate, and stateId changes are supported." });
     try {
-      const result = await executeAction("issue.update", { identifier, expectedVersion, patch }, { actor, resource: { workspaceId: actor.workspaceId, teamId: issue.teamId, id: issue.id }, requestId: idempotencyKey, idempotencyKey });
-      return content({ applied: confirmed, identifier, result, auditEvent: "mcp.issue.updated" });
+      const context: ActionContext = { actor, resource: { workspaceId: actor.workspaceId, teamId: issue.teamId, id: issue.id }, requestId: idempotencyKey, idempotencyKey };
+      const result = await executeAction("issue.update", { identifier, expectedVersion, patch }, context);
+      return content({ applied: confirmed, identifier, result, undoId: context.undoId, auditEvent: "mcp.issue.updated" });
     } catch (error) { return content({ error: error && typeof error === "object" && "code" in error ? error.code : "INTERNAL_ERROR", message: error instanceof Error ? error.message : "Issue update failed." }); }
   });
 

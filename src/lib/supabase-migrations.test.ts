@@ -51,4 +51,13 @@ describe("Supabase migration ordering", () => {
     expect(sql).toContain("curve_has_team_access(team_id)");
     expect(sql).toContain("FORCE ROW LEVEL SECURITY");
   });
+
+  it("protects compensation commands by creator identity", () => {
+    const sql = readFileSync(join(migrationDirectory, "20260724110000_action_undos.sql"), "utf8");
+    expect(sql).toContain("CREATE TABLE IF NOT EXISTS public.action_undos");
+    expect(sql).toContain("curve_action_undos_read");
+    expect(sql).toContain("actor_id = auth.uid()");
+    expect(sql).toContain("curve_action_undos_update");
+    expect(sql).toContain("FORCE ROW LEVEL SECURITY");
+  });
 });

@@ -1,11 +1,14 @@
 import { z } from "zod";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
+import { createActionUndo, type ActionUndoSpec } from "./undo";
 
 export type ActionContext = {
   actor: TransitionActor;
   resource: { workspaceId: string; teamId?: string; id?: string };
   requestId: string;
   idempotencyKey?: string;
+  undoId?: string;
+  suppressUndo?: boolean;
 };
 
 export type ActionAvailability = { available: true } | { available: false; reason: string };
@@ -26,6 +29,8 @@ export type ActionDefinition<TInput extends z.ZodTypeAny = z.ZodTypeAny, TResult
   reversible?: boolean;
   undo?: string;
   compensatingAction?: string;
+  prepareUndo?: (input: z.infer<TInput>, context: ActionContext) => unknown | Promise<unknown>;
+  createUndo?: (input: z.infer<TInput>, result: TResult, prepared: unknown, context: ActionContext) => ActionUndoSpec | undefined | Promise<ActionUndoSpec | undefined>;
 };
 
 const definitions = new Map<string, ActionDefinition>();
@@ -59,5 +64,11 @@ export async function executeAction(id: string, rawInput: unknown, context: Acti
   if (definition.availability) { const availability = await definition.availability(context); if (!availability.available) throw Object.assign(new Error(availability.reason), { code: "FORBIDDEN" }); }
   await definition.authorize(context);
   const input = definition.input.parse(rawInput);
-  return definition.execute(input, context);
+  const preparedUndo = !context.suppressUndo && definition.prepareUndo ? await definition.prepareUndo(input, context) : undefined;
+  const result = await definition.execute(input, context);
+  if (!context.suppressUndo && definition.createUndo) {
+    const spec = await definition.createUndo(input, result, preparedUndo, context);
+    if (spec) context.undoId = await createActionUndo(context.actor, definition.id, context.idempotencyKey ?? context.requestId, context.resource, spec);
+  }
+  return result;
 }
