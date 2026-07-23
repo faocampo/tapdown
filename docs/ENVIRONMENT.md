@@ -99,3 +99,25 @@ Set `CURVE_DEMO_MODE=true` only for an isolated development or test process that
 `GET /api/health` is a configuration-independent liveness probe and returns only the liveness state. `GET /api/health/ready` validates the web contract and database reachability, returning a stable failure code without configuration names, connection information, pool state, or query telemetry.
 
 Web and worker processes emit a `db_telemetry` aggregate at the configured interval. The payload contains query latency buckets, retry/error counts, and pool utilization/peak/saturation measurements without SQL text, credentials, hostnames, or connection strings. `db_pool_saturated` and `db_pool_recovered` are emitted once per pressure transition. The worker drains work, stops its reporter, disconnects Prisma, and closes its externally owned `pg` pool during graceful shutdown.
+
+`WORKER_POLL_INTERVAL_MS` is bounded to 30 seconds so successfully committed outbox work remains eligible for the notification-visibility release target. Production manifests use one second.
+
+## Local release gates
+
+Run the PostgreSQL gates against a disposable, fully migrated localhost database whose name ends in `_migration_test`:
+
+```bash
+MIGRATION_TEST_DATABASE_URL=postgresql://postgres:password@127.0.0.1:5432/curve_migration_test npm run webhooks:integration:test
+MIGRATION_TEST_DATABASE_URL=postgresql://postgres:password@127.0.0.1:5432/curve_migration_test npm run performance:gates
+```
+
+The webhook gate proves atomic receipt/outbox persistence, concurrent provider-event deduplication, payload conflicts, worker success/dead-letter state, replay, browser-role denial, and workspace isolation. The performance gate creates an isolated workspace with at least 10,000 issues and fails when board, transition, current-metric, one-year-chart, or cached-forecast p95 exceeds the documented budget.
+
+Install the repository Playwright browser once, then run the combined E2E and accessibility gate:
+
+```bash
+npx playwright install chromium
+npm run test:e2e
+```
+
+The accessibility scenarios run axe WCAG A/AA checks on the primary workspace surfaces and verify named keyboard/dialog behavior. CI also requires migration/RLS, authorization, webhook, worker, performance, dependency audit, CodeQL, secret, filesystem/container vulnerability, and CycloneDX SBOM gates.

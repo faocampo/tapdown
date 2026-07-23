@@ -77,7 +77,7 @@ describe("integration demand worker", () => {
     expect(ingestDemandMock.mock.invocationCallOrder[0]).toBeLessThan(completedEvent.mock.invocationCallOrder[0]);
     expect(completedEvent).toHaveBeenCalledWith({
       where: { id: "webhook-1" },
-      data: { status: "completed", processedAt: expect.any(Date) },
+      data: { status: "completed", processedAt: expect.any(Date), failureClass: null, errorMessage: null },
     });
     expect(log).toHaveBeenCalledWith(expect.objectContaining({
       event: "integration_webhook_processing_completed",
@@ -168,5 +168,52 @@ describe("integration demand worker", () => {
     expect(tx.activity.create.mock.invocationCallOrder[0]).toBeLessThan(tx.webhookEvent.update.mock.invocationCallOrder[0]);
     expect(markCompleted).toHaveBeenCalledWith("job-2");
     expect(markFailed).not.toHaveBeenCalled();
+  });
+
+  it("marks an exhausted webhook as a terminal dead letter with a safe failure class", async () => {
+    const updateEvent = vi.fn().mockResolvedValue({ id: "webhook-terminal" });
+    const updateIntegration = vi.fn().mockResolvedValue({ id: "integration-terminal" });
+    const tx = {
+      webhookEvent: {
+        findFirst: vi.fn().mockRejectedValue(new Error("provider token=secret-value")),
+      },
+    };
+    const prisma = {
+      webhookEvent: {
+        findFirst: vi.fn().mockResolvedValue({ id: "webhook-terminal", integrationId: "integration-terminal", providerEventId: "provider-terminal" }),
+        update: updateEvent,
+      },
+      integration: { update: updateIntegration },
+      $transaction: vi.fn().mockImplementation(async (input) => typeof input === "function" ? input(tx) : Promise.all(input)),
+    };
+    getPrismaMock.mockReturnValue(prisma as never);
+    const markFailed = vi.fn().mockResolvedValue(undefined);
+
+    await processJob({
+      id: "job-terminal",
+      type: "integration.webhook.received",
+      attempt: 8,
+      workspaceId: "workspace-1",
+      payload: { webhookEventId: "webhook-terminal", provider: "slack", normalized: {} },
+    }, { log: vi.fn(), markCompleted: vi.fn(), markFailed, maxAttempts: 8 });
+
+    expect(updateEvent).toHaveBeenNthCalledWith(1, {
+      where: { id: "webhook-terminal" },
+      data: { status: "processing", processedAt: null, failureClass: null, errorMessage: null, attempts: { increment: 1 } },
+    });
+    expect(updateEvent).toHaveBeenNthCalledWith(2, {
+      where: { id: "webhook-terminal" },
+      data: {
+        status: "dead_letter",
+        processedAt: expect.any(Date),
+        failureClass: "processing_error",
+        errorMessage: "provider token=[redacted]",
+      },
+    });
+    expect(updateIntegration).toHaveBeenCalledWith({
+      where: { id: "integration-terminal" },
+      data: { lastFailureAt: expect.any(Date), lastErrorClass: "processing_error" },
+    });
+    expect(markFailed).toHaveBeenCalledWith("job-terminal", "provider token=[redacted]", undefined);
   });
 });

@@ -234,7 +234,7 @@ async function linkNormalizedIntegrationEvent(job: Job, context: JobContext) {
     demandStatus = demand.status;
     linkedCount = linked.length;
     if (linked.length && auditActor) await tx.activity.create({ data: { workspaceId: job.workspaceId, actorId: auditActor.userId, eventType: "integration.issue_links.created", newValue: { webhookEventId, provider, links: linked } as Prisma.InputJsonValue, requestId: job.id } });
-    await tx.webhookEvent.update({ where: { id: event.id }, data: { status: "completed", processedAt: new Date() } });
+    await tx.webhookEvent.update({ where: { id: event.id }, data: { status: "completed", processedAt: new Date(), failureClass: null, errorMessage: null } });
   });
   context.log({ event: "integration_webhook_processing_completed", workspace_id: job.workspaceId, job_id: job.id, request_id: payload.requestId, provider: payload.provider, linked_count: linkedCount, demand_count: demandCount, demand_status: demandStatus });
 }
@@ -276,14 +276,15 @@ const handlers: Record<string, (job: Job, context: JobContext) => Promise<void>>
     const prisma = getPrisma();
     const event = await prisma.webhookEvent.findFirst({ where: { id: payload.webhookEventId, workspaceId: job.workspaceId, integration: { workspaceId: job.workspaceId } }, select: { id: true, integrationId: true, providerEventId: true } });
     if (!event) throw new Error("Webhook event was not found for processing.");
-    await prisma.webhookEvent.update({ where: { id: event.id }, data: { status: "processing", attempts: { increment: 1 } } });
+    await prisma.webhookEvent.update({ where: { id: event.id }, data: { status: "processing", processedAt: null, failureClass: null, errorMessage: null, attempts: { increment: 1 } } });
     try {
       await linkNormalizedIntegrationEvent(job, context);
       await prisma.integration.update({ where: { id: event.integrationId }, data: { lastSuccessAt: new Date(), lastFailureAt: null, lastErrorClass: null, cursor: event.providerEventId } });
     } catch (error) {
       const failure = webhookFailure(error);
+      const terminal = job.attempt >= (context.maxAttempts ?? 8);
       await prisma.$transaction([
-        prisma.webhookEvent.update({ where: { id: event.id }, data: { status: "failed", failureClass: failure.failureClass, errorMessage: failure.errorMessage } }),
+        prisma.webhookEvent.update({ where: { id: event.id }, data: { status: terminal ? "dead_letter" : "failed", processedAt: terminal ? new Date() : null, failureClass: failure.failureClass, errorMessage: failure.errorMessage } }),
         prisma.integration.update({ where: { id: event.integrationId }, data: { lastFailureAt: new Date(), lastErrorClass: failure.failureClass } }),
       ]);
       throw error;

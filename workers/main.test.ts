@@ -35,7 +35,7 @@ describe("worker loop", () => {
   });
 
   it("interrupts an idle poll wait so shutdown does not wait for the next interval", async () => {
-    vi.stubEnv("WORKER_POLL_INTERVAL_MS", "60000");
+    vi.stubEnv("WORKER_POLL_INTERVAL_MS", "30000");
     const startedAt = Date.now();
     const result = runWorkerLoop({
       poll: async () => 0,

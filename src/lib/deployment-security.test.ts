@@ -93,4 +93,19 @@ describe("deployment security contracts", () => {
     const dockerignore = read(".dockerignore");
     for (const suffix of ["*.pem", "*.key", "*.p12", "*.pfx", "*.crt", "*.cer"]) expect(dockerignore).toContain(suffix);
   });
+
+  it("keeps persistence, webhook, performance, accessibility, and supply-chain release gates enabled", () => {
+    const workflow = read(".github/workflows/ci.yml");
+    for (const command of [
+      "npm run db:migrations:test",
+      "npm run worker:integration:test",
+      "npm run webhooks:integration:test",
+      "npm run performance:gates",
+      "npm run test:e2e",
+      "npm audit --omit=dev --audit-level=high",
+    ]) expect(workflow).toContain(command);
+    expect(workflow).toContain("aquasecurity/trivy-action");
+    expect(workflow).toContain("anchore/sbom-action");
+    expect(workflow).toContain("github/codeql-action/analyze");
+  });
 });

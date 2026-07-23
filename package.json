@@ -11,6 +11,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
+    "test:accessibility": "playwright test e2e/accessibility.spec.ts",
     "bootstrap:supabase": "tsx scripts/bootstrap-supabase.ts",
     "env:validate": "tsx scripts/validate-environment-contract.ts",
     "auth:matrix:write": "tsx scripts/verify-authorization-matrix.ts --write",
@@ -22,6 +23,8 @@
     "db:migrations:apply": "tsx scripts/database-migrations.ts apply",
     "db:migrations:baseline": "tsx scripts/database-migrations.ts baseline",
     "worker:integration:test": "tsx scripts/test-worker-outbox.ts",
+    "webhooks:integration:test": "tsx scripts/test-integration-webhooks.ts",
+    "performance:gates": "tsx scripts/test-performance-gates.ts",
     "k8s:render": "tsx scripts/render-k8s-manifests.ts",
     "worker": "tsx --tsconfig tsconfig.worker.json workers/main.ts",
     "prisma:generate": "prisma generate",
@@ -55,6 +58,7 @@
     "zod": "latest"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.12.1",
     "@playwright/test": "^1.55.1",
     "@tailwindcss/postcss": "latest",
     "@testing-library/jest-dom": "latest",

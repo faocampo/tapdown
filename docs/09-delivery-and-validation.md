@@ -25,6 +25,7 @@
 - **Security**: dependency scan, secret scan, SAST, authorization matrix tests, OWASP-oriented negative tests, webhook replay/signature tests, and attachment validation tests.
 - **Kanban concurrency**: ten transitions competing for one slot; deterministic limit-lock order; exactly one accepted entry; retries return the original result.
 - **Kanban mathematics**: WIP, throughput, age, cycle time, blocked time, flow efficiency, percentiles, daily timezone buckets, and forecast fixtures reconcile.
+- **Operational release**: `npm run webhooks:integration:test` proves atomic webhook receipt, replay, health, and isolation; `npm run performance:gates` enforces the 10,000-issue Kanban budgets; `npm run test:e2e` includes axe and named keyboard/dialog semantics.
 
 ## Release gates
 

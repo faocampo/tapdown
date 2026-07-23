@@ -687,9 +687,15 @@ export class PostgresKanbanRepository {
     });
   }
 
-  private async loadForecastDataset(input: ForecastInput, workspaceId: string) {
+  private forecastRequestHash(input: ForecastInput, timezone: string, today: string) {
+    return createHash("sha256").update(JSON.stringify({ ...input, timezone, today })).digest("hex");
+  }
+
+  private async loadForecastDataset(input: ForecastInput, workspaceId: string, knownTimezone?: string) {
     const prisma = getPrisma();
-    const team = await prisma.team.findFirst({ where: { id: input.teamId, workspaceId, workflowId: input.workflowId }, select: { id: true, workspace: { select: { timezone: true } } } });
+    const team = knownTimezone
+      ? { workspace: { timezone: knownTimezone } }
+      : await prisma.team.findFirst({ where: { id: input.teamId, workspaceId, workflowId: input.workflowId }, select: { id: true, workspace: { select: { timezone: true } } } });
     if (!team) throw new KanbanError("FORBIDDEN", "You do not have access to this team.");
     const now = new Date();
     const since = new Date(now.getTime() - input.historyDays * 86_400_000);
@@ -702,24 +708,35 @@ export class PostgresKanbanRepository {
       return { date: bucketDate(date, team.workspace.timezone), delivered: counts.get(bucketDate(date, team.workspace.timezone)) ?? 0 };
     });
     const datasetVersion = createHash("sha256").update(runs.map((run) => `${run.id}:${run.deliveredAt?.toISOString() ?? ""}`).join("|")).digest("hex");
-    const inputHash = createHash("sha256").update(JSON.stringify({ ...input, datasetVersion, timezone: team.workspace.timezone, today })).digest("hex");
+    const inputHash = `${this.forecastRequestHash(input, team.workspace.timezone, today)}:${datasetVersion}`;
     return { history, datasetVersion, inputHash };
   }
 
-  private async computeForecast(input: ForecastInput, workspaceId: string) {
+  private async computeForecast(input: ForecastInput, workspaceId: string, timezone: string) {
     const prisma = getPrisma();
-    const dataset = await this.loadForecastDataset(input, workspaceId);
-    const cached = await prisma.forecastCache.findUnique({ where: { workspaceId_inputHash: { workspaceId, inputHash: dataset.inputHash } } });
+    const requestHash = this.forecastRequestHash(input, timezone, bucketDate(new Date(), timezone));
+    const cached = await prisma.forecastCache.findFirst({
+      where: {
+        workspaceId,
+        teamId: input.teamId,
+        workflowId: input.workflowId,
+        classOfService: input.classOfService,
+        inputHash: { startsWith: `${requestHash}:` },
+        expiresAt: { gt: new Date() },
+      },
+      orderBy: { createdAt: "desc" },
+    });
     if (cached && cached.expiresAt > new Date()) return cached.result;
+    const dataset = await this.loadForecastDataset(input, workspaceId, timezone);
     const result = deterministicForecast({ history: dataset.history, mode: input.mode, horizonDays: input.horizonDays, itemCount: input.itemCount, simulations: input.simulations, seed: input.seed });
     await prisma.forecastCache.upsert({ where: { workspaceId_inputHash: { workspaceId, inputHash: dataset.inputHash } }, update: { result: result as unknown as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 3_600_000), datasetVersion: dataset.datasetVersion }, create: { workspaceId, teamId: input.teamId, workflowId: input.workflowId, classOfService: input.classOfService, datasetVersion: dataset.datasetVersion, inputHash: dataset.inputHash, result: result as unknown as Prisma.InputJsonValue, expiresAt: new Date(Date.now() + 3_600_000) } });
     return result;
   }
 
   async forecast(input: ForecastInput, actor: TransitionActor) {
-    const prisma = getPrisma(); const team = await prisma.team.findFirst({ where: { id: input.teamId, workspaceId: actor.workspaceId, workflowId: input.workflowId }, select: { id: true } });
+    const prisma = getPrisma(); const team = await prisma.team.findFirst({ where: { id: input.teamId, workspaceId: actor.workspaceId, workflowId: input.workflowId }, select: { id: true, workspace: { select: { timezone: true } } } });
     if (!team || (actor.role !== "admin" && !actor.teamIds.includes(team.id))) throw new KanbanError("FORBIDDEN", "You do not have access to this team.");
-    return this.computeForecast(input, actor.workspaceId);
+    return this.computeForecast(input, actor.workspaceId, team.workspace.timezone);
   }
 
   async requestForecast(input: ForecastInput, actor: TransitionActor, requestId: string, commandKey: string) {
@@ -1099,7 +1116,7 @@ export class PostgresKanbanRepository {
       }
       validatePolicy(policy);
       const limitIds = Prisma.join(policy.limits.map((limit) => Prisma.sql`${limit.id}::uuid`));
-      await tx.$queryRaw(Prisma.sql`select public.lock_kanban_limits(array[${limitIds}])`);
+      await tx.$executeRaw(Prisma.sql`select public.lock_kanban_limits(array[${limitIds}])`);
       const projection = await loadCapacityProjection(tx, actor.workspaceId, issue.teamId);
       const effectiveActor = { ...actor, role: effectiveTeamRole(actor, issue.teamId) ?? "member" } satisfies TransitionActor;
       const decision = evaluateTransitionFromProjection({ policy, issue, projection, toStateId: command.toStateId, actor: effectiveActor, override: command.override });

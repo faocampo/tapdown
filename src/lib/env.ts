@@ -44,7 +44,7 @@ const runtimeEnvironmentSchema = z.object({
   CURVE_AGENT_ARTIFACT_ROOT: optionalString,
   WORKER_ID: optionalWorkerId,
   WORKER_HEARTBEAT_FILE: optionalAbsolutePath,
-  WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(100).max(60_000).default(1_000),
+  WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(100).max(30_000).default(1_000),
   WORKER_BATCH_SIZE: z.coerce.number().int().min(1).max(500).default(50),
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(50).default(5),
   WORKER_LEASE_SECONDS: z.coerce.number().int().min(5).max(900).default(60),

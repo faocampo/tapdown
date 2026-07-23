@@ -34,14 +34,15 @@ export function resolveWorkspaceHotkey(event: KeyboardInput, sequence: Workspace
   const key = event.key.toLowerCase();
   const hasCommandModifier = event.metaKey || event.ctrlKey;
   if (hasCommandModifier) return key === "k" && !event.shiftKey ? { command: "open-search", nextSequence: null } : { nextSequence: null };
-  if (event.shiftKey && key !== "?") return { nextSequence: null };
+  const isShortcutHelpKey = key === "?" || (key === "/" && event.shiftKey);
+  if (event.shiftKey && !isShortcutHelpKey) return { nextSequence: null };
   if (sequence && sequence.expiresAt >= now) {
     if (key === "i") return { command: "go-to-issues", nextSequence: null };
     if (key === "r") return { command: "go-to-roadmap", nextSequence: null };
   }
   if (key === "g") return { nextSequence: { key: "g", expiresAt: now + navigationSequenceWindowMs } };
   if (key === "c") return { command: "create-issue", nextSequence: null };
+  if (isShortcutHelpKey) return { command: "open-shortcut-help", nextSequence: null };
   if (key === "/") return { command: "open-search", nextSequence: null };
-  if (key === "?") return { command: "open-shortcut-help", nextSequence: null };
   return { nextSequence: null };
 }

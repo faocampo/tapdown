@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getPrisma } from "@/lib/db";
-import { normalizeGitLabWebhook, normalizeSlackWebhook, persistWebhookEvent, slackActionValueSchema } from "./webhook-runtime";
+import { listIntegrationHealth, normalizeGitLabWebhook, normalizeSlackWebhook, persistWebhookEvent, slackActionValueSchema } from "./webhook-runtime";
 
 vi.mock("@/lib/db", () => ({ getPrisma: vi.fn() }));
 const getPrismaMock = vi.mocked(getPrisma);
@@ -51,11 +51,71 @@ describe("webhook normalization", () => {
   it("rejects a provider event replay with a different payload hash", async () => {
     process.env.KANBAN_PERSISTENCE_MODE = "postgres";
     const tx = {
+      $executeRaw: vi.fn().mockResolvedValue(1),
       $queryRaw: vi.fn().mockResolvedValue([{ allowed: true, remaining: 100, retryAfterSeconds: 30 }]),
       integration: { findFirst: vi.fn().mockResolvedValue({ id: "integration-1" }) },
       webhookEvent: { findUnique: vi.fn().mockResolvedValue({ id: "event-1", payloadHash: "different" }) },
     };
     getPrismaMock.mockReturnValue({ $transaction: async (callback: (client: typeof tx) => unknown) => callback(tx) } as never);
     await expect(persistWebhookEvent({ provider: "slack", workspaceId: "workspace-1", providerEventId: "evt-1", payload: { event_id: "evt-1", text: "one" }, normalized: { eventType: "message" }, requestId: "request-1" })).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
+  it("treats equivalent provider payload objects as the same durable receipt", async () => {
+    process.env.KANBAN_PERSISTENCE_MODE = "postgres";
+    const tx = {
+      $executeRaw: vi.fn().mockResolvedValue(1),
+      $queryRaw: vi.fn().mockResolvedValue([{ allowed: true, remaining: 100, retryAfterSeconds: 30 }]),
+      integration: { findFirst: vi.fn().mockResolvedValue({ id: "integration-1" }) },
+      webhookEvent: {
+        findUnique: vi.fn()
+          .mockResolvedValueOnce(null)
+          .mockImplementation(async () => ({ id: "event-1", payloadHash: createdHash })),
+        create: vi.fn().mockImplementation(async ({ data }) => {
+          createdHash = data.payloadHash;
+          return { id: "event-1" };
+        }),
+      },
+      outboxEvent: { create: vi.fn().mockResolvedValue({ id: "outbox-1" }) },
+    };
+    let createdHash = "";
+    getPrismaMock.mockReturnValue({ $transaction: async (callback: (client: typeof tx) => unknown) => callback(tx) } as never);
+    const first = await persistWebhookEvent({ provider: "slack", workspaceId: "workspace-1", providerEventId: "evt-1", payload: { b: 2, a: { z: 3, y: 1 } }, normalized: { eventType: "message" }, requestId: "request-1" });
+    const duplicate = await persistWebhookEvent({ provider: "slack", workspaceId: "workspace-1", providerEventId: "evt-1", payload: { a: { y: 1, z: 3 }, b: 2 }, normalized: { eventType: "message" }, requestId: "request-2" });
+    expect(first).toMatchObject({ status: "accepted", webhookEventId: "event-1" });
+    expect(duplicate).toMatchObject({ status: "duplicate", webhookEventId: "event-1" });
+    expect(tx.webhookEvent.create).toHaveBeenCalledTimes(1);
+    expect(tx.outboxEvent.create).toHaveBeenCalledTimes(1);
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports processing, terminal failure, and overdue rotation without exposing error text", async () => {
+    process.env.KANBAN_PERSISTENCE_MODE = "postgres";
+    const now = new Date();
+    const findMany = vi.fn().mockResolvedValue([
+      {
+        id: "integration-processing", provider: "slack", status: "active", encryptedCredentialRef: "vault:slack", ownerId: "user-1", scopes: ["chat:write"],
+        lastSuccessAt: null, lastFailureAt: null, lastErrorClass: null, cursor: null, secretRotationDueAt: null,
+        webhookEvents: [{ id: "event-processing", providerEventId: "evt-processing", status: "processing", attempts: 1, receivedAt: now, processedAt: null, verificationResult: "verified", verifiedAt: now, failureClass: null, errorMessage: null }],
+      },
+      {
+        id: "integration-failed", provider: "gitlab", status: "active", encryptedCredentialRef: "vault:gitlab", ownerId: "user-1", scopes: ["api"],
+        lastSuccessAt: null, lastFailureAt: now, lastErrorClass: "PROVIDER_FAILURE", cursor: null, secretRotationDueAt: null,
+        webhookEvents: [{ id: "event-failed", providerEventId: "evt-failed", status: "dead_letter", attempts: 8, receivedAt: now, processedAt: now, verificationResult: "verified", verifiedAt: now, failureClass: "PROVIDER_FAILURE", errorMessage: "token=must-not-leak" }],
+      },
+      {
+        id: "integration-rotation", provider: "figma", status: "active", encryptedCredentialRef: "vault:figma", ownerId: "user-1", scopes: [],
+        lastSuccessAt: now, lastFailureAt: null, lastErrorClass: null, cursor: "cursor", secretRotationDueAt: new Date(now.getTime() - 1_000),
+        webhookEvents: [],
+      },
+    ]);
+    getPrismaMock.mockReturnValue({ integration: { findMany } } as never);
+    const health = await listIntegrationHealth({ userId: "user-1", workspaceId: "workspace-1", role: "admin", teamIds: [] });
+    expect(health.map((item) => ({ id: item.id, health: item.health, rotationOverdue: item.rotationOverdue }))).toEqual([
+      { id: "integration-processing", health: "processing", rotationOverdue: false },
+      { id: "integration-failed", health: "degraded", rotationOverdue: false },
+      { id: "integration-rotation", health: "degraded", rotationOverdue: true },
+    ]);
+    expect(health[1]?.recentWebhooks[0]).toMatchObject({ replayAvailable: true, failureClass: "PROVIDER_FAILURE" });
+    expect(JSON.stringify(health)).not.toContain("must-not-leak");
   });
 });

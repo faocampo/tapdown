@@ -138,6 +138,7 @@ describe("workload runtime environment", () => {
     });
     expect(() => getWorkerRuntimeEnvironment({ ...validProductionWorker, WORKER_ID: "bad worker id" })).toThrowError(RuntimeConfigurationError);
     expect(() => getWorkerRuntimeEnvironment({ ...validProductionWorker, WORKER_CONCURRENCY: "0" })).toThrowError(RuntimeConfigurationError);
+    expect(() => getWorkerRuntimeEnvironment({ ...validProductionWorker, WORKER_POLL_INTERVAL_MS: "30001" })).toThrowError(RuntimeConfigurationError);
     expect(() => getWorkerRuntimeEnvironment({
       ...validProductionWorker,
       WORKER_LEASE_SECONDS: "30",

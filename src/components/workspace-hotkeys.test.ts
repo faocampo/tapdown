@@ -56,6 +56,7 @@ describe("workspace hotkeys", () => {
     expect(resolveWorkspaceHotkey(keyEvent("c", body, { altKey: true }), null, 100)).toEqual({ nextSequence: null });
     expect(resolveWorkspaceHotkey(keyEvent("C", body, { shiftKey: true }), null, 100)).toEqual({ nextSequence: null });
     expect(resolveWorkspaceHotkey(keyEvent("?", body, { shiftKey: true }), null, 100)).toMatchObject({ command: "open-shortcut-help" });
+    expect(resolveWorkspaceHotkey(keyEvent("/", body, { shiftKey: true }), null, 100)).toMatchObject({ command: "open-shortcut-help" });
     expect(resolveWorkspaceHotkey(keyEvent("k", body, { ctrlKey: true, shiftKey: true }), null, 100)).toEqual({ nextSequence: null });
     expect(resolveWorkspaceHotkey(keyEvent("i", body), { key: "g", expiresAt: 100 }, 101)).toEqual({ nextSequence: null });
   });
