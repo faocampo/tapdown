@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity, AlertTriangle, Blocks, Bot, CalendarDays, Check, ChevronDown, ChevronRight, CircleDot,
+  Activity, AlertTriangle, Blocks, Bot, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, CircleDot,
   Command, Filter, GitBranch, Inbox, LayoutDashboard, LayoutGrid, List, MessageSquare,
   MoreHorizontal, Plus, Road, Search, Settings, Sparkles, Target, User, Users, FileText, X,
 } from "lucide-react";
@@ -68,6 +68,7 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
   const [projectDetail, setProjectDetail] = useState<ProjectDetailData | null>(null);
   const [initiativeDetail, setInitiativeDetail] = useState<InitiativeDetailData | null>(null);
   const [selectedIssue, setSelectedIssue] = useState<Issue | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -293,8 +294,8 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
   const title = section === "my-work" ? "My work" : section[0].toUpperCase() + section.slice(1);
 
   return (
-    <div className="app-shell">
-      <Sidebar section={section} teams={workspaceTeams} currentUser={currentUser} workspace={workspace} />
+    <div className={`app-shell${sidebarCollapsed ? " collapsed" : ""}`}>
+      <Sidebar section={section} teams={workspaceTeams} currentUser={currentUser} workspace={workspace} collapsed={sidebarCollapsed} onToggle={() => setSidebarCollapsed((current) => !current)} />
       <div className="main-shell">
         <header className="topbar">
           <div className="breadcrumbs"><span>Curve</span><ChevronRight size={12} /><strong>{title}</strong></div>
@@ -325,7 +326,7 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
   );
 }
 
-function Sidebar({ section, teams, currentUser, workspace }: { section: string; teams: Team[]; currentUser: CurrentUser; workspace: { name: string; slug: string } }) {
+function Sidebar({ section, teams, currentUser, workspace, collapsed, onToggle }: { section: string; teams: Team[]; currentUser: CurrentUser; workspace: { name: string; slug: string }; collapsed: boolean; onToggle: () => void }) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   return (
     <aside className="sidebar" aria-label="Workspace navigation">
@@ -340,6 +341,7 @@ function Sidebar({ section, teams, currentUser, workspace }: { section: string; 
       </nav>
       <div className="sidebar-bottom">
         <Link href={`/w/${workspace.slug}/settings`} className={`nav-item ${section === "settings" ? "active" : ""}`}><Settings size={15} /><span>Settings</span></Link>
+        <button className="nav-item" style={{ border: 0, width: "100%", background: "transparent" }} onClick={onToggle} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"}>{collapsed ? <ChevronRight size={15} /> : <ChevronLeft size={15} />}<span>{collapsed ? "Expand" : "Collapse"}</span></button>
         <button className="nav-item" style={{ border: 0, width: "100%", background: "transparent" }}><Command size={15} /><span>Keyboard shortcuts</span><kbd>?</kbd></button>
         <div className="sidebar-profile"><span className="avatar" style={{ margin: 0, background: currentUser.color }}>{currentUser.initials}</span><div className="profile-text"><strong>{currentUser.name}</strong><span>Authenticated workspace member</span></div><MoreHorizontal size={14} color="#777780" /></div>
       </div>
