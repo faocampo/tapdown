@@ -7,8 +7,19 @@ import { getDemand, listDemand } from "@/modules/demand/application/runtime";
 import { executeAction } from "@/modules/actions/registry";
 
 const content = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
+export const MCP_SCOPES = ["work:read", "work:write"] as const;
+export type McpScope = (typeof MCP_SCOPES)[number];
 
-export function createCurveMcpServer(actor: TransitionActor) {
+export class McpScopeError extends Error {
+  readonly code = "FORBIDDEN" as const;
+  constructor(scope: McpScope) { super(`MCP scope ${scope} is required for this tool.`); this.name = "McpScopeError"; }
+}
+
+export function assertMcpScope(scopes: readonly string[], required: McpScope) {
+  if (!scopes.includes(required)) throw new McpScopeError(required);
+}
+
+export function createCurveMcpServer(actor: TransitionActor, scopes: readonly string[] = ["work:read"]) {
   const server = new McpServer({ name: "curve", version: "1.0.0" });
   const assertWorkspace = (workspace: string) => {
     if (workspace !== actor.workspaceId && !(workspace === "curve" && actor.workspaceId === "workspace-curve")) throw new Error("FORBIDDEN: Workspace access denied.");
@@ -86,6 +97,7 @@ export function createCurveMcpServer(actor: TransitionActor) {
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
   }, async ({ workspace, identifier, patch, expectedVersion, confirmed, overrideReason }) => {
     assertWorkspace(workspace);
+    assertMcpScope(scopes, "work:write");
     const issue = await kanbanRuntime.findIssueByIdentifier(identifier, actor);
     if (!issue) return content({ error: "NOT_FOUND" });
     const idempotencyKey = crypto.randomUUID();
@@ -108,7 +120,7 @@ export function createCurveMcpServer(actor: TransitionActor) {
     title: "Add a Curve comment", description: "Persist a comment on an issue. This mutates workspace data and requires confirmed=true.",
     inputSchema: z.object({ workspace: z.string().min(1), identifier: z.string(), body: z.string().min(1).max(100_000), confirmed: z.literal(true) }),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-  }, async ({ workspace, identifier, body, confirmed }) => { assertWorkspace(workspace); try { const issue = await kanbanRuntime.findIssueByIdentifier(identifier, actor); if (!issue) return content({ error: "NOT_FOUND" }); const idempotencyKey = crypto.randomUUID(); const comment = await executeAction("issue.comment", { identifier, body }, { actor, resource: { workspaceId: actor.workspaceId, teamId: issue.teamId, id: issue.id }, requestId: idempotencyKey, idempotencyKey }); return content({ added: confirmed, identifier, comment, auditEvent: "mcp.comment.added" }); } catch (error) { return content({ error: error && typeof error === "object" && "code" in error ? error.code : "INTERNAL_ERROR", message: error instanceof Error ? error.message : "Comment creation failed." }); } });
+  }, async ({ workspace, identifier, body, confirmed }) => { assertWorkspace(workspace); assertMcpScope(scopes, "work:write"); try { const issue = await kanbanRuntime.findIssueByIdentifier(identifier, actor); if (!issue) return content({ error: "NOT_FOUND" }); const idempotencyKey = crypto.randomUUID(); const comment = await executeAction("issue.comment", { identifier, body }, { actor, resource: { workspaceId: actor.workspaceId, teamId: issue.teamId, id: issue.id }, requestId: idempotencyKey, idempotencyKey }); return content({ added: confirmed, identifier, comment, auditEvent: "mcp.comment.added" }); } catch (error) { return content({ error: error && typeof error === "object" && "code" in error ? error.code : "INTERNAL_ERROR", message: error instanceof Error ? error.message : "Comment creation failed." }); } });
 
   return server;
 }

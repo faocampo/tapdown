@@ -1,5 +1,5 @@
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { createCurveMcpServer } from "@/modules/agent/mcp-server";
+import { createCurveMcpServer, MCP_SCOPES } from "@/modules/agent/mcp-server";
 import { createClient } from "@supabase/supabase-js";
 import { resolveActorFromAuthenticatedUser } from "@/lib/auth/actor";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
@@ -25,10 +25,14 @@ async function handle(request: Request) {
   const { data, error } = await supabase.auth.getUser(token);
   if (error || !data.user) return Response.json({ error: "unauthorized", error_description: "The bearer token is invalid or expired." }, { status: 401, headers: { "www-authenticate": "Bearer" } });
   const actor: TransitionActor = await resolveActorFromAuthenticatedUser(data.user);
-  const server = createCurveMcpServer(actor);
+  const declaredScopes = data.user.app_metadata && Array.isArray(data.user.app_metadata.curve_mcp_scopes)
+    ? data.user.app_metadata.curve_mcp_scopes.filter((scope): scope is (typeof MCP_SCOPES)[number] => typeof scope === "string" && MCP_SCOPES.includes(scope as (typeof MCP_SCOPES)[number]))
+    : [];
+  const scopes = [...new Set(["work:read", ...declaredScopes])];
+  const server = createCurveMcpServer(actor, scopes);
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
-  return transport.handleRequest(request, { authInfo: { token, clientId: "curve-mcp-client", scopes: ["work:read", "work:write"] } });
+  return transport.handleRequest(request, { authInfo: { token, clientId: "curve-mcp-client", scopes } });
 }
 
 export const GET = handle;
