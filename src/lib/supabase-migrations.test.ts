@@ -21,4 +21,16 @@ describe("Supabase migration ordering", () => {
     expect(sql).toContain("app_metadata");
     expect(sql).toContain("REVOKE ALL ON FUNCTION public.current_workspace_id() FROM PUBLIC, anon");
   });
+
+  it("uses entity-specific visibility policies for sensitive workspace records", () => {
+    const sql = readFileSync(join(migrationDirectory, "20260723150000_entity_scoped_rls.sql"), "utf8");
+    expect(sql).toContain("curve_has_team_access");
+    expect(sql).toContain("curve_saved_views_read");
+    expect(sql).toContain("owner_id = auth.uid()");
+    expect(sql).toContain("curve_kanban_notifications_read");
+    expect(sql).toContain("recipient_id = auth.uid()");
+    expect(sql).toContain("curve_forecast_cache_read");
+    expect(sql).toContain("curve_review_sessions_read");
+    expect(sql).toContain("curve_report_snapshots_read");
+  });
 });
