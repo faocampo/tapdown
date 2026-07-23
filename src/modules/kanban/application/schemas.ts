@@ -39,6 +39,10 @@ export const flowMetricsQuerySchema = z.object({
   workflowId: z.string().optional(), projectId: z.string().optional(), classOfService: classOfServiceSchema.optional(),
   from: z.coerce.date().optional(), to: z.coerce.date().optional(),
 });
+export const flowMetricsResponseSchema = z.object({
+  datasetVersion: z.string().regex(/^[0-9a-f]{64}$/),
+  dataQuality: z.object({ exact: z.number().int().nonnegative(), estimated: z.number().int().nonnegative(), unavailable: z.number().int().nonnegative() }),
+}).passthrough();
 
 export const forecastSchema = z.object({
   teamId: z.string().min(1), workflowId: z.string().min(1), classOfService: classOfServiceSchema.optional(),

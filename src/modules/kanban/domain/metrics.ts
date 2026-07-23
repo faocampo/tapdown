@@ -1,4 +1,17 @@
+import { createHash } from "node:crypto";
 import type { CumulativeFlowMetric, DataQuality, DailyFlowMetric, FlowIssue, FlowMetricSample, FlowMetrics } from "./types";
+
+function normalizeMetricDataset(value: unknown): unknown {
+  if (value instanceof Date) return value.toISOString();
+  if (Array.isArray(value)) return value.map(normalizeMetricDataset);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(([left], [right]) => left.localeCompare(right)).map(([key, entry]) => [key, normalizeMetricDataset(entry)]));
+  return value;
+}
+
+/** A stable content hash identifying the exact data and filters behind a metric response. */
+export function flowMetricDatasetVersion(value: unknown) {
+  return createHash("sha256").update(JSON.stringify(normalizeMetricDataset(value))).digest("hex");
+}
 
 export function percentile(values: number[], probability: number) {
   if (!values.length) return null;

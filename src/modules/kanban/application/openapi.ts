@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { forecastSchema, kanbanPolicyInputSchema, notificationPreferenceSchema, transitionIssueSchema } from "./schemas";
+import { flowMetricsResponseSchema, forecastSchema, kanbanPolicyInputSchema, notificationPreferenceSchema, transitionIssueSchema } from "./schemas";
 import { agentConfigurationMutationSchema, agentRunCreateSchema, approvalDecisionSchema } from "@/modules/agent/application/schemas";
 import { filterAstSchema } from "@/modules/work/application/filter";
 import { issueListQuerySchema } from "@/modules/work/application/schemas";
@@ -21,7 +21,7 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       "/api/v1/workflows/{id}/kanban-policy": { get: { operationId: "getWorkflowPolicy", summary: "Read the active Definition of Workflow", responses: { "200": { description: "Active policy or null" } } } },
       "/api/v1/workflows/{id}/kanban-policies": { post: { operationId: "createKanbanPolicy", summary: "Create an immutable policy draft version", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/KanbanPolicyInput" } } } }, responses: { "201": { description: "Policy draft created" } } } },
       "/api/v1/teams/{teamId}/kanban-board": { get: { operationId: "getKanbanBoard", summary: "Read board columns, capacity, SLE state, and transition targets", responses: { "200": { description: "Server-authoritative board" } } } },
-      "/api/v1/teams/{teamId}/flow-metrics": { get: { operationId: "getFlowMetrics", summary: "Read WIP, throughput, age, cycle time, and data quality", responses: { "200": { description: "Flow metrics" } } } },
+      "/api/v1/teams/{teamId}/flow-metrics": { get: { operationId: "getFlowMetrics", summary: "Read WIP, throughput, age, cycle time, data quality, and the deterministic metric dataset version", responses: { "200": { description: "Flow metrics", content: { "application/json": { schema: { $ref: "#/components/schemas/FlowMetricsResponse" } } } } } } },
       "/api/v1/kanban/forecasts": { post: { operationId: "getFlowForecast", summary: "Run or queue a deterministic throughput forecast", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/ForecastInput" } } } }, responses: { "200": { description: "P50, P70, P85, and P95 outcomes" }, "202": { description: "Forecast accepted by the worker queue" }, "422": { description: "INSUFFICIENT_FLOW_HISTORY" } } } },
       "/api/v1/kanban/forecasts/{id}": { get: { operationId: "getFlowForecastJob", summary: "Read a queued forecast job", parameters: [{ name: "id", in: "path", required: true, schema: { type: "string", format: "uuid" } }], responses: { "200": { description: "Forecast job status and result" }, "404": { description: "Forecast job was not found" } } } },
       "/api/v1/kanban/notification-preferences": { get: { operationId: "listNotificationPreferences", summary: "List the authenticated user's scoped notification preferences" }, patch: { operationId: "setNotificationPreference", summary: "Upsert an idempotent user, team, or saved-view notification preference", requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/NotificationPreferenceInput" } } } } } },
@@ -74,6 +74,7 @@ export function curveOpenApiDocument(origin = "http://localhost:3000") {
       TransitionIssueInput: z.toJSONSchema(transitionIssueSchema, { unrepresentable: "any" }),
       KanbanPolicyInput: z.toJSONSchema(kanbanPolicyInputSchema, { unrepresentable: "any" }),
       ForecastInput: z.toJSONSchema(forecastSchema, { unrepresentable: "any" }),
+      FlowMetricsResponse: z.toJSONSchema(flowMetricsResponseSchema, { unrepresentable: "any" }),
       NotificationPreferenceInput: z.toJSONSchema(notificationPreferenceSchema, { unrepresentable: "any" }),
       SavedViewFilter: z.toJSONSchema(filterAstSchema, { unrepresentable: "any" }),
       IssueListQuery: z.toJSONSchema(issueListQuerySchema, { unrepresentable: "any" }),

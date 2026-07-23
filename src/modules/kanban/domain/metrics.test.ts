@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bucketDate, calculateFlowMetrics, consolidateCumulativeFlow, consolidateDailyMetrics, percentile } from "./metrics";
+import { bucketDate, calculateFlowMetrics, consolidateCumulativeFlow, consolidateDailyMetrics, flowMetricDatasetVersion, percentile } from "./metrics";
 import { flowIssue } from "./fixtures";
 
 describe("flow metrics", () => {
@@ -15,6 +15,11 @@ describe("flow metrics", () => {
     expect(metrics.flowEfficiency).toBe(0.5);
   });
   it("buckets reporting dates in workspace timezone", () => expect(bucketDate("2026-07-21T01:00:00Z", "America/Argentina/Buenos_Aires")).toBe("2026-07-20"));
+  it("versions equivalent metric datasets deterministically", () => {
+    const base = { filters: { teamId: "team-a", from: new Date("2026-07-01T00:00:00Z") }, metrics: { daily: [{ date: "2026-07-01", wip: 2 }], dataQuality: { exact: 2, estimated: 0, unavailable: 0 } } };
+    expect(flowMetricDatasetVersion(base)).toBe(flowMetricDatasetVersion({ metrics: base.metrics, filters: { from: new Date("2026-07-01T00:00:00Z"), teamId: "team-a" } }));
+    expect(flowMetricDatasetVersion({ ...base, filters: { ...base.filters, teamId: "team-b" } })).not.toBe(flowMetricDatasetVersion(base));
+  });
   it("consolidates persisted state and class dimensions without duplicating snapshots", () => {
     const daily = consolidateDailyMetrics([
       { reportingDate: "2026-07-01", endOfDayWip: 3, arrivals: 2, commitments: 1, deliveries: 0, cancellations: 0, blockedItems: 1, accumulatedBlockedSeconds: 120, lastObservedAt: "2026-07-01T10:00:00Z" },

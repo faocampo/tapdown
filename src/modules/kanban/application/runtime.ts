@@ -3,6 +3,7 @@ import type { ClassOfService, TransitionActor, TransitionCommand } from "../doma
 import { KanbanError } from "../domain/policy";
 import type { ForecastInput, KanbanPolicyInput } from "./schemas";
 import { assertTeamAccess, effectiveTeamRole } from "@/lib/auth/authorization";
+import { flowMetricDatasetVersion } from "../domain/metrics";
 
 const postgres = new PostgresKanbanRepository();
 const isPostgresMode = () => process.env.KANBAN_PERSISTENCE_MODE === "postgres";
@@ -20,10 +21,14 @@ export const kanbanRuntime = {
   async getBoard(teamId: string, actor: TransitionActor) { if (!flowEnabled()) throw new KanbanError("KANBAN_POLICY_NOT_ACTIVE", "Kanban flow is disabled for this deployment."); assertTeamAccess(actor, actor.workspaceId, teamId); const board = isPostgresMode() ? await postgres.getBoard(teamId, actor) : (await demoApplication()).getBoard(teamId); const teamRole = effectiveTeamRole(actor, teamId); return { ...board, permissions: { canOverrideWip: teamRole === "manager" || teamRole === "admin", canManagePolicy: teamRole === "manager" || teamRole === "admin" } }; },
   async getMetrics(teamId: string, actor: TransitionActor, filters: { workflowId?: string; projectId?: string; classOfService?: ClassOfService; from?: Date; to?: Date } = {}) {
     assertTeamAccess(actor, actor.workspaceId, teamId);
-    if (!isPostgresMode()) return (await demoApplication()).getMetrics(teamId, filters);
+    if (!isPostgresMode()) {
+      const response = await (await demoApplication()).getMetrics(teamId, filters);
+      return { ...response, datasetVersion: flowMetricDatasetVersion({ metrics: response.metrics, previous: response.previous, filters: response.filters }), dataQuality: response.metrics.dataQuality };
+    }
     const to = filters.to ?? new Date(); const from = filters.from ?? new Date(to.getTime() - 30 * 86_400_000); const span = Math.max(1, to.getTime() - from.getTime());
     const [metrics, previous] = await Promise.all([postgres.getMetrics(teamId, actor, filters.classOfService, { from, to }, filters.projectId, filters.workflowId), postgres.getMetrics(teamId, actor, filters.classOfService, { from: new Date(from.getTime() - span), to: from }, filters.projectId, filters.workflowId)]);
-    return { metrics, previous, filters: { ...filters, from, to }, generatedAt: new Date().toISOString(), definitions: { wip: "Committed and unfinished flow runs.", throughput: "Delivered flow runs in the selected interval.", age: "Elapsed calendar time since commitment.", cycleTime: "Elapsed calendar time from commitment through delivery." } };
+    const responseFilters = { ...filters, from, to };
+    return { metrics, previous, filters: responseFilters, datasetVersion: flowMetricDatasetVersion({ metrics, previous, filters: responseFilters }), dataQuality: metrics.dataQuality, generatedAt: new Date().toISOString(), definitions: { wip: "Committed and unfinished flow runs.", throughput: "Delivered flow runs in the selected interval.", age: "Elapsed calendar time since commitment.", cycleTime: "Elapsed calendar time from commitment through delivery." } };
   },
   async transition(command: TransitionCommand, actor: TransitionActor, requestId: string) { if (!flowEnabled()) return isPostgresMode() ? postgres.transitionLegacy(command, actor, requestId) : (await demoApplication()).transitionLegacy(command, actor); return isPostgresMode() ? postgres.transition(command, actor, requestId) : (await demoApplication()).transition(command, actor, requestId); },
   async pullNext(teamId: string, actor: TransitionActor, expectedVersion?: number) { assertTeamAccess(actor, actor.workspaceId, teamId, "issue.transition"); return isPostgresMode() ? postgres.pullNext(teamId, actor) : (await demoApplication()).pullNext(teamId, actor, expectedVersion); },
