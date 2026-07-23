@@ -92,8 +92,10 @@ kbd { border: 1px solid var(--border-strong); background: white; border-radius: 
 .priority-track { height: 6px; background: #f0f0f3; border-radius: 999px; overflow: hidden; }
 .priority-track span { display: block; height: 100%; border-radius: inherit; }
 .project-list { grid-column: 1 / -1; }
-.project-row { display: grid; grid-template-columns: minmax(200px, 1.3fr) 110px minmax(150px, .7fr) 90px 80px; align-items: center; gap: 18px; padding: 13px 16px; border-top: 1px solid var(--border); }
+.project-row { display: grid; grid-template-columns: minmax(200px, 1.3fr) 110px minmax(150px, .7fr) 90px 80px; align-items: center; gap: 18px; padding: 13px 16px; border-top: 1px solid var(--border); color: inherit; text-decoration: none; }
 .project-row:first-child { border-top: 0; }
+.project-row:hover { background: var(--surface-hover); }
+.project-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .project-name strong { display: block; font-size: 12px; }
 .project-name span { color: var(--faint); font-size: 11px; }
 .progress-cell { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
