@@ -18,6 +18,7 @@ import { DemandView as PersistedDemandView } from "@/components/demand-view";
 import { ProjectUpdateComposer } from "@/components/project-update-composer";
 import { NotificationsPopover } from "@/components/notifications-popover";
 import { CustomerEvidenceView } from "@/components/customer-evidence-view";
+import { resolveWorkspaceHotkey, type WorkspaceHotkeySequence } from "@/components/workspace-hotkeys";
 import { AvatarStack, HealthBadge, PriorityIcon, ProgressBar, WorkflowStateBadge } from "@/components/domain";
 import { formatDate } from "@/lib/utils";
 import { parseFilterAst, serializeFilterAst, type FilterAst } from "@/modules/work/application/filter";
@@ -74,6 +75,7 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
   const [toast, setToast] = useState<string | null>(null);
   const [undoCommand, setUndoCommand] = useState<{ id: string; label: string } | null>(null);
   const issueTriggerRef = useRef<HTMLElement | null>(null);
+  const hotkeySequenceRef = useRef<WorkspaceHotkeySequence>(null);
   const workflowStates = useMemo(() => workspaceWorkflows.flatMap((workflow) => workflow.states), [workspaceWorkflows]);
 
   const selectIssue = useCallback((issue: Issue) => {
@@ -174,16 +176,18 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement;
-      const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable;
-      if (!typing && event.key.toLowerCase() === "c") { event.preventDefault(); setCreateOpen(true); }
-      if (!typing && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); setSearchOpen(true); }
-      if (!typing && event.key === "/") { event.preventDefault(); setSearchOpen(true); }
+      const hotkey = resolveWorkspaceHotkey(event, hotkeySequenceRef.current);
+      hotkeySequenceRef.current = hotkey.nextSequence;
+      if (hotkey.command) event.preventDefault();
+      if (hotkey.command === "create-issue") setCreateOpen(true);
+      if (hotkey.command === "open-search") setSearchOpen(true);
+      if (hotkey.command === "go-to-issues") router.push(`/w/${workspace.slug}/issues`);
+      if (hotkey.command === "go-to-roadmap") router.push(`/w/${workspace.slug}/roadmap`);
       if (event.key === "Escape") { setCreateOpen(false); setSearchOpen(false); closeIssue(); }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [closeIssue]);
+  }, [closeIssue, router, workspace.slug]);
 
   const executeWorkspaceAction = async (actionId: string, input: unknown, resource: { teamId?: string; id?: string } = {}) => {
     const response = await fetch("/api/v1/actions", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ actionId, input, resource }) });

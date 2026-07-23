@@ -1,0 +1,37 @@
+export type WorkspaceHotkeyCommand = "create-issue" | "open-search" | "go-to-issues" | "go-to-roadmap";
+
+export type WorkspaceHotkeySequence = { key: "g"; expiresAt: number } | null;
+
+type KeyboardInput = Pick<KeyboardEvent, "altKey" | "ctrlKey" | "isComposing" | "key" | "metaKey" | "repeat" | "shiftKey" | "target">;
+
+export type WorkspaceHotkeyResult = { command?: WorkspaceHotkeyCommand; nextSequence: WorkspaceHotkeySequence };
+
+const textEntryRoles = new Set(["combobox", "searchbox", "spinbutton", "textbox"]);
+const navigationSequenceWindowMs = 1_000;
+
+export function isTextEntryTarget(target: EventTarget | null) {
+  const element = target instanceof Element ? target : null;
+  for (let current = element; current; current = current.parentElement) {
+    if (["INPUT", "SELECT", "TEXTAREA"].includes(current.tagName)) return true;
+    const contentEditable = current.getAttribute("contenteditable")?.toLowerCase();
+    if ((current as HTMLElement).isContentEditable || (contentEditable !== undefined && contentEditable !== "false")) return true;
+    if (textEntryRoles.has(current.getAttribute("role")?.toLowerCase() ?? "")) return true;
+  }
+  return false;
+}
+
+export function resolveWorkspaceHotkey(event: KeyboardInput, sequence: WorkspaceHotkeySequence, now = Date.now()): WorkspaceHotkeyResult {
+  if (event.isComposing || event.repeat || event.altKey || isTextEntryTarget(event.target)) return { nextSequence: null };
+
+  const key = event.key.toLowerCase();
+  const hasCommandModifier = event.metaKey || event.ctrlKey;
+  if (hasCommandModifier) return key === "k" ? { command: "open-search", nextSequence: null } : { nextSequence: null };
+  if (sequence && sequence.expiresAt >= now) {
+    if (key === "i") return { command: "go-to-issues", nextSequence: null };
+    if (key === "r") return { command: "go-to-roadmap", nextSequence: null };
+  }
+  if (key === "g") return { nextSequence: { key: "g", expiresAt: now + navigationSequenceWindowMs } };
+  if (key === "c") return { command: "create-issue", nextSequence: null };
+  if (key === "/") return { command: "open-search", nextSequence: null };
+  return { nextSequence: null };
+}
