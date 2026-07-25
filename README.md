@@ -38,22 +38,39 @@ Open [http://localhost:3000](http://localhost:3000). The product shell runs with
 
 ## Service lifecycle
 
-For convenience, the shell scripts in `scripts/` manage the full local service:
+For convenience, the shell scripts in `bin/` manage the full local service:
 
 ```bash
-scripts/install.sh  # install dependencies, create .env.local, generate Prisma
-scripts/start.sh    # start web and worker in the background
-scripts/stop.sh     # stop web and worker
+bin/install.sh  # install dependencies, create .env.local, generate Prisma
+bin/start.sh    # start web and worker in the background
+bin/stop.sh     # stop web and worker
 ```
 
 Logs and PID files are written to `/tmp/curve-web.*` and `/tmp/curve-worker.*`. Set `CURVE_PID_DIR` to change the directory.
+
+## Test
+
+`bin/test.sh` runs each test suite independently, or all of them in sequence:
+
+```bash
+bin/test.sh unit         # fast, fully-mocked vitest suite
+bin/test.sh integration  # migrations, worker outbox, webhooks, performance gates (needs Postgres)
+bin/test.sh e2e          # Playwright end-to-end and accessibility gate
+bin/test.sh all          # unit, then integration, then e2e
+```
+
+`integration` requires `MIGRATION_TEST_DATABASE_URL` pointing at a disposable, fully migrated localhost database whose name ends in `_migration_test` (see [environment and operations](docs/ENVIRONMENT.md#local-release-gates)):
+
+```bash
+MIGRATION_TEST_DATABASE_URL=postgresql://postgres:password@127.0.0.1:5432/curve_migration_test bin/test.sh integration
+```
 
 ## Validate
 
 ```bash
 npm run typecheck
 npm run lint
-npm test
+bin/test.sh unit
 npm run build
 ```
 
