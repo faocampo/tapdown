@@ -1,1 +1,0 @@
-{"actionId":"issue.update","input":{"identifier":"AI-94","expectedVersion":1,"patch":{"title":"Show sources in workspace answers","description":"Return entity citations with every grounded answer and expose uncertainty when context is missing.","priority":"medium","dueDate":"2026-08-15"}},"resource":{"teamId":"team-ai","id":"issue-3"}}
