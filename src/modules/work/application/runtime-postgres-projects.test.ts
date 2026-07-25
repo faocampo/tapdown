@@ -134,6 +134,12 @@ describe("persistent project and initiative runtime", () => {
       startDate: "2026-07-01",
       targetDate: "2026-09-01",
     });
+    expect(database.tx.project.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        startDate: new Date("2026-07-01T00:00:00.000Z"),
+        targetDate: new Date("2026-09-01T00:00:00.000Z"),
+      }),
+    }));
     expect(database.tx.activity.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ eventType: "project.created", requestId: "request-project" }) }));
     expect(database.tx.auditEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ action: "project.created", resourceId: projectRow.id, requestId: "request-project" }) }));
     expect(database.tx.outboxEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ eventType: "project.created", aggregateId: projectRow.id }) }));
@@ -236,6 +242,40 @@ describe("persistent project and initiative runtime", () => {
   it("requires workspace administration for initiative mutations", async () => {
     await expect(workRuntime.createInitiative(manager, { name: "Workspace initiative" }, "request-manager")).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(workRuntime.updateInitiative(manager, "initiative-a", 1, { name: "Changed" }, "request-manager")).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  it("persists initiative date-only fields as canonical dates", async () => {
+    const initiativeRow = {
+      id: "77777777-7777-4777-8777-777777777777",
+      version: 1,
+      name: "Canonical initiative",
+      description: { text: "Date-only initiative" },
+      state: "active",
+      startDate: new Date("2026-07-01T00:00:00.000Z"),
+      targetDate: new Date("2026-09-01T00:00:00.000Z"),
+      progressMode: "automatic",
+      manualProgress: null,
+      computedProgress: 20,
+      updatedAt: new Date("2026-07-23T00:00:00.000Z"),
+      projects: [],
+    };
+    database.tx.initiative.create.mockResolvedValue(initiativeRow);
+
+    const result = await workRuntime.createInitiative(admin, {
+      name: "Canonical initiative",
+      description: "Date-only initiative",
+      state: "active",
+      startDate: "2026-07-01",
+      targetDate: "2026-09-01",
+    }, "request-initiative", "initiative-key");
+
+    expect(result).toMatchObject({ startDate: "2026-07-01", targetDate: "2026-09-01" });
+    expect(database.tx.initiative.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        startDate: new Date("2026-07-01T00:00:00.000Z"),
+        targetDate: new Date("2026-09-01T00:00:00.000Z"),
+      }),
+    }));
   });
 
   it("freezes a canonical project update and its health transition atomically", async () => {

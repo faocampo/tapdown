@@ -66,13 +66,23 @@ describe("issueMatchesQuickFilter", () => {
   });
 
   it("filters to incomplete issues past their due date when overdue=1", () => {
-    const overdue = buildIssue({ id: "i-overdue", dueDate: "2026-07-01T00:00:00.000Z" });
-    const upcoming = buildIssue({ id: "i-upcoming", dueDate: "2026-08-01T00:00:00.000Z" });
-    const completedLate = buildIssue({ id: "i-late-done", dueDate: "2026-07-01T00:00:00.000Z", stateId: "s-done" });
+    const overdue = buildIssue({ id: "i-overdue", dueDate: "2026-07-01" });
+    const upcoming = buildIssue({ id: "i-upcoming", dueDate: "2026-08-01" });
+    const completedLate = buildIssue({ id: "i-late-done", dueDate: "2026-07-01", stateId: "s-done" });
     const params = readQuickFilterParams(new URLSearchParams("overdue=1"));
     expect(issueMatchesQuickFilter(overdue, states, params, me.id, now)).toBe(true);
     expect(issueMatchesQuickFilter(upcoming, states, params, me.id, now)).toBe(false);
     expect(issueMatchesQuickFilter(completedLate, states, params, me.id, now)).toBe(false);
+  });
+
+  it("uses the workspace calendar date for overdue filtering", () => {
+    const params = readQuickFilterParams(new URLSearchParams("overdue=1"));
+    const midnightUtc = new Date("2026-07-23T03:30:00.000Z");
+    const dueTodayInLosAngeles = buildIssue({ id: "i-la-today", dueDate: "2026-07-22" });
+    const overdueInLosAngeles = buildIssue({ id: "i-la-overdue", dueDate: "2026-07-21" });
+
+    expect(issueMatchesQuickFilter(dueTodayInLosAngeles, states, params, me.id, midnightUtc, "America/Los_Angeles")).toBe(false);
+    expect(issueMatchesQuickFilter(overdueInLosAngeles, states, params, me.id, midnightUtc, "America/Los_Angeles")).toBe(true);
   });
 
   it("returns true for every issue when no quick filter is active", () => {

@@ -1,4 +1,5 @@
 import type { Issue, WorkflowState } from "@/modules/work/domain/types";
+import { isDateOnlyBefore } from "@/lib/utils";
 
 export type QuickFilterKind = "assignee" | "blocked" | "overdue";
 
@@ -36,6 +37,7 @@ export function issueMatchesQuickFilter(
   params: QuickFilterParams,
   currentUserId: string,
   now: Date = new Date(),
+  workspaceTimeZone = "UTC",
 ): boolean {
   if (params.assignee) {
     const targetId = params.assignee === "me" ? currentUserId : params.assignee;
@@ -43,7 +45,7 @@ export function issueMatchesQuickFilter(
   }
   if (params.blocked && !issue.blockedReason) return false;
   if (params.overdue) {
-    if (!issue.dueDate || new Date(issue.dueDate) >= now) return false;
+    if (!isDateOnlyBefore(issue.dueDate, now, workspaceTimeZone)) return false;
     const state = states.find((candidate) => candidate.id === issue.stateId);
     if (!state || state.category === "completed") return false;
   }

@@ -23,7 +23,7 @@ import { hasTextEntryFocus, resolveWorkspaceHotkey, type WorkspaceHotkeySequence
 import { useDialogFocus } from "@/components/ui/dialog-focus";
 import { menuTargetIndex } from "@/components/ui/menu-navigation";
 import { AvatarStack, HealthBadge, PriorityIcon, ProgressBar, WorkflowStateBadge } from "@/components/domain";
-import { formatDate } from "@/lib/utils";
+import { formatDate, isDateOnlyBefore } from "@/lib/utils";
 import { parseFilterAst, serializeFilterAst, type FilterAst } from "@/modules/work/application/filter";
 import { normalizeVisibleIssueFields, sortIssues } from "@/modules/work/application/issue-display";
 import { parseIssueSelection, withIssueSelection } from "@/modules/work/application/issue-selection";
@@ -52,7 +52,7 @@ type IntegrationWebhookHealth = { id: string; providerEventId: string; status: s
 type IntegrationDeliveryHealth = { id: string; outcome: string; status: string; responseClass?: string | null; attempts: number; retryAt?: string | null; deliveredAt?: string | null; deadLetterAt?: string | null; lastErrorClass?: string | null; replayAvailable: boolean };
 type IntegrationHealth = { id: string; provider: string; status: string; health?: "healthy" | "processing" | "degraded" | "needs_configuration"; credentialConfigured: boolean; ownerId?: string | null; scopes?: string[]; lastSuccessAt?: string; lastFailureAt?: string; lastErrorClass?: string | null; cursor?: string | null; secretRotationDueAt?: string | null; lastWebhook: IntegrationWebhookHealth | null; recentWebhooks?: IntegrationWebhookHealth[]; recentDeliveries?: IntegrationDeliveryHealth[] };
 type IntegrationArtifactSummary = { id: string; kind: string; externalId: string; ref?: string | null; status?: string | null; url?: string | null; occurredAt?: string | null };
-type DashboardData = { blockedCount: number; completedCount: number; flow: { wip: number; throughput: number; previousThroughput: number; daily: Array<{ date: string; deliveries: number }>; dataQuality: "exact" | "unavailable" } };
+type DashboardData = { blockedCount: number; completedCount: number; rangeDays?: number; flow: { wip: number; throughput: number; previousThroughput: number; daily: Array<{ date: string; deliveries: number }>; dataQuality: "exact" | "unavailable" } };
 type ProjectRollupData = { projectId: string; progressSource: "issues" | "manual"; progress: number; totalIssues: number; completedIssues: number; blockedIssues: number; issueIds: string[]; completedIssueIds: string[]; blockedIssueIds: string[]; datasetVersion: string };
 type InitiativeRollupData = { initiativeId: string; progressSource: "projects" | "manual"; progress: number; totalProjects: number; projectIds: string[]; atRiskProjectIds: string[]; datasetVersion: string; projects: Array<{ id: string; progress: number; progressSource: "issues" | "manual"; totalIssues: number; completedIssues: number; blockedIssues: number; datasetVersion: string }> };
 type UpdateStalenessData = { status: "missing" | "fresh" | "stale"; reasons: Array<"no_update" | "source_changed" | "elapsed">; ageSeconds: number | null; thresholdSeconds: number; latestUpdateId: string | null; snapshotDatasetVersion: string | null; currentDatasetVersion: string };
@@ -77,7 +77,7 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
   const [actions, setActions] = useState<ActionItem[]>([]);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [currentUser, setCurrentUser] = useState<CurrentUser>(fallbackUser);
-  const [workspace, setWorkspace] = useState(() => ({ id: "workspace-curve", name: "Curve", slug: workspaceSlug }));
+  const [workspace, setWorkspace] = useState<BootstrapData["workspace"]>(() => ({ id: "workspace-curve", name: "Curve", slug: workspaceSlug, timezone: "UTC" }));
   const [projectDetail, setProjectDetail] = useState<ProjectDetailData | null>(null);
   const [initiativeDetail, setInitiativeDetail] = useState<InitiativeDetailData | null>(null);
   const [selectedIssue, setSelectedIssue] = useState<Issue | null>(null);
@@ -187,7 +187,13 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
     return () => { active = false; };
   }, [selectedIssue?.id, selectedIssue?.teamId, workspaceTeams]);
 
-  useEffect(() => { let active = true; void fetch("/api/v1/dashboard", { cache: "no-store" }).then(async (response) => { if (!response.ok) return; const body = await response.json() as { data?: DashboardData }; if (active && body.data) setDashboard(body.data); }).catch(() => undefined); return () => { active = false; }; }, []);
+  const dashboardRange = useMemo(() => {
+    const raw = searchParams.get("range");
+    const parsed = raw ? Number.parseInt(raw, 10) : 30;
+    return [7, 30, 90].includes(parsed) ? parsed : 30;
+  }, [searchParams]);
+
+  useEffect(() => { let active = true; void fetch(`/api/v1/dashboard?range=${dashboardRange}`, { cache: "no-store" }).then(async (response) => { if (!response.ok) return; const body = await response.json() as { data?: DashboardData }; if (active && body.data) setDashboard(body.data); }).catch(() => undefined); return () => { active = false; }; }, [dashboardRange]);
 
   useEffect(() => {
     const projectId = section === "roadmap" ? searchParams.get("project") : null;
@@ -351,7 +357,7 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
           <Button size="sm" onClick={() => setCreateOpen(true)} aria-keyshortcuts="C"><Plus size={14} /> New issue <kbd style={{ background: "transparent", borderColor: "rgba(255,255,255,.3)", color: "white", boxShadow: "none" }}>C</kbd></Button>
         </header>
         <main className="content">
-          {section === "issues" && <IssuesView issues={issues} teams={workspaceTeams} states={workflowStates} workspaceId={workspace.id} workspaceSlug={workspace.slug} currentUser={currentUser} announce={announce} onSelect={selectIssue} onBulkUpdate={bulkUpdateIssues} hasMoreIssues={Boolean(issuesNextCursor)} loadingMoreIssues={issuesLoadingMore} onLoadMoreIssues={loadMoreIssues} />}
+          {section === "issues" && <IssuesView issues={issues} teams={workspaceTeams} states={workflowStates} workspaceId={workspace.id} workspaceSlug={workspace.slug} workspaceTimeZone={workspace.timezone} currentUser={currentUser} announce={announce} onSelect={selectIssue} onBulkUpdate={bulkUpdateIssues} hasMoreIssues={Boolean(issuesNextCursor)} loadingMoreIssues={issuesLoadingMore} onLoadMoreIssues={loadMoreIssues} />}
           {section === "roadmap" && (projectDetail ? <ProjectDetailView detail={projectDetail} workspaceSlug={workspace.slug} currentUser={currentUser} announce={announce} onBack={() => { setProjectDetail(null); router.replace(`/w/${workspace.slug}/roadmap`); }} onSelect={selectIssue} /> : <RoadmapView initiatives={workspaceInitiatives} projects={workspaceProjects} teams={workspaceTeams} onProjectSelect={(id) => router.replace(`/w/${workspace.slug}/roadmap?project=${id}`)} />)}
           {section === "initiatives" && (initiativeDetail ? <InitiativeDetailView detail={initiativeDetail} workspaceSlug={workspace.slug} onBack={() => { setInitiativeDetail(null); router.replace(`/w/${workspace.slug}/initiatives`); }} onSelect={selectIssue} currentUser={currentUser} announce={announce} /> : <InitiativesView initiatives={workspaceInitiatives} currentUser={currentUser} onInitiativeSelect={(id) => router.replace(`/w/${workspace.slug}/initiatives?initiative=${id}`)} onCreate={(initiative) => setWorkspaceInitiatives((current) => [initiative, ...current])} />)}
           {section === "demand" && <PersistedDemandView teams={workspaceTeams} announce={announce} />}
@@ -360,8 +366,8 @@ export function WorkspaceApp({ workspaceSlug }: { workspaceSlug: string }) {
           {section === "architecture" && <ArchitectureView announce={announce} />}
           {section === "reports" && <ReportsView announce={announce} />}
           {section === "evidence" && <CustomerEvidenceView announce={announce} />}
-          {(section === "dashboard" || section === "my-work") && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal={section === "my-work"} dashboard={dashboard} currentUser={currentUser} workspaceSlug={workspace.slug} workspaceTeamCount={workspaceTeams.length} onSelect={selectIssue} router={router} />}
-          {!navItems.some((item) => item.key === section) && section !== "settings" && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal dashboard={dashboard} currentUser={currentUser} workspaceSlug={workspace.slug} workspaceTeamCount={workspaceTeams.length} onSelect={selectIssue} router={router} />}
+          {(section === "dashboard" || section === "my-work") && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal={section === "my-work"} dashboard={dashboard} dashboardRange={dashboardRange} currentUser={currentUser} workspaceSlug={workspace.slug} workspaceTimeZone={workspace.timezone} workspaceTeamCount={workspaceTeams.length} onSelect={selectIssue} router={router} pathname={pathname} />}
+          {!navItems.some((item) => item.key === section) && section !== "settings" && <DashboardView issues={issues} teams={workspaceTeams} projects={workspaceProjects} states={workflowStates} personal dashboard={dashboard} dashboardRange={dashboardRange} currentUser={currentUser} workspaceSlug={workspace.slug} workspaceTimeZone={workspace.timezone} workspaceTeamCount={workspaceTeams.length} onSelect={selectIssue} router={router} pathname={pathname} />}
         </main>
       </div>
       {createOpen && <CreateIssueDialog teams={workspaceTeams} workspaceId={workspace.id} onClose={() => setCreateOpen(false)} onCreate={addIssue} />}
@@ -415,18 +421,47 @@ function PageHeader({ eyebrow, title, description, children }: { eyebrow?: strin
   return <div className="page-header"><div className="page-heading">{eyebrow && <div className="eyebrow">{eyebrow}</div>}<h1>{title}</h1><p>{description}</p></div>{children && <div className="header-actions">{children}</div>}</div>;
 }
 
-function DashboardView({ issues, teams, projects, states, personal, dashboard, currentUser, workspaceSlug, workspaceTeamCount, onSelect, router }: { issues: Issue[]; teams: Team[]; projects: Project[]; states: WorkflowState[]; personal: boolean; dashboard: DashboardData | null; currentUser: Person; workspaceSlug: string; workspaceTeamCount: number; onSelect: (issue: Issue) => void; router: ReturnType<typeof useRouter> }) {
+const DASHBOARD_RANGES = [
+  { value: 7, label: "Last 7 days" },
+  { value: 30, label: "Last 30 days" },
+  { value: 90, label: "Last 90 days" },
+] as const;
+
+function DashboardView({ issues, teams, projects, states, personal, dashboard, dashboardRange, currentUser, workspaceSlug, workspaceTimeZone, workspaceTeamCount, onSelect, router, pathname }: { issues: Issue[]; teams: Team[]; projects: Project[]; states: WorkflowState[]; personal: boolean; dashboard: DashboardData | null; dashboardRange: number; currentUser: Person; workspaceSlug: string; workspaceTimeZone: string; workspaceTeamCount: number; onSelect: (issue: Issue) => void; router: ReturnType<typeof useRouter>; pathname: string }) {
   const mine = issues.filter((issue) => issue.assignees.some((person) => person.id === currentUser.id));
   const open = issues.filter((issue) => stateFor(issue.stateId, states).category !== "completed");
   const blocked = issues.filter((issue) => issue.blockedReason);
   const completed = issues.filter((issue) => stateFor(issue.stateId, states).category === "completed");
-  const overdue = issues.filter((issue) => issue.dueDate && new Date(issue.dueDate) < new Date() && stateFor(issue.stateId, states).category !== "completed");
+  const overdue = issues.filter((issue) => isDateOnlyBefore(issue.dueDate, new Date(), workspaceTimeZone) && stateFor(issue.stateId, states).category !== "completed");
+  const params = useSearchParams();
   const daily = dashboard?.flow.daily ?? [];
   const maxDeliveries = Math.max(1, ...daily.map((day) => day.deliveries));
+  const activeRange = DASHBOARD_RANGES.find((range) => range.value === dashboardRange) ?? DASHBOARD_RANGES[1];
+  const setRange = (value: number) => {
+    const next = new URLSearchParams(params.toString());
+    if (value === 30) {
+      next.delete("range");
+    } else {
+      next.set("range", String(value));
+    }
+    router.replace(`${pathname}?${next.toString()}`, { scroll: false });
+  };
   return (
     <div className="page">
       <PageHeader eyebrow={personal ? "Today" : "Delivery overview"} title={personal ? `Good morning, ${currentUser.name.split(" ")[0]}` : "Workspace dashboard"} description={personal ? "Here’s the work that needs your attention today." : "Live delivery health across six product and engineering teams."}>
-        <Button variant="secondary" size="sm"><CalendarDays size={14} /> Last 30 days</Button>
+        <div className="range-menu" role="group" aria-label="Dashboard range">
+          {DASHBOARD_RANGES.map((range) => (
+            <button
+              key={range.value}
+              type="button"
+              className={`range-option ${range.value === dashboardRange ? "active" : ""}`}
+              aria-pressed={range.value === dashboardRange}
+              onClick={() => void setRange(range.value)}
+            >
+              {range.label}
+            </button>
+          ))}
+        </div>
       </PageHeader>
       <div className="metric-grid">
         <Metric icon={personal ? User : CircleDot} label={personal ? "Assigned to me" : "Open work"} value={personal ? mine.length : open.length} foot="Live workspace query" onClick={() => router.push(personal ? dashboardQuickFilterUrl(workspaceSlug, "assignee") : `/w/${workspaceSlug}/issues`)} />
@@ -435,11 +470,11 @@ function DashboardView({ issues, teams, projects, states, personal, dashboard, c
         <Metric icon={CalendarDays} label="Overdue" value={overdue.length} foot={`Across ${workspaceTeamCount} team${workspaceTeamCount === 1 ? "" : "s"}`} onClick={() => router.push(dashboardQuickFilterUrl(workspaceSlug, "overdue"))} />
       </div>
       <div className="dashboard-grid">
-        <section className="panel"><div className="panel-header"><h2>Issue throughput</h2><span>{dashboard ? `Completed · last 30 days · ${dashboard.flow.throughput}` : "Loading persisted history"}</span></div>{daily.length ? <><div className="chart-area" aria-label="30-day throughput bar chart">{daily.map((day) => <span className="chart-bar" title={`${day.date}: ${day.deliveries} deliveries`} style={{ height: `${Math.max(4, day.deliveries / maxDeliveries * 100)}%` }} key={day.date} />)}</div><div className="chart-labels"><span>{daily[0]?.date}</span><span>{daily[Math.floor(daily.length / 3)]?.date}</span><span>{daily[Math.floor(daily.length * 2 / 3)]?.date}</span><span>{daily[daily.length - 1]?.date}</span></div></> : <div className="empty-chart">No persisted daily delivery history is available yet.</div>}</section>
+        <section className="panel"><div className="panel-header"><h2>Issue throughput</h2><span>{dashboard ? `Completed · ${activeRange.label.toLowerCase()} · ${dashboard.flow.throughput}` : "Loading persisted history"}</span></div>{daily.length ? <><div className="chart-area" aria-label={`${activeRange.label.toLowerCase()} throughput bar chart`}>{daily.map((day) => <span className="chart-bar" title={`${day.date}: ${day.deliveries} deliveries`} style={{ height: `${Math.max(4, day.deliveries / maxDeliveries * 100)}%` }} key={day.date} />)}</div><div className="chart-labels"><span>{daily[0]?.date}</span><span>{daily[Math.floor(daily.length / 3)]?.date}</span><span>{daily[Math.floor(daily.length * 2 / 3)]?.date}</span><span>{daily[daily.length - 1]?.date}</span></div></> : <div className="empty-chart">No persisted daily delivery history is available yet for {activeRange.label.toLowerCase()}.</div>}</section>
         <section className="panel"><div className="panel-header"><h2>Open work by priority</h2><span>{open.length} issues</span></div><div className="priority-list">{(["urgent", "high", "medium", "low", "none"] as Priority[]).map((priority, index) => { const count = open.filter((issue) => issue.priority === priority).length; const colors = ["#ef4444", "#f59e0b", "#6366f1", "#60a5fa", "#b6b7bf"]; return <div className="priority-row" key={priority}><PriorityIcon priority={priority} withLabel /><div className="priority-track"><span style={{ width: `${Math.max(8, count / Math.max(open.length, 1) * 100)}%`, background: colors[index] }} /></div><strong>{count}</strong></div>; })}</div></section>
         <section className="panel project-list"><div className="panel-header"><h2>Project health</h2><span>5 active projects</span></div>{projects.slice(0, 5).map((project) => <Link href={`/w/${workspaceSlug}/roadmap?project=${project.id}`} className="project-row" key={project.id} aria-label={`Open ${project.name} project`}><div className="project-name"><strong>{project.name}</strong><span>{teams.find((team) => team.id === project.teamId)?.name}</span></div><HealthBadge health={project.health} /><div className="progress-cell"><ProgressBar value={project.progress} /><span>{project.progress}%</span></div><AvatarStack people={[project.owner]} /><span className="date-cell">{formatDate(project.targetDate)}</span></Link>)}</section>
       </div>
-      {personal && <section className="panel" style={{ marginTop: 16 }}><div className="panel-header"><h2>My active issues</h2><span>{mine.length} assigned</span></div>{mine.slice(0, 5).map((issue) => <IssueListRow issue={issue} states={states} onSelect={onSelect} key={issue.id} />)}</section>}
+      {personal && <section className="panel" style={{ marginTop: 16 }}><div className="panel-header"><h2>My active issues</h2><span>{mine.length} assigned</span></div>{mine.slice(0, 5).map((issue) => <IssueListRow issue={issue} states={states} workspaceTimeZone={workspaceTimeZone} onSelect={onSelect} key={issue.id} />)}</section>}
     </div>
   );
 }
@@ -448,7 +483,7 @@ function Metric({ icon: Icon, label, value, foot, positive, onClick }: { icon: t
   return <button className="metric-card" style={{ textAlign: "left" }} onClick={onClick} aria-label={onClick ? `${label}: ${value}` : undefined}><div className="metric-label"><Icon size={14} aria-hidden="true" />{label}</div><div className="metric-value">{value}</div><div className={`metric-foot ${positive ? "positive" : ""}`}>{foot}</div></button>;
 }
 
-function IssuesView({ issues, teams, states, workspaceId, workspaceSlug, currentUser, announce, onSelect, onBulkUpdate, hasMoreIssues, loadingMoreIssues, onLoadMoreIssues }: { issues: Issue[]; teams: Team[]; states: WorkflowState[]; workspaceId: string; workspaceSlug: string; currentUser: CurrentUser; announce: (message: string) => void; onSelect: (issue: Issue) => void; onBulkUpdate: (issueIds: string[], patch: { priority?: Priority; dueDate?: string | null }) => Promise<void>; hasMoreIssues: boolean; loadingMoreIssues: boolean; onLoadMoreIssues: () => Promise<void> }) {
+function IssuesView({ issues, teams, states, workspaceId, workspaceSlug, workspaceTimeZone, currentUser, announce, onSelect, onBulkUpdate, hasMoreIssues, loadingMoreIssues, onLoadMoreIssues }: { issues: Issue[]; teams: Team[]; states: WorkflowState[]; workspaceId: string; workspaceSlug: string; workspaceTimeZone: string; currentUser: CurrentUser; announce: (message: string) => void; onSelect: (issue: Issue) => void; onBulkUpdate: (issueIds: string[], patch: { priority?: Priority; dueDate?: string | null }) => Promise<void>; hasMoreIssues: boolean; loadingMoreIssues: boolean; onLoadMoreIssues: () => Promise<void> }) {
   const router = useRouter(); const params = useSearchParams();
   const [bulkPriority, setBulkPriority] = useState<Priority>("medium");
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -463,7 +498,7 @@ function IssuesView({ issues, teams, states, workspaceId, workspaceSlug, current
   const density = filter?.density ?? "comfortable";
   const visibleFields = normalizeVisibleIssueFields(filter?.visibleFields?.length ? filter.visibleFields : ["status", "label", "priority", "assignees", "dueDate"]);
   const selectedIds = useMemo(() => new Set(parseIssueSelection(params.get("selection"))), [params]);
-  const filtered = issues.filter((issue) => (!teamFilter || issue.teamId === teamFilter || teams.find((team) => team.id === issue.teamId)?.key === teamFilter) && (!filter || issueMatchesFilter(issue as unknown as Record<string, unknown>, filter)) && (!hasQuickFilter(quickFilter) || issueMatchesQuickFilter(issue, states, quickFilter, currentUser.id)) && `${issue.identifier} ${issue.title}`.toLowerCase().includes(query.toLowerCase()));
+  const filtered = issues.filter((issue) => (!teamFilter || issue.teamId === teamFilter || teams.find((team) => team.id === issue.teamId)?.key === teamFilter) && (!filter || issueMatchesFilter(issue as unknown as Record<string, unknown>, filter)) && (!hasQuickFilter(quickFilter) || issueMatchesQuickFilter(issue, states, quickFilter, currentUser.id, new Date(), workspaceTimeZone)) && `${issue.identifier} ${issue.title}`.toLowerCase().includes(query.toLowerCase()));
   const ordered = useMemo(() => sortIssues(filtered, filter?.sort ?? []), [filter?.sort, filtered]);
   const visibleIds = useMemo(() => new Set(ordered.map((issue) => issue.id)), [ordered]);
   const selectedVisibleCount = ordered.filter((issue) => selectedIds.has(issue.id)).length;
@@ -488,21 +523,21 @@ function IssuesView({ issues, teams, states, workspaceId, workspaceSlug, current
       {params.get("view") && (currentUser.role === "manager" || currentUser.role === "admin") && <CustomerInsightPanel workspaceSlug={workspaceSlug} targetType="saved_view" targetId={params.get("view")!} title="Saved-view customer context" announce={announce} />}
       <div className="toolbar"><span className="toolbar-divider" /><div style={{ position: "relative" }}><Search size={13} style={{ position: "absolute", left: 9, top: 8, color: "var(--faint)" }} /><input aria-label="Search issues" value={query} onChange={(event) => updateQuery(event.target.value)} className="field" placeholder="Search issues…" style={{ height: 30, width: 190, padding: "0 8px 0 28px", fontSize: 11 }} /></div>{teamFilter && <button className="filter-chip" onClick={() => { const next = new URLSearchParams(params.toString()); next.delete("team"); router.replace(`/w/${workspaceSlug}/issues${next.toString() ? `?${next.toString()}` : ""}`, { scroll: false }); }}>Team filter <X size={11} /></button>}{quickFilterChips.map((chip) => <button key={chip.key} className="filter-chip" onClick={() => clearQuickFilterParam(chip.key)} aria-label={`Remove ${chip.label} filter`}>{chip.label} <X size={11} /></button>)}<span className="toolbar-count">{ordered.length} issues</span></div>
       {selectedVisibleCount > 0 && <div className="toolbar" role="toolbar" aria-label="Bulk issue actions"><strong>{selectedVisibleCount} selected</strong><label className="property-hint" htmlFor="bulk-priority">Priority</label><select id="bulk-priority" className="field" value={bulkPriority} onChange={(event) => setBulkPriority(event.target.value as Priority)} style={{ height: 30, width: 120 }}><option value="urgent">Urgent</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="none">No priority</option></select><Button size="sm" onClick={() => void applyBulkUpdate()} disabled={bulkBusy}>{bulkBusy ? "Updating…" : "Update priority"}</Button><Button variant="ghost" size="sm" onClick={() => replaceSelection([])} disabled={bulkBusy}>Clear</Button></div>}
-      {view === "list" ? <IssueList issues={ordered} teams={teams} states={states} group={group} density={density} visibleFields={visibleFields} onSelect={onSelect} selectedIds={selectedIds} onToggle={toggleSelected} allSelected={selectedVisibleCount === ordered.length && ordered.length > 0} onToggleAll={toggleAllVisible} onContextMenu={openContextMenu} /> : <IssueBoard issues={ordered} states={states} density={density} onSelect={onSelect} selectedIds={selectedIds} onToggle={toggleSelected} onContextMenu={openContextMenu} />}
+      {view === "list" ? <IssueList issues={ordered} teams={teams} states={states} workspaceTimeZone={workspaceTimeZone} group={group} density={density} visibleFields={visibleFields} onSelect={onSelect} selectedIds={selectedIds} onToggle={toggleSelected} allSelected={selectedVisibleCount === ordered.length && ordered.length > 0} onToggleAll={toggleAllVisible} onContextMenu={openContextMenu} /> : <IssueBoard issues={ordered} states={states} density={density} onSelect={onSelect} selectedIds={selectedIds} onToggle={toggleSelected} onContextMenu={openContextMenu} />}
       {hasMoreIssues && <div className="load-more"><Button variant="secondary" size="sm" onClick={() => void onLoadMoreIssues()} disabled={loadingMoreIssues}>{loadingMoreIssues ? "Loading more issues…" : "Load more issues"}</Button></div>}
       {contextMenu && <div ref={contextMenuRef} className="context-menu" role="menu" aria-label={`Actions for ${contextMenu.issue.identifier}`} style={{ position: "fixed", left: contextMenu.x, top: contextMenu.y, zIndex: 30 }} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); closeContextMenu(); return; } const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")]; const index = items.indexOf(document.activeElement as HTMLButtonElement); const target = menuTargetIndex(event.key, index < 0 ? 0 : index, items.length); if (target !== null) { event.preventDefault(); items[target]?.focus(); } }}><strong className="context-menu-label">{contextMenu.issue.identifier}</strong><button role="menuitem" onClick={() => void runContextAction("open")}>Open issue</button><button role="menuitem" onClick={() => void runContextAction("select")}>{selectedIds.has(contextMenu.issue.id) ? "Unselect issue" : "Select issue"}</button><button role="menuitem" disabled={bulkBusy} onClick={() => void runContextAction("priority")}>Set priority to {bulkPriority}</button></div>}
     </div>
   );
 }
 
-function IssueList({ issues, teams, states, group, density, visibleFields, onSelect, selectedIds, onToggle, allSelected, onToggleAll, onContextMenu }: { issues: Issue[]; teams: Team[]; states: WorkflowState[]; group: string; density: FilterAst["density"]; visibleFields: string[]; onSelect: (issue: Issue) => void; selectedIds: Set<string>; onToggle: (issueId: string) => void; allSelected: boolean; onToggleAll: () => void; onContextMenu: (event: React.MouseEvent, issue: Issue) => void }) {
+function IssueList({ issues, teams, states, workspaceTimeZone, group, density, visibleFields, onSelect, selectedIds, onToggle, allSelected, onToggleAll, onContextMenu }: { issues: Issue[]; teams: Team[]; states: WorkflowState[]; workspaceTimeZone: string; group: string; density: FilterAst["density"]; visibleFields: string[]; onSelect: (issue: Issue) => void; selectedIds: Set<string>; onToggle: (issueId: string) => void; allSelected: boolean; onToggleAll: () => void; onContextMenu: (event: React.MouseEvent, issue: Issue) => void }) {
   const groups = group === "status" ? states.map((state) => ({ id: state.id, name: state.name, color: state.color, issues: issues.filter((issue) => issue.stateId === state.id) })) : teams.map((team) => ({ id: team.id, name: team.name, color: team.color, issues: issues.filter((issue) => issue.teamId === team.id) }));
-  return <div className={`issue-table density-${density}`}><div className="issue-group-header"><input type="checkbox" aria-label="Select all visible issues" checked={allSelected} onChange={onToggleAll} /><span>Select visible issues</span><span>{issues.length}</span></div>{groups.filter((candidate) => candidate.issues.length).map(({ id, name, color, issues: groupIssues }) => <div key={id}><div className="issue-group-header"><ChevronDown size={13} /><span className="team-dot" style={{ background: color }} />{name}<span>{groupIssues.length}</span></div>{groupIssues.map((issue) => <IssueListRow issue={issue} states={states} visibleFields={visibleFields} onSelect={onSelect} key={issue.id} selected={selectedIds.has(issue.id)} onToggle={() => onToggle(issue.id)} onContextMenu={(event) => onContextMenu(event, issue)} />)}</div>)}</div>;
+  return <div className={`issue-table density-${density}`}><div className="issue-group-header"><input type="checkbox" aria-label="Select all visible issues" checked={allSelected} onChange={onToggleAll} /><span>Select visible issues</span><span>{issues.length}</span></div>{groups.filter((candidate) => candidate.issues.length).map(({ id, name, color, issues: groupIssues }) => <div key={id}><div className="issue-group-header"><ChevronDown size={13} /><span className="team-dot" style={{ background: color }} />{name}<span>{groupIssues.length}</span></div>{groupIssues.map((issue) => <IssueListRow issue={issue} states={states} workspaceTimeZone={workspaceTimeZone} visibleFields={visibleFields} onSelect={onSelect} key={issue.id} selected={selectedIds.has(issue.id)} onToggle={() => onToggle(issue.id)} onContextMenu={(event) => onContextMenu(event, issue)} />)}</div>)}</div>;
 }
 
-function IssueListRow({ issue, states, visibleFields = ["status", "label", "priority", "assignees", "dueDate"], onSelect, selected = false, onToggle, onContextMenu }: { issue: Issue; states: WorkflowState[]; visibleFields?: string[]; onSelect: (issue: Issue) => void; selected?: boolean; onToggle?: () => void; onContextMenu?: (event: React.MouseEvent) => void }) {
+function IssueListRow({ issue, states, workspaceTimeZone = "UTC", visibleFields = ["status", "label", "priority", "assignees", "dueDate"], onSelect, selected = false, onToggle, onContextMenu }: { issue: Issue; states: WorkflowState[]; workspaceTimeZone?: string; visibleFields?: string[]; onSelect: (issue: Issue) => void; selected?: boolean; onToggle?: () => void; onContextMenu?: (event: React.MouseEvent) => void }) {
   const state = stateFor(issue.stateId, states);
-  const overdue = issue.dueDate && new Date(issue.dueDate) < new Date() && state.category !== "completed";
+  const overdue = isDateOnlyBefore(issue.dueDate, new Date(), workspaceTimeZone) && state.category !== "completed";
   return <div className={`issue-row${selected ? " selected" : ""}${onToggle ? " has-checkbox" : ""}`} onClick={() => onSelect(issue)} onContextMenu={onContextMenu}>{onToggle && <input type="checkbox" aria-label={`Select ${issue.identifier}`} checked={selected} onChange={(event) => { event.stopPropagation(); onToggle(); }} onClick={(event) => event.stopPropagation()} />}<WorkflowStateBadge state={state} compact /><span className="issue-id">{issue.identifier}</span><button type="button" className="issue-title issue-title-button" onClick={(event) => { event.stopPropagation(); onSelect(issue); }} onContextMenu={onContextMenu} onKeyDown={(event) => { if (event.key === "F10" && event.shiftKey) { event.preventDefault(); onContextMenu?.(event as unknown as React.MouseEvent); } }} aria-label={`Open ${issue.identifier}: ${issue.title}`}>{issue.title}</button>{visibleFields.includes("status") && <WorkflowStateBadge state={state} />}{visibleFields.includes("label") && (issue.labels[0] ? <span className="label"><span className="label-dot" style={{ background: issue.labels[0].color }} />{issue.labels[0].name}</span> : <span />)}{visibleFields.includes("priority") && <PriorityIcon priority={issue.priority} />}{visibleFields.includes("assignees") && <AvatarStack people={issue.assignees} />}{visibleFields.includes("dueDate") && <span className={`date-cell ${overdue ? "date-overdue" : ""}`}>{issue.dueDate ? formatDate(issue.dueDate) : "—"}</span>}</div>;
 }
 

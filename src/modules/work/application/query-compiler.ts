@@ -1,5 +1,6 @@
 import { Prisma } from "@/generated/prisma/client";
 import { assertTeamAccess } from "@/lib/auth/authorization";
+import { dateOnlyToDate } from "@/lib/utils";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 import type { FilterAst } from "./filter";
 
@@ -11,16 +12,24 @@ const fields: Record<FilterAst["entity"], Set<string>> = {
   team: new Set(["key", "name", "workflowId"]),
   workflow: new Set(["name"]),
 };
+const dateOnlyFields = new Set(["dueDate", "startDate", "targetDate"]);
+
+function normalizeScalarValue(field: string, value: unknown) {
+  if (!dateOnlyFields.has(field)) return value;
+  if (Array.isArray(value)) return value.map((entry) => dateOnlyToDate(String(entry)) ?? entry);
+  return typeof value === "string" ? dateOnlyToDate(value) ?? value : value;
+}
 
 function scalar(entity: FilterAst["entity"], field: string, value: unknown, operator: string): Where {
   if (!fields[entity].has(field)) throw Object.assign(new Error(`Filter field is not allowed for ${entity}: ${field}`), { code: "VALIDATION_FAILED" });
-  if (operator === "eq") return { [field]: value };
-  if (operator === "neq") return { NOT: { [field]: value } };
-  if (operator === "in") return { [field]: { in: Array.isArray(value) ? value : [value] } };
-  if (operator === "not_in") return { [field]: { notIn: Array.isArray(value) ? value : [value] } };
+  const normalizedValue = normalizeScalarValue(field, value);
+  if (operator === "eq") return { [field]: normalizedValue };
+  if (operator === "neq") return { NOT: { [field]: normalizedValue } };
+  if (operator === "in") return { [field]: { in: Array.isArray(normalizedValue) ? normalizedValue : [normalizedValue] } };
+  if (operator === "not_in") return { [field]: { notIn: Array.isArray(normalizedValue) ? normalizedValue : [normalizedValue] } };
   if (operator === "contains" && ["title", "name", "key"].includes(field)) return { [field]: { contains: String(value), mode: "insensitive" } };
-  if (operator === "gte") return { [field]: { gte: value } };
-  if (operator === "lte") return { [field]: { lte: value } };
+  if (operator === "gte") return { [field]: { gte: normalizedValue } };
+  if (operator === "lte") return { [field]: { lte: normalizedValue } };
   if (operator === "is_empty") return { [field]: null };
   throw Object.assign(new Error(`Filter operator is not allowed for ${entity}.${field}.`), { code: "VALIDATION_FAILED" });
 }

@@ -21,4 +21,14 @@ describe("sortIssues", () => {
     expect(sortIssues(issues, [{ field: "dueDate", direction: "asc" }]).map((issue) => issue.identifier)).toEqual(["WEB-2", "WEB-1", "WEB-3"]);
     expect(sortIssues(issues, [{ field: "updatedAt", direction: "asc" }]).map((issue) => issue.identifier)).toEqual(["WEB-1", "WEB-2", "WEB-3"]);
   });
+
+  it("normalizes persisted due-date instants as date-only values before sorting", () => {
+    const mixed = [
+      { ...issues[0], dueDate: "2026-07-09T00:00:00.000Z" },
+      { ...issues[1], dueDate: "2026-07-10" },
+      { ...issues[2], dueDate: "2026-07-08T00:00:00.000Z" },
+    ];
+
+    expect(sortIssues(mixed, [{ field: "dueDate", direction: "asc" }]).map((issue) => issue.identifier)).toEqual(["WEB-2", "WEB-3", "WEB-1"]);
+  });
 });

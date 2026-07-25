@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Prisma } from "@/generated/prisma/client";
 import { getPrisma } from "@/lib/db";
+import { dateOnlyToDate, toDateOnly } from "@/lib/utils";
 import { assertAuthorized, assertTeamAccess, effectiveTeamRole } from "@/lib/auth/authorization";
 import type { TransitionActor } from "@/modules/kanban/domain/types";
 import { consolidateDailyMetrics } from "@/modules/kanban/domain/metrics";
@@ -70,7 +71,7 @@ function mapIssue(row: IssueRow): Issue {
     assignees: row.assignees.map((entry) => person(entry.user)),
     labels: row.labels.map((entry) => ({ id: entry.label.id, name: entry.label.name, color: entry.label.color })),
     estimate: row.estimate ?? undefined,
-    dueDate: row.dueDate?.toISOString().slice(0, 10),
+    dueDate: toDateOnly(row.dueDate) ?? undefined,
     updatedAt: row.updatedAt.toISOString(),
     createdAt: row.createdAt.toISOString(),
     blockedReason: row.blockedFromStateId ? "This work is blocked." : undefined,
@@ -129,8 +130,8 @@ function mapProject(row: ProjectSummaryRow): CanonicalProject {
     state: row.state as Project["state"],
     health: row.health as Project["health"],
     owner: unassignedPerson,
-    startDate: row.startDate?.toISOString().slice(0, 10) ?? "",
-    targetDate: row.targetDate?.toISOString().slice(0, 10) ?? "",
+    startDate: toDateOnly(row.startDate) ?? "",
+    targetDate: toDateOnly(row.targetDate) ?? "",
     progressMode: row.progressMode,
     progress: row.progressMode === "manual" ? row.manualProgress ?? 0 : row.computedProgress,
     updatedAt: row.updatedAt.toISOString(),
@@ -145,8 +146,8 @@ function mapInitiative(row: InitiativeSummaryRow): CanonicalInitiative {
     summary: textFromJson(row.description),
     state: row.state as Initiative["state"],
     owner: unassignedPerson,
-    startDate: row.startDate?.toISOString().slice(0, 10) ?? "",
-    targetDate: row.targetDate?.toISOString().slice(0, 10) ?? "",
+    startDate: toDateOnly(row.startDate) ?? "",
+    targetDate: toDateOnly(row.targetDate) ?? "",
     progressMode: row.progressMode,
     progress: row.progressMode === "manual" ? row.manualProgress ?? 0 : row.computedProgress,
     projectIds: row.projects.map((project) => project.id),
@@ -524,7 +525,7 @@ export const workRuntime = {
       const number = Number(nextNumberRows[0]?.next_number);
       if (!Number.isInteger(number) || number < 1) throw Object.assign(new Error("The team issue number could not be allocated."), { code: "INTERNAL_ERROR" });
       const issueId = crypto.randomUUID();
-      const row = await tx.issue.create({ data: { id: issueId, workspaceId: actor.workspaceId, teamId: input.teamId, projectId: input.projectId, stateId, creatorId: actor.userId, number, identifier: `${team.key}-${number}`, title: input.title, description: { text: input.description }, searchText: `${input.title} ${input.description}`, priority: input.priority, dueDate: input.dueDate ? new Date(input.dueDate) : undefined, currentStateEnteredAt: new Date(), assignees: { create: input.assigneeIds.map((userId) => ({ userId })) }, labels: { create: input.labelIds.map((labelId) => ({ labelId })) } }, include: issueInclude });
+      const row = await tx.issue.create({ data: { id: issueId, workspaceId: actor.workspaceId, teamId: input.teamId, projectId: input.projectId, stateId, creatorId: actor.userId, number, identifier: `${team.key}-${number}`, title: input.title, description: { text: input.description }, searchText: `${input.title} ${input.description}`, priority: input.priority, dueDate: dateOnlyToDate(input.dueDate), currentStateEnteredAt: new Date(), assignees: { create: input.assigneeIds.map((userId) => ({ userId })) }, labels: { create: input.labelIds.map((labelId) => ({ labelId })) } }, include: issueInclude });
       const response = mapIssue(row);
       await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId, actorId: actor.userId, eventType: "issue.created", newValue: { identifier: response.identifier }, requestId } });
       await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "issue.created", aggregateType: "issue", aggregateId: issueId, payload: { issueId, identifier: response.identifier }, deduplicationKey: `issue-created:${idempotencyKey}` } });
@@ -562,7 +563,7 @@ export const workRuntime = {
       if (patch.title !== undefined) data.title = patch.title;
       if (patch.description !== undefined) { data.description = { text: patch.description }; data.searchText = `${patch.title ?? current.title} ${patch.description}`; }
       if (patch.priority !== undefined) data.priority = patch.priority;
-      if (patch.dueDate !== undefined) data.dueDate = patch.dueDate ? new Date(patch.dueDate) : null;
+      if (patch.dueDate !== undefined) data.dueDate = dateOnlyToDate(patch.dueDate) ?? null;
       const updated = await tx.issue.update({ where: { id: current.id }, data, include: issueInclude });
       await tx.activity.create({ data: { workspaceId: actor.workspaceId, issueId: current.id, actorId: actor.userId, eventType: "issue.updated", oldValue: { version: current.version }, newValue: { fields: Object.keys(patch) }, requestId } });
       await tx.outboxEvent.create({ data: { workspaceId: actor.workspaceId, eventType: "issue.updated", aggregateType: "issue", aggregateId: current.id, payload: { issueId: current.id, fields: Object.keys(patch) }, deduplicationKey: `issue-updated:${requestId}` } });
@@ -677,7 +678,8 @@ export const workRuntime = {
     };
   },
 
-  async dashboard(actor: TransitionActor, filter?: FilterAst) {
+  async dashboard(actor: TransitionActor, filter?: FilterAst, rangeDays: number = 30) {
+    const validRangeDays = [7, 30, 90].includes(rangeDays) ? rangeDays : 30;
     if (!isPostgresMode()) {
       if (filter) compileIssueFilter(actor, filter);
       const visible = (await demoVisibleIssues(actor))
@@ -734,8 +736,8 @@ export const workRuntime = {
     }
     const prisma = getPrisma();
     const where: Prisma.IssueWhereInput = filter ? compileIssueFilter(actor, filter) : { workspaceId: actor.workspaceId, archivedAt: null, ...visibleTeamWhere(actor) };
-    const from = new Date(Date.now() - 30 * 86_400_000);
-    const previousFrom = new Date(from.getTime() - 30 * 86_400_000);
+    const from = new Date(Date.now() - validRangeDays * 86_400_000);
+    const previousFrom = new Date(from.getTime() - validRangeDays * 86_400_000);
     const teamRows = await prisma.team.findMany({ where: { workspaceId: actor.workspaceId, isArchived: false, ...visibleTeamWhere(actor) }, select: { id: true, workflowId: true } });
     const teamIds = teamRows.map((team) => team.id);
     const [groups, issueIdentity, blockedCount, completedCount, projects, currentWip, throughput, previousThroughput] = await Promise.all([
@@ -925,7 +927,7 @@ export const workRuntime = {
         }
       }
       const row = await tx.project.create({
-        data: { workspaceId: actor.workspaceId, teamId: input.teamId, workflowId: input.workflowId, initiativeId: input.initiativeId, name: input.name, description: { text: input.description ?? "" }, state: input.state ?? "planned", health: input.health ?? "on_track", startDate: input.startDate ? new Date(input.startDate) : undefined, targetDate: input.targetDate ? new Date(input.targetDate) : undefined, progressMode: input.progressMode ?? "automatic", manualProgress: input.manualProgress },
+        data: { workspaceId: actor.workspaceId, teamId: input.teamId, workflowId: input.workflowId, initiativeId: input.initiativeId, name: input.name, description: { text: input.description ?? "" }, state: input.state ?? "planned", health: input.health ?? "on_track", startDate: dateOnlyToDate(input.startDate), targetDate: dateOnlyToDate(input.targetDate), progressMode: input.progressMode ?? "automatic", manualProgress: input.manualProgress },
         select: projectSummarySelect,
       });
       const project = mapProject(row);
@@ -977,7 +979,7 @@ export const workRuntime = {
       if (current.version !== version) throw Object.assign(new Error("The project changed after this request was prepared."), { code: "CONFLICT", details: { expectedVersion: version, currentVersion: current.version } });
       const row = await tx.project.update({
         where: { id },
-        data: { name: patch.name, description: patch.description === undefined ? undefined : { text: patch.description }, state: patch.state, health: patch.health, targetDate: patch.targetDate === undefined ? undefined : patch.targetDate ? new Date(patch.targetDate) : null, progressMode: patch.progressMode, manualProgress: patch.manualProgress, archivedAt: patch.archived === undefined ? undefined : patch.archived ? new Date() : null, version: { increment: 1 } },
+        data: { name: patch.name, description: patch.description === undefined ? undefined : { text: patch.description }, state: patch.state, health: patch.health, targetDate: patch.targetDate === undefined ? undefined : dateOnlyToDate(patch.targetDate) ?? null, progressMode: patch.progressMode, manualProgress: patch.manualProgress, archivedAt: patch.archived === undefined ? undefined : patch.archived ? new Date() : null, version: { increment: 1 } },
         select: projectSummarySelect,
       });
       const updated = mapProject(row);
@@ -1095,7 +1097,7 @@ export const workRuntime = {
         }
       }
       const row = await tx.initiative.create({
-        data: { workspaceId: actor.workspaceId, name: input.name, description: { text: input.description ?? "" }, state: input.state ?? "planned", startDate: input.startDate ? new Date(input.startDate) : undefined, targetDate: input.targetDate ? new Date(input.targetDate) : undefined, progressMode: input.progressMode ?? "automatic", manualProgress: input.manualProgress },
+        data: { workspaceId: actor.workspaceId, name: input.name, description: { text: input.description ?? "" }, state: input.state ?? "planned", startDate: dateOnlyToDate(input.startDate), targetDate: dateOnlyToDate(input.targetDate), progressMode: input.progressMode ?? "automatic", manualProgress: input.manualProgress },
         select: { ...initiativeSummarySelect, projects: { select: { id: true } } },
       });
       const initiative = mapInitiative(row);
@@ -1143,7 +1145,7 @@ export const workRuntime = {
       if (current.version !== version) throw Object.assign(new Error("The initiative changed after this request was prepared."), { code: "CONFLICT", details: { expectedVersion: version, currentVersion: current.version } });
       const row = await tx.initiative.update({
         where: { id },
-        data: { name: patch.name, description: patch.description === undefined ? undefined : { text: patch.description }, state: patch.state, targetDate: patch.targetDate === undefined ? undefined : patch.targetDate ? new Date(patch.targetDate) : null, progressMode: patch.progressMode, manualProgress: patch.manualProgress, archivedAt: patch.archived === undefined ? undefined : patch.archived ? new Date() : null, version: { increment: 1 } },
+        data: { name: patch.name, description: patch.description === undefined ? undefined : { text: patch.description }, state: patch.state, targetDate: patch.targetDate === undefined ? undefined : dateOnlyToDate(patch.targetDate) ?? null, progressMode: patch.progressMode, manualProgress: patch.manualProgress, archivedAt: patch.archived === undefined ? undefined : patch.archived ? new Date() : null, version: { increment: 1 } },
         select: { ...initiativeSummarySelect, projects: { where: { workspaceId: actor.workspaceId, archivedAt: null }, select: { id: true } } },
       });
       const updated = mapInitiative(row);

@@ -1,3 +1,4 @@
+import { toDateOnly } from "@/lib/utils";
 import type { FilterAst } from "./filter";
 
 type SortableIssue = { id: string; identifier: string; title: string; priority: "urgent" | "high" | "medium" | "low" | "none"; createdAt: string; updatedAt: string; dueDate?: string | null };
@@ -14,7 +15,7 @@ export function normalizeVisibleIssueFields(fields: readonly string[]) {
 function comparable(issue: SortableIssue, field: string) {
   if (field === "priority") return priorityOrder[issue.priority];
   if (field === "title") return issue.title.toLocaleLowerCase();
-  if (field === "dueDate") return issue.dueDate ? new Date(issue.dueDate).getTime() : Number.POSITIVE_INFINITY;
+  if (field === "dueDate") return toDateOnly(issue.dueDate) ?? "9999-12-31";
   if (field === "createdAt" || field === "updatedAt") return new Date(issue[field]).getTime();
   return undefined;
 }
