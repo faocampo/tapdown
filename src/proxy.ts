@@ -78,8 +78,10 @@ export async function proxy(request: NextRequest) {
         return secureResponse(apiError("PAYLOAD_TOO_LARGE", error.message, 413, id, error.details));
       }
     }
-    const limited = limitedResponse(request, id);
-    if (limited) return secureResponse(limited);
+    if (!environment.CURVE_DEMO_MODE) {
+      const limited = limitedResponse(request, id);
+      if (limited) return secureResponse(limited);
+    }
     // API handlers perform their own cookie/bearer authentication and return typed errors.
     return secureResponse(nextResponse());
   }
