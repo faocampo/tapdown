@@ -38,7 +38,9 @@ test("keeps issue drawers in browser history, restores focus, and exposes undo f
 });
 
 test("dashboard range control updates the URL and data labels", async ({ page }) => {
+  const initialDashboardPromise = page.waitForResponse((response) => response.url().includes("/api/v1/dashboard?range=30") && response.request().method() === "GET");
   await page.goto("/w/curve/dashboard", { waitUntil: "domcontentloaded" });
+  expect((await initialDashboardPromise).ok()).toBe(true);
 
   const rangeGroup = page.getByRole("group", { name: "Dashboard range" });
   await expect(rangeGroup).toBeVisible();
@@ -74,7 +76,7 @@ test.describe("date-only fields", () => {
 
     await drawer.getByRole("button", { name: "Edit", exact: true }).click();
     await drawer.locator("input[type='date']").fill("2026-08-15");
-    const saveResponsePromise = page.waitForResponse((response) => response.url().includes("/api/v1/issues/issue-3") && response.request().method() === "PATCH");
+    const saveResponsePromise = page.waitForResponse((response) => response.url().endsWith("/api/v1/actions") && response.request().method() === "POST");
     await drawer.getByRole("button", { name: "Save changes" }).click();
     expect((await saveResponsePromise).ok()).toBe(true);
 
