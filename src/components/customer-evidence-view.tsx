@@ -419,8 +419,8 @@ export function CustomerEvidenceView({ announce }: { announce: (message: string)
           {loading && !customers.length ? <div className="empty-settings">Loading customer records…</div> : customers.length ? (
             <div>{customers.map((customer) => (
               <button key={customer.id} type="button" onClick={() => setSelectedCustomerId(customer.id)} aria-pressed={selectedCustomerId === customer.id} style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 4, width: "100%", textAlign: "left", padding: "13px 15px", border: 0, borderTop: "1px solid var(--border)", background: selectedCustomerId === customer.id ? "var(--accent-soft)" : "white", color: "inherit" }}>
-                <span><strong style={{ display: "block", fontSize: 12 }}>{customer.name}</strong><small style={{ display: "block", color: "var(--muted)", marginTop: 3 }}>{customer.segment || "Unsegmented"}</small></span>
-                <span style={{ textAlign: "right" }}><small className="label">{consentLabel[customer.consentClass]}</small><small style={{ display: "block", color: "var(--faint)", marginTop: 4 }}>{retentionLabel[customer.retentionClass]} · {dateLabel(customer.retentionUntil)}</small></span>
+                <span><strong style={{ display: "block", fontSize: 12 }}>{customer.name}</strong><small style={{ display: "block", color: "var(--faint)", marginTop: 3 }}>{customer.segment || "Unsegmented"}</small></span>
+                <span style={{ textAlign: "right" }}><small className="label" style={{ color: "var(--faint)" }}>{consentLabel[customer.consentClass]}</small><small style={{ display: "block", color: "var(--faint)", marginTop: 4 }}>{retentionLabel[customer.retentionClass]} · {dateLabel(customer.retentionUntil)}</small></span>
               </button>
             ))}</div>
           ) : <div className="empty-settings"><Users size={22} /><strong>No customer records</strong><p>Add consent and retention rules before capturing customer evidence.</p></div>}
