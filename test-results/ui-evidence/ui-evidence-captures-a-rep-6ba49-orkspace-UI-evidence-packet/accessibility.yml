@@ -1,0 +1,54 @@
+- complementary "Workspace navigation":
+  - button "Switch workspace":
+    - text: C
+    - strong: Curve
+    - text: Product & Engineering
+  - navigation:
+    - link "My work":
+      - /url: /w/curve/my-work
+    - link "Issues":
+      - /url: /w/curve/issues
+    - link "Initiatives":
+      - /url: /w/curve/initiatives
+    - link "Demand inbox":
+      - /url: /w/curve/demand
+    - link "Roadmap":
+      - /url: /w/curve/roadmap
+    - link "Dashboard":
+      - /url: /w/curve/dashboard
+    - link "Kanban flow":
+      - /url: /w/curve/flow
+    - link "Architecture":
+      - /url: /w/curve/architecture
+    - link "Reports":
+      - /url: /w/curve/reports
+  - text: Teams
+  - navigation
+  - link "Settings":
+    - /url: /w/curve/settings
+  - button "Collapse sidebar": Collapse
+  - button "Keyboard shortcuts ?"
+  - text: WM
+  - strong: Workspace member
+  - text: Authenticated workspace member
+- banner:
+  - text: Curve
+  - strong: Issues
+  - button "Search workspace and actions": Search workspace… ⌘K
+  - button "Notifications"
+  - button "New issue C"
+- main:
+  - heading "Issues" [level=1]
+  - paragraph: Plan, track, and move work forward across every team.
+  - button "List"
+  - button "Board"
+  - button "Filter"
+  - button "Display"
+  - combobox "Saved issue view":
+    - option "Saved views" [selected]
+  - button "Save view"
+  - textbox "Search issues"
+  - text: 0 issues
+  - checkbox "Select all visible issues"
+  - text: Select visible issues 0
+- alert
