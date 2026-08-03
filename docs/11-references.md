@@ -15,3 +15,7 @@ Primary sources used to design platform integration, authentication, security, d
 - Model Context Protocol Specification: https://modelcontextprotocol.io/specification/2025-06-18
 - OWASP Application Security Verification Standard: https://owasp.org/www-project-application-security-verification-standard/
 - AWS Documentation — Amazon EKS: https://docs.aws.amazon.com/eks/latest/userguide/what-is-eks.html
+- Kanban Guides — The Kanban Guide: https://kanbanguides.org/the-kanban-guide/
+- Kanban University — The Official Guide to the Kanban Method: https://kanban.university/kanban-guide/
+- PostgreSQL Documentation — Explicit Locking and Advisory Locks: https://www.postgresql.org/docs/current/explicit-locking.html
+- PostgreSQL Documentation — `SELECT` locking and `SKIP LOCKED`: https://www.postgresql.org/docs/current/sql-select.html

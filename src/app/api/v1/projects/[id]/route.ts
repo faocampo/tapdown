@@ -1,0 +1,7 @@
+import { NextRequest, NextResponse } from "next/server";
+import { apiError, idempotencyKey, requestId, scopedIdempotencyKey, withApiErrorBoundary } from "@/lib/api";
+import { resolveActor } from "@/lib/auth/actor";
+import { workRuntime } from "@/modules/work/application/runtime";
+import { projectPatchSchema } from "@/modules/work/application/schemas";
+export async function GET(request: NextRequest, context: { params: Promise<{ id: string }> }) { const id = requestId(request.headers); return withApiErrorBoundary(async () => { const actor = await resolveActor(); const params = await context.params; return NextResponse.json({ data: await workRuntime.getProject(actor, params.id), requestId: id }, { headers: { "x-request-id": id } }); }, id); }
+export async function PATCH(request: NextRequest, context: { params: Promise<{ id: string }> }) { const id = requestId(request.headers); return withApiErrorBoundary(async () => { const rawKey = idempotencyKey(request.headers); if (!rawKey) return apiError("VALIDATION_FAILED", "Idempotency-Key is required.", 422, id); const actor = await resolveActor(); const params = await context.params; const body = projectPatchSchema.parse(await request.json()); const { version, ...patch } = body; const data = await workRuntime.updateProject(actor, params.id, version, patch, id, scopedIdempotencyKey(rawKey, { actorId: actor.userId, workspaceId: actor.workspaceId, action: "project.update", resourceId: params.id, payload: body })); return NextResponse.json({ data, requestId: id }, { headers: { "x-request-id": id } }); }, id); }

@@ -1,0 +1,6 @@
+import { z } from "zod";
+export const uiAnnotationSchema = z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1), width: z.number().positive().max(1), height: z.number().positive().max(1), description: z.string().trim().min(1).max(2_000), severity: z.enum(["low", "medium", "high", "critical"]), componentKey: z.string().max(160).optional() });
+export const visualComparisonSchema = z.object({ beforeEvidenceId: z.string().uuid(), afterEvidenceId: z.string().uuid(), diffUri: z.string().url().optional(), pixelDifference: z.number().int().min(0).max(100), thresholdPercent: z.number().int().min(0).max(100), accessibilityDiff: z.record(z.string(), z.unknown()).default({}) });
+export const visualComparisonReviewSchema = z.object({ outcome: z.enum(["accepted", "rejected"]), reason: z.string().trim().min(1).max(2_000) });
+export const uiIssueDraftSchema = z.object({ teamId: z.string().uuid(), projectId: z.string().uuid().optional(), title: z.string().trim().min(1).max(240), description: z.string().max(20_000), acceptanceCriteria: z.array(z.string().trim().min(1).max(500)).max(30).default([]), confirmed: z.boolean().default(false) });
+export const uiEvidenceReviewSchema = z.object({ status: z.enum(["approved", "rejected"]), reason: z.string().trim().min(1).max(2_000) });

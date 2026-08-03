@@ -7,11 +7,37 @@ spec:
   template:
     metadata: { labels: { app: curve-worker } }
     spec:
+      serviceAccountName: curve-worker
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1001, runAsGroup: 1001, fsGroup: 1001, seccompProfile: { type: RuntimeDefault } }
       terminationGracePeriodSeconds: 45
       containers:
         - name: worker
-          image: curve-worker:latest
-          envFrom: [{ secretRef: { name: curve-runtime } }]
+          image: curve-worker:release
+          imagePullPolicy: Always
+          command: ["npm", "run", "worker"]
+          envFrom: [{ secretRef: { name: curve-worker-runtime } }]
+          env:
+            - { name: CURVE_RUNTIME_ROLE, value: worker }
+            - { name: CURVE_DEMO_MODE, value: "false" }
+            - { name: KANBAN_PERSISTENCE_MODE, value: postgres }
+            - { name: DB_POOL_SATURATION_PERCENT, value: "90" }
+            - { name: DB_TELEMETRY_INTERVAL_MS, value: "60000" }
+            - name: WORKER_ID
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - { name: WORKER_HEARTBEAT_FILE, value: /tmp/curve-worker-heartbeat }
+            - { name: WORKER_POLL_INTERVAL_MS, value: "1000" }
+            - { name: WORKER_BATCH_SIZE, value: "50" }
+            - { name: WORKER_CONCURRENCY, value: "5" }
+            - { name: WORKER_LEASE_SECONDS, value: "60" }
+            - { name: WORKER_MAX_ATTEMPTS, value: "8" }
+            - { name: WORKER_SHUTDOWN_GRACE_MS, value: "30000" }
+            - { name: WORKER_SCHEDULE_INTERVAL_MS, value: "60000" }
+          securityContext: { runAsNonRoot: true, runAsUser: 1001, runAsGroup: 1001, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          readinessProbe: { exec: { command: ["sh", "-c", "test -f /tmp/curve-worker-heartbeat && find /tmp/curve-worker-heartbeat -mmin -1 | grep -q ."] }, initialDelaySeconds: 10, periodSeconds: 10 }
+          livenessProbe: { exec: { command: ["sh", "-c", "test -f /tmp/curve-worker-heartbeat && find /tmp/curve-worker-heartbeat -mmin -1 | grep -q ."] }, initialDelaySeconds: 15, periodSeconds: 15 }
+          volumeMounts: [{ name: worker-tmp, mountPath: /tmp }]
           resources:
             requests: { cpu: 200m, memory: 256Mi }
             limits: { cpu: "1", memory: 768Mi }
+      volumes: [{ name: worker-tmp, emptyDir: { sizeLimit: 16Mi } }]

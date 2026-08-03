@@ -1,16 +1,21 @@
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
+import { getWebRuntimeEnvironment, RuntimeConfigurationError } from "@/lib/env";
 
 export function hasSupabaseConfiguration() {
-  return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
+  try {
+    const environment = getWebRuntimeEnvironment();
+    return Boolean(environment.NEXT_PUBLIC_SUPABASE_URL && environment.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
+  } catch (error) {
+    if (error instanceof RuntimeConfigurationError) return false;
+    throw error;
+  }
 }
 
 export async function createSupabaseServerClient() {
   const cookieStore = await cookies();
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-  if (!url || !key) throw new Error("Supabase browser configuration is missing.");
-  return createServerClient(url, key, {
+  const environment = getWebRuntimeEnvironment();
+  return createServerClient(environment.NEXT_PUBLIC_SUPABASE_URL!, environment.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!, {
     cookies: {
       getAll: () => cookieStore.getAll(),
       setAll: (values) => values.forEach(({ name, value, options }) => cookieStore.set(name, value, options)),

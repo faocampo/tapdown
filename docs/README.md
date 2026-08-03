@@ -20,6 +20,7 @@ The initial workspace has roughly 24 members across six teams. Every feature mus
 8. [Security and non-functional requirements](08-security-and-nfr.md) — authorization, performance SLOs, observability, reliability.
 9. [Delivery and validation plan](09-delivery-and-validation.md) — phases, test plan, release gates.
 10. [Coding-agent handoff](10-coding-agent-handoff.md) — execution instructions and definition of done.
+11. [Kanban flow implementation](12-kanban-flow.md) — Definition of Workflow, WIP enforcement, flow metrics, replenishment, analytics, reviews, experiments, and forecasting.
 
 ## Decisions locked for v1
 
@@ -32,7 +33,8 @@ The initial workspace has roughly 24 members across six teams. Every feature mus
 | Hosting | Containerized Next.js service on AWS EKS; managed Supabase project |
 | Login | Google OAuth through Supabase Auth |
 | Visibility | Internal workspace only; no external collaborators |
-| Scheduling | No sprint/capacity/velocity module in v1 |
+| Flow management | Team-owned Kanban policies, item-count WIP controls, elapsed-time SLEs, and flow metrics |
+| Scheduling | Persisted Kanban cadences and Slack reminders; no Calendar automation |
 | Migration | Admin-guided manual ClickUp import, preserving source IDs |
 
 ## Open implementation choices
@@ -40,7 +42,11 @@ The initial workspace has roughly 24 members across six teams. Every feature mus
 - Select OpenAPI 3.1 plus REST as the API transport; use versioned `/api/v1` routes.
 - Select the official MCP TypeScript SDK with remote Streamable HTTP transport.
 - Select Postgres full-text search in v1 and retain a `SearchProvider` port for a future dedicated engine.
-- Select a purpose-built worker deployment on EKS for webhook and AI jobs. Queue transport is an implementation choice, with idempotency mandatory.
+- Select a purpose-built worker deployment on EKS with a Postgres transactional outbox, leased `SKIP LOCKED` polling, idempotent projections, exponential retry, and dead-letter handling.
+
+## Supabase bootstrap
+
+After the Prisma migrations are applied, run `npm run bootstrap:supabase` to create the Curve workspace, six teams, an observing Kanban policy, sample work, and an administrator. The command generates an administrator password when `BOOTSTRAP_ADMIN_PASSWORD` is absent; retain the output securely. Set `BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_PASSWORD` before a rerun when the credential must remain unchanged.
 
 ## Source documents
 

@@ -19,6 +19,32 @@ Use GitLab project webhooks and event payloads as documented by [GitLab Docs —
 
 Follow [Slack Developer Docs — Events API](https://docs.slack.dev/apis/events-api/) for request verification and retry behaviour.
 
+## Demand ingestion routing
+
+Curve creates Demand Inbox items only from these explicit provider signals:
+
+- Slack messages whose complete text is `Curve demand: <title>` or `Demand: <title>`. The title is normalized and limited to 240 characters. Ordinary Slack messages retain routing metadata, recognized Curve issue identifiers, and a payload hash without storing message text.
+- GitLab issue webhooks with an `open` or `reopen` action. Curve retains the bounded issue title, issue URL, project/issue identifiers, event hash, and webhook identity without storing the issue description.
+
+The active integration's `config` JSON supports:
+
+```json
+{
+  "demandTeamId": "default-curve-team-uuid",
+  "demandTeamByChannel": {
+    "SLACK_CHANNEL_ID": "curve-team-uuid"
+  },
+  "demandTeamByProject": {
+    "GITLAB_PROJECT_ID": "curve-team-uuid"
+  },
+  "userMappings": {
+    "PROVIDER_USER_ID": "curve-user-uuid"
+  }
+}
+```
+
+Channel/project mappings take precedence over `demandTeamId`. Curve validates the configured team against the webhook workspace and ignores archived or cross-workspace targets; unresolved routing creates a workspace-level demand item for manager triage. Provider-user mappings, the active integration owner, then an active manager/administrator determine the audited creator identity. A per-source database lock and unique `demand_items.source_id` index make webhook retries, replays, and concurrent workers idempotent.
+
 ## Google Workspace and Figma
 
 - **Google Workspace**: Google OAuth supplies initial login. Store Google Drive/Docs URLs as external links; optional later read scopes require explicit admin approval and must be separated from basic identity scopes.

@@ -30,7 +30,9 @@ yarn-error.log*
 
 # vercel
 .vercel
+/src/generated/prisma
 
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+supabase/.temp/cli-latest

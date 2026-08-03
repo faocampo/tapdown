@@ -1,9 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requestId } from "@/lib/api";
-import { initiatives, projects, seedIssues } from "@/modules/work/infrastructure/seed";
+import { requestId, withApiErrorBoundary } from "@/lib/api";
+import { resolveActor } from "@/lib/auth/actor";
+import { workRuntime } from "@/modules/work/application/runtime";
+import { queryIssueViewScope } from "@/modules/work/application/views-runtime";
 
 export function GET(request: NextRequest) {
-  const id = requestId(request.headers); const completed = seedIssues.filter((issue) => issue.stateId === "dev-done").length;
-  const openByState = seedIssues.reduce<Record<string, number>>((groups, issue) => ({ ...groups, [issue.stateId]: (groups[issue.stateId] ?? 0) + 1 }), {});
-  return NextResponse.json({ data: { openByState, blockedCount: seedIssues.filter((issue) => issue.stateId === "dev-blocked").length, completedCount: completed, projects: projects.map(({ id, name, progress, health }) => ({ id, name, progress, health })), initiatives: initiatives.map(({ id: entityId, name, progress }) => ({ id: entityId, name, progress })) }, requestId: id }, { headers: { "x-request-id": id } });
+  const id = requestId(request.headers);
+  return withApiErrorBoundary(async () => {
+    const actor = await resolveActor();
+    const viewId = request.nextUrl.searchParams.get("viewId");
+    const rawRange = request.nextUrl.searchParams.get("range");
+    const parsedRange = rawRange ? Number.parseInt(rawRange, 10) : 30;
+    const rangeDays = [7, 30, 90].includes(parsedRange) ? parsedRange : 30;
+    const scope = viewId ? await queryIssueViewScope(actor, viewId) : null;
+    const dashboard = await workRuntime.dashboard(actor, scope?.view.definition, rangeDays);
+    return NextResponse.json({ data: { ...dashboard, ...(scope ? { scope } : {}), rangeDays }, requestId: id }, { headers: { "x-request-id": id, "cache-control": "private, no-store" } });
+  }, id);
 }

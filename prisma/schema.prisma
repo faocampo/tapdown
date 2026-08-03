@@ -46,40 +46,195 @@ enum JobStatus {
   completed
   failed
   dead_letter
+  cancelled
+}
+
+enum IdempotencyState {
+  pending
+  completed
+  failed
+}
+
+enum ActionUndoStatus {
+  pending
+  processing
+  consumed
+  expired
+}
+
+enum KanbanPolicyStatus {
+  draft
+  observing
+  enforced
+  retired
+}
+
+enum KanbanFlowKind {
+  queue
+  active
+  finished
+}
+
+enum KanbanLimitScope {
+  state
+  state_group
+  workflow
+  class_of_service
+}
+
+enum ClassOfService {
+  standard
+  fixed_date
+  expedite
+  intangible
+}
+
+enum FlowDataQuality {
+  exact
+  estimated
+  unavailable
+}
+
+enum OutboxStatus {
+  pending
+  processing
+  completed
+  dead_letter
+}
+
+enum ReplenishmentDecisionType {
+  selected
+  deferred
+  rejected
+}
+
+enum KanbanReviewType {
+  team_kanban
+  replenishment
+  delivery_planning
+  service_delivery
+  operations
+  risk
+}
+
+enum KanbanReviewStatus {
+  scheduled
+  active
+  completed
+  cancelled
+}
+
+enum KanbanExperimentStatus {
+  draft
+  running
+  concluded
+  adopted
+  reverted
+}
+
+enum SavedViewVisibility {
+  private
+  team
+  workspace
+}
+
+enum AgentRunState {
+  queued
+  provisioning
+  running
+  awaiting_input
+  awaiting_approval
+  completed
+  failed
+  cancelled
+  expired
+}
+
+enum AgentApprovalClass {
+  secret_access
+  external_network
+  command_elevation
+  pull_request
+  merge
+  deployment
+  data_mutation
+  budget_increase
+}
+
+enum AgentApprovalStatus {
+  pending
+  approved
+  rejected
+  expired
+}
+
+enum AgentArtifactKind {
+  branch
+  commit
+  patch
+  test_result
+  screenshot
+  review
+  failure
+}
+
+enum DemandItemStatus {
+  new
+  accepted
+  duplicate
+  declined
+  snoozed
+  deferred
+}
+
+enum TriageDecisionType {
+  accepted
+  duplicate
+  declined
+  snoozed
+  deferred
 }
 
 model User {
-  id          String   @id @db.Uuid
-  email       String   @unique
-  displayName String   @map("display_name")
-  avatarUrl   String?  @map("avatar_url")
-  createdAt   DateTime @default(now()) @map("created_at")
-  updatedAt   DateTime @updatedAt @map("updated_at")
-  memberships Membership[]
+  id              String           @id @db.Uuid
+  email           String           @unique
+  displayName     String           @map("display_name")
+  avatarUrl       String?          @map("avatar_url")
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+  memberships     Membership[]
   teamMemberships TeamMembership[]
-  createdIssues Issue[] @relation("IssueCreator")
-  assignedIssues IssueAssignee[]
-  comments Comment[]
+  createdIssues   Issue[]          @relation("IssueCreator")
+  assignedIssues  IssueAssignee[]
+  comments        Comment[]
+  auditEvents     AuditEvent[]
+  importJobs      ImportJob[]
+  notificationPreferences NotificationPreference[]
 
   @@map("users")
 }
 
 model Workspace {
-  id          String   @id @default(uuid()) @db.Uuid
-  slug        String   @unique
-  name        String
-  createdAt   DateTime @default(now()) @map("created_at")
-  updatedAt   DateTime @updatedAt @map("updated_at")
-  memberships Membership[]
-  teams       Team[]
-  workflows   Workflow[]
-  initiatives Initiative[]
-  projects    Project[]
-  issues      Issue[]
-  labels      Label[]
-  activities  Activity[]
-  integrations Integration[]
-  savedViews  SavedView[]
+  id             String         @id @default(uuid()) @db.Uuid
+  slug           String         @unique
+  name           String
+  timezone       String         @default("UTC")
+  createdAt      DateTime       @default(now()) @map("created_at")
+  updatedAt      DateTime       @updatedAt @map("updated_at")
+  memberships    Membership[]
+  teams          Team[]
+  workflows      Workflow[]
+  initiatives    Initiative[]
+  projects       Project[]
+  issues         Issue[]
+  labels         Label[]
+  activities     Activity[]
+  auditEvents     AuditEvent[]
+  importJobs      ImportJob[]
+  integrations   Integration[]
+  savedViews     SavedView[]
+  kanbanPolicies KanbanPolicy[]
+  notificationPreferences NotificationPreference[]
 
   @@map("workspaces")
 }
@@ -99,18 +254,20 @@ model Membership {
 }
 
 model Team {
-  id          String   @id @default(uuid()) @db.Uuid
-  workspaceId String   @map("workspace_id") @db.Uuid
-  workflowId  String?  @map("workflow_id") @db.Uuid
-  key         String
-  name        String
-  color       String
-  isArchived  Boolean  @default(false) @map("is_archived")
-  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  workflow    Workflow? @relation(fields: [workflowId], references: [id])
-  memberships TeamMembership[]
-  projects    Project[]
-  issues      Issue[]
+  id            String              @id @default(uuid()) @db.Uuid
+  workspaceId   String              @map("workspace_id") @db.Uuid
+  workflowId    String?             @map("workflow_id") @db.Uuid
+  key           String
+  name          String
+  color         String
+  isArchived    Boolean             @default(false) @map("is_archived")
+  workspace     Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workflow      Workflow?           @relation(fields: [workflowId], references: [id])
+  memberships   TeamMembership[]
+  projects      Project[]
+  issues        Issue[]
+  flowRuns      IssueFlowRun[]
+  kanbanMetrics KanbanMetricDaily[]
 
   @@unique([workspaceId, key])
   @@index([workspaceId, isArchived])
@@ -129,30 +286,36 @@ model TeamMembership {
 }
 
 model Workflow {
-  id          String   @id @default(uuid()) @db.Uuid
-  workspaceId String   @map("workspace_id") @db.Uuid
-  name        String
-  description String?
-  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  teams       Team[]
-  projects    Project[]
-  states      WorkflowState[]
+  id             String          @id @default(uuid()) @db.Uuid
+  workspaceId    String          @map("workspace_id") @db.Uuid
+  name           String
+  description    String?
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  teams          Team[]
+  projects       Project[]
+  states         WorkflowState[]
+  kanbanPolicies KanbanPolicy[]
+  flowRuns       IssueFlowRun[]
 
   @@unique([workspaceId, name])
   @@map("workflows")
 }
 
 model WorkflowState {
-  id          String        @id @default(uuid()) @db.Uuid
-  workflowId  String        @map("workflow_id") @db.Uuid
-  name        String
-  position    Int
-  category    StateCategory
-  color       String
-  workflow    Workflow      @relation(fields: [workflowId], references: [id], onDelete: Cascade)
-  fromTransitions WorkflowTransition[] @relation("FromState")
-  toTransitions   WorkflowTransition[] @relation("ToState")
-  issues      Issue[]
+  id                  String                 @id @default(uuid()) @db.Uuid
+  workflowId          String                 @map("workflow_id") @db.Uuid
+  name                String
+  position            Int
+  category            StateCategory
+  color               String
+  workflow            Workflow               @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  fromTransitions     WorkflowTransition[]   @relation("FromState")
+  toTransitions       WorkflowTransition[]   @relation("ToState")
+  issues              Issue[]
+  kanbanStatePolicies KanbanStatePolicy[]
+  kanbanLimitStates   KanbanWipLimitState[]
+  flowTransitionsFrom IssueStateTransition[] @relation("KanbanFromState")
+  flowTransitionsTo   IssueStateTransition[] @relation("KanbanToState")
 
   @@unique([workflowId, name])
   @@unique([workflowId, position])
@@ -160,9 +323,9 @@ model WorkflowState {
 }
 
 model WorkflowTransition {
-  workflowId String @map("workflow_id") @db.Uuid
-  fromStateId String @map("from_state_id") @db.Uuid
-  toStateId   String @map("to_state_id") @db.Uuid
+  workflowId  String        @map("workflow_id") @db.Uuid
+  fromStateId String        @map("from_state_id") @db.Uuid
+  toStateId   String        @map("to_state_id") @db.Uuid
   fromState   WorkflowState @relation("FromState", fields: [fromStateId], references: [id], onDelete: Cascade)
   toState     WorkflowState @relation("ToState", fields: [toStateId], references: [id], onDelete: Cascade)
 
@@ -171,51 +334,51 @@ model WorkflowTransition {
 }
 
 model Initiative {
-  id          String       @id @default(uuid()) @db.Uuid
-  workspaceId String       @map("workspace_id") @db.Uuid
-  name        String
-  description Json?
-  state       String
-  startDate   DateTime?    @map("start_date") @db.Date
-  targetDate  DateTime?    @map("target_date") @db.Date
-  progressMode ProgressMode @default(automatic) @map("progress_mode")
-  manualProgress Int?      @map("manual_progress")
-  computedProgress Int     @default(0) @map("computed_progress")
-  version     Int          @default(1)
-  archivedAt  DateTime?    @map("archived_at")
-  createdAt   DateTime     @default(now()) @map("created_at")
-  updatedAt   DateTime     @updatedAt @map("updated_at")
-  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  projects    Project[]
+  id               String       @id @default(uuid()) @db.Uuid
+  workspaceId      String       @map("workspace_id") @db.Uuid
+  name             String
+  description      Json?
+  state            String
+  startDate        DateTime?    @map("start_date") @db.Date
+  targetDate       DateTime?    @map("target_date") @db.Date
+  progressMode     ProgressMode @default(automatic) @map("progress_mode")
+  manualProgress   Int?         @map("manual_progress")
+  computedProgress Int          @default(0) @map("computed_progress")
+  version          Int          @default(1)
+  archivedAt       DateTime?    @map("archived_at")
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+  workspace        Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  projects         Project[]
 
   @@index([workspaceId, state, targetDate])
   @@map("initiatives")
 }
 
 model Project {
-  id          String       @id @default(uuid()) @db.Uuid
-  workspaceId String       @map("workspace_id") @db.Uuid
-  teamId      String       @map("team_id") @db.Uuid
-  initiativeId String?     @map("initiative_id") @db.Uuid
-  workflowId  String       @map("workflow_id") @db.Uuid
-  name        String
-  description Json?
-  state       String
-  health      String
-  startDate   DateTime?    @map("start_date") @db.Date
-  targetDate  DateTime?    @map("target_date") @db.Date
-  progressMode ProgressMode @default(automatic) @map("progress_mode")
-  manualProgress Int?      @map("manual_progress")
-  computedProgress Int     @default(0) @map("computed_progress")
-  version     Int          @default(1)
-  archivedAt  DateTime?    @map("archived_at")
-  createdAt   DateTime     @default(now()) @map("created_at")
-  updatedAt   DateTime     @updatedAt @map("updated_at")
-  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  team        Team         @relation(fields: [teamId], references: [id])
-  initiative  Initiative?  @relation(fields: [initiativeId], references: [id])
-  workflow    Workflow     @relation(fields: [workflowId], references: [id])
-  issues      Issue[]
+  id               String       @id @default(uuid()) @db.Uuid
+  workspaceId      String       @map("workspace_id") @db.Uuid
+  teamId           String       @map("team_id") @db.Uuid
+  initiativeId     String?      @map("initiative_id") @db.Uuid
+  workflowId       String       @map("workflow_id") @db.Uuid
+  name             String
+  description      Json?
+  state            String
+  health           String
+  startDate        DateTime?    @map("start_date") @db.Date
+  targetDate       DateTime?    @map("target_date") @db.Date
+  progressMode     ProgressMode @default(automatic) @map("progress_mode")
+  manualProgress   Int?         @map("manual_progress")
+  computedProgress Int          @default(0) @map("computed_progress")
+  version          Int          @default(1)
+  archivedAt       DateTime?    @map("archived_at")
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+  workspace        Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  team             Team         @relation(fields: [teamId], references: [id])
+  initiative       Initiative?  @relation(fields: [initiativeId], references: [id])
+  workflow         Workflow     @relation(fields: [workflowId], references: [id])
+  issues           Issue[]
 
   @@index([workspaceId, state, targetDate])
   @@index([teamId, state])
@@ -223,42 +386,55 @@ model Project {
 }
 
 model Issue {
-  id          String    @id @default(uuid()) @db.Uuid
-  workspaceId String    @map("workspace_id") @db.Uuid
-  teamId      String    @map("team_id") @db.Uuid
-  projectId   String?   @map("project_id") @db.Uuid
-  parentId    String?   @map("parent_id") @db.Uuid
-  stateId     String    @map("state_id") @db.Uuid
-  creatorId   String    @map("creator_id") @db.Uuid
-  number      Int
-  identifier  String
-  title       String
-  description Json?
-  searchText  String    @default("") @map("search_text")
-  priority    Priority  @default(none)
-  estimate    Int?
-  dueDate     DateTime? @map("due_date") @db.Date
-  version     Int       @default(1)
-  archivedAt  DateTime? @map("archived_at")
-  createdAt   DateTime  @default(now()) @map("created_at")
-  updatedAt   DateTime  @updatedAt @map("updated_at")
-  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  team        Team      @relation(fields: [teamId], references: [id])
-  project     Project?  @relation(fields: [projectId], references: [id])
-  parent      Issue?    @relation("IssueChildren", fields: [parentId], references: [id])
-  children    Issue[]   @relation("IssueChildren")
-  state       WorkflowState @relation(fields: [stateId], references: [id])
-  creator     User      @relation("IssueCreator", fields: [creatorId], references: [id])
-  assignees   IssueAssignee[]
-  labels      IssueLabel[]
-  comments    Comment[]
-  activities  Activity[]
-  links       ExternalLink[]
+  id                    String                 @id @default(uuid()) @db.Uuid
+  workspaceId           String                 @map("workspace_id") @db.Uuid
+  teamId                String                 @map("team_id") @db.Uuid
+  projectId             String?                @map("project_id") @db.Uuid
+  parentId              String?                @map("parent_id") @db.Uuid
+  stateId               String                 @map("state_id") @db.Uuid
+  creatorId             String                 @map("creator_id") @db.Uuid
+  number                Int
+  identifier            String
+  title                 String
+  description           Json?
+  searchText            String                 @default("") @map("search_text")
+  priority              Priority               @default(none)
+  estimate              Int?
+  dueDate               DateTime?              @map("due_date") @db.Date
+  classOfService        ClassOfService         @default(standard) @map("class_of_service")
+  replenishmentRank     Int?                   @map("replenishment_rank")
+  currentStateEnteredAt DateTime?              @map("current_state_entered_at")
+  activeFlowRunId       String?                @map("active_flow_run_id") @db.Uuid
+  blockedFromStateId    String?                @map("blocked_from_state_id") @db.Uuid
+  committedAt           DateTime?              @map("committed_at")
+  deliveredAt           DateTime?              @map("delivered_at")
+  version               Int                    @default(1)
+  archivedAt            DateTime?              @map("archived_at")
+  createdAt             DateTime               @default(now()) @map("created_at")
+  updatedAt             DateTime               @updatedAt @map("updated_at")
+  workspace             Workspace              @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  team                  Team                   @relation(fields: [teamId], references: [id])
+  project               Project?               @relation(fields: [projectId], references: [id])
+  parent                Issue?                 @relation("IssueChildren", fields: [parentId], references: [id])
+  children              Issue[]                @relation("IssueChildren")
+  state                 WorkflowState          @relation(fields: [stateId], references: [id])
+  creator               User                   @relation("IssueCreator", fields: [creatorId], references: [id])
+  assignees             IssueAssignee[]
+  labels                IssueLabel[]
+  comments              Comment[]
+  blocks                IssueBlock[]
+  activities            Activity[]
+  links                 ExternalLink[]
+  flowRuns              IssueFlowRun[]
+  stateTransitions      IssueStateTransition[]
+  wipOverrides          WipLimitOverride[]
 
   @@unique([workspaceId, identifier])
   @@unique([teamId, number])
   @@index([workspaceId, stateId])
   @@index([teamId, stateId, updatedAt(sort: Desc)])
+  @@index([teamId, archivedAt, replenishmentRank])
+  @@index([teamId, archivedAt, committedAt, deliveredAt, stateId, classOfService])
   @@index([projectId, stateId])
   @@index([workspaceId, dueDate])
   @@map("issues")
@@ -269,19 +445,21 @@ model IssueAssignee {
   userId  String @map("user_id") @db.Uuid
   issue   Issue  @relation(fields: [issueId], references: [id], onDelete: Cascade)
   user    User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
   @@id([issueId, userId])
   @@index([userId, issueId])
   @@map("issue_assignees")
 }
 
 model Label {
-  id          String @id @default(uuid()) @db.Uuid
-  workspaceId String @map("workspace_id") @db.Uuid
-  name        String
-  normalizedName String @map("normalized_name")
-  color       String
-  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  issues      IssueLabel[]
+  id             String       @id @default(uuid()) @db.Uuid
+  workspaceId    String       @map("workspace_id") @db.Uuid
+  name           String
+  normalizedName String       @map("normalized_name")
+  color          String
+  workspace      Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  issues         IssueLabel[]
+
   @@unique([workspaceId, normalizedName])
   @@map("labels")
 }
@@ -289,110 +467,1576 @@ model Label {
 model IssueLabel {
   issueId String @map("issue_id") @db.Uuid
   labelId String @map("label_id") @db.Uuid
-  issue Issue @relation(fields: [issueId], references: [id], onDelete: Cascade)
-  label Label @relation(fields: [labelId], references: [id], onDelete: Cascade)
+  issue   Issue  @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  label   Label  @relation(fields: [labelId], references: [id], onDelete: Cascade)
+
   @@id([issueId, labelId])
   @@map("issue_labels")
 }
 
 model Comment {
-  id          String @id @default(uuid()) @db.Uuid
-  workspaceId String @map("workspace_id") @db.Uuid
-  issueId     String @map("issue_id") @db.Uuid
-  authorId    String @map("author_id") @db.Uuid
+  id          String    @id @default(uuid()) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  issueId     String    @map("issue_id") @db.Uuid
+  authorId    String    @map("author_id") @db.Uuid
   body        Json
   plaintext   String
-  mentions    Json @default("[]")
+  mentions    Json      @default("[]")
   editedAt    DateTime? @map("edited_at")
   deletedAt   DateTime? @map("deleted_at")
-  createdAt   DateTime @default(now()) @map("created_at")
-  issue Issue @relation(fields: [issueId], references: [id], onDelete: Cascade)
-  author User @relation(fields: [authorId], references: [id])
+  createdAt   DateTime  @default(now()) @map("created_at")
+  issue       Issue     @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  author      User      @relation(fields: [authorId], references: [id])
+
   @@index([workspaceId, issueId, createdAt(sort: Desc)])
   @@map("comments")
 }
 
 model Activity {
-  id          String @id @default(uuid()) @db.Uuid
-  workspaceId String @map("workspace_id") @db.Uuid
-  issueId     String? @map("issue_id") @db.Uuid
-  actorId     String @map("actor_id") @db.Uuid
-  eventType   String @map("event_type")
-  oldValue    Json? @map("old_value")
-  newValue    Json? @map("new_value")
-  requestId   String @map("request_id")
-  createdAt   DateTime @default(now()) @map("created_at")
+  id          String    @id @default(uuid()) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  issueId     String?   @map("issue_id") @db.Uuid
+  actorId     String    @map("actor_id") @db.Uuid
+  eventType   String    @map("event_type")
+  oldValue    Json?     @map("old_value")
+  newValue    Json?     @map("new_value")
+  requestId   String    @map("request_id")
+  createdAt   DateTime  @default(now()) @map("created_at")
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  issue       Issue? @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  issue       Issue?    @relation(fields: [issueId], references: [id], onDelete: Cascade)
+
   @@index([workspaceId, createdAt(sort: Desc)])
   @@index([issueId, createdAt(sort: Desc)])
   @@map("activities")
 }
 
+model AuditEvent {
+  id           String    @id @default(uuid()) @db.Uuid
+  workspaceId  String    @map("workspace_id") @db.Uuid
+  actorId      String    @map("actor_id") @db.Uuid
+  action       String
+  resourceType String    @map("resource_type")
+  resourceId   String    @map("resource_id")
+  requestId    String    @map("request_id")
+  outcome      String    @default("succeeded")
+  metadata     Json      @default("{}")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  actor        User      @relation(fields: [actorId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([workspaceId, createdAt(sort: Desc)])
+  @@index([workspaceId, resourceType, resourceId, createdAt(sort: Desc)])
+  @@map("audit_events")
+}
+
 model ExternalLink {
-  id          String @id @default(uuid()) @db.Uuid
-  workspaceId String @map("workspace_id") @db.Uuid
-  issueId     String @map("issue_id") @db.Uuid
+  id          String  @id @default(uuid()) @db.Uuid
+  workspaceId String  @map("workspace_id") @db.Uuid
+  issueId     String  @map("issue_id") @db.Uuid
   type        String
   title       String
   url         String
   provider    String?
   externalId  String? @map("external_id")
-  metadata    Json @default("{}")
-  issue       Issue @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  metadata    Json    @default("{}")
+  issue       Issue   @relation(fields: [issueId], references: [id], onDelete: Cascade)
+
   @@unique([workspaceId, provider, externalId])
   @@map("external_links")
 }
 
 model SavedView {
-  id          String @id @default(uuid()) @db.Uuid
-  workspaceId String @map("workspace_id") @db.Uuid
-  ownerId     String @map("owner_id") @db.Uuid
-  teamId      String? @map("team_id") @db.Uuid
+  id          String    @id @default(uuid()) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  ownerId     String    @map("owner_id") @db.Uuid
+  teamId      String?   @map("team_id") @db.Uuid
   name        String
-  entityType  String @map("entity_type")
+  entityType  String    @map("entity_type")
   definition  Json
+  visibility  SavedViewVisibility @default(private)
+  isFavorite  Boolean   @default(false) @map("is_favorite")
+  context     String?
+  version     Int       @default(1)
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
   workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  @@index([workspaceId, ownerId])
+
+  @@index([workspaceId, ownerId, entityType])
+  @@index([workspaceId, teamId, visibility])
   @@map("saved_views")
 }
 
 model Integration {
-  id          String @id @default(uuid()) @db.Uuid
-  workspaceId String @map("workspace_id") @db.Uuid
-  provider    String
-  status      String
-  encryptedCredentialRef String @map("encrypted_credential_ref")
-  config      Json @default("{}")
-  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  webhookEvents WebhookEvent[]
+  id                     String         @id @default(uuid()) @db.Uuid
+  workspaceId            String         @map("workspace_id") @db.Uuid
+  provider               String
+  status                 String
+  encryptedCredentialRef String         @map("encrypted_credential_ref")
+  ownerId                String?        @map("owner_id") @db.Uuid
+  scopes                 Json           @default("[]")
+  config                 Json           @default("{}")
+  lastSuccessAt          DateTime?      @map("last_success_at")
+  lastFailureAt          DateTime?      @map("last_failure_at")
+  lastErrorClass         String?        @map("last_error_class")
+  cursor                 String?
+  secretRotationDueAt    DateTime?      @map("secret_rotation_due_at")
+  workspace              Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  webhookEvents          WebhookEvent[]
+  artifacts              IntegrationArtifact[]
+  slackThreadAssociations SlackThreadAssociation[]
+  deliveryReceipts       IntegrationDeliveryReceipt[]
+
   @@unique([workspaceId, provider])
+  @@index([workspaceId, status, provider])
   @@map("integrations")
 }
 
 model WebhookEvent {
-  id            String @id @default(uuid()) @db.Uuid
-  integrationId String @map("integration_id") @db.Uuid
-  providerEventId String @map("provider_event_id")
-  payloadHash   String @map("payload_hash")
-  status        JobStatus @default(pending)
-  attempts      Int @default(0)
-  receivedAt    DateTime @default(now()) @map("received_at")
-  processedAt   DateTime? @map("processed_at")
-  integration   Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  id              String      @id @default(uuid()) @db.Uuid
+  workspaceId     String      @map("workspace_id") @db.Uuid
+  integrationId   String      @map("integration_id") @db.Uuid
+  providerEventId String      @map("provider_event_id")
+  payloadHash     String      @map("payload_hash")
+  normalizedPayload Json?      @map("normalized_payload")
+  verificationResult String    @default("verified") @map("verification_result")
+  verifiedAt      DateTime?   @map("verified_at")
+  failureClass    String?     @map("failure_class")
+  errorMessage    String?     @map("error_message")
+  status          JobStatus   @default(pending)
+  attempts        Int         @default(0)
+  receivedAt      DateTime    @default(now()) @map("received_at")
+  processedAt     DateTime?   @map("processed_at")
+  integration     Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  artifacts       IntegrationArtifact[]
+  slackThreadAssociations SlackThreadAssociation[]
+
   @@unique([integrationId, providerEventId])
+  @@index([workspaceId, status, receivedAt])
   @@index([status, receivedAt])
   @@map("webhook_events")
 }
 
+model IntegrationArtifact {
+  id                   String   @id @default(uuid()) @db.Uuid
+  workspaceId          String   @map("workspace_id") @db.Uuid
+  integrationId        String   @map("integration_id") @db.Uuid
+  webhookEventId       String?  @map("webhook_event_id") @db.Uuid
+  provider             String
+  kind                 String
+  externalId           String   @map("external_id")
+  parentExternalId     String?  @map("parent_external_id")
+  repositoryExternalId String?  @map("repository_external_id")
+  ref                  String?
+  status               String?
+  url                  String?
+  occurredAt           DateTime? @map("occurred_at")
+  metadata             Json     @default("{}")
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+  integration          Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  webhookEvent         WebhookEvent? @relation(fields: [webhookEventId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  links                IntegrationArtifactLink[]
+
+  @@unique([workspaceId, provider, kind, externalId])
+  @@index([workspaceId, provider, kind, occurredAt(sort: Desc)])
+  @@index([workspaceId, repositoryExternalId, ref])
+  @@index([integrationId, webhookEventId])
+  @@map("integration_artifacts")
+}
+
+model IntegrationArtifactLink {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  artifactId  String   @map("artifact_id") @db.Uuid
+  targetType  String   @map("target_type")
+  targetId    String   @map("target_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+  artifact    IntegrationArtifact @relation(fields: [artifactId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([artifactId, targetType, targetId])
+  @@index([workspaceId, targetType, targetId])
+  @@map("integration_artifact_links")
+}
+
+model SlackThreadAssociation {
+  id                    String   @id @default(uuid()) @db.Uuid
+  workspaceId           String   @map("workspace_id") @db.Uuid
+  integrationId         String   @map("integration_id") @db.Uuid
+  webhookEventId        String?  @map("webhook_event_id") @db.Uuid
+  channelId             String   @map("channel_id")
+  threadTs              String   @map("thread_ts")
+  targetType            String   @map("target_type")
+  targetId              String   @map("target_id") @db.Uuid
+  teamId                String?  @map("team_id") @db.Uuid
+  subscriptionOutcome   String?  @map("subscription_outcome")
+  lastProviderEventId   String?  @map("last_provider_event_id")
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+  integration           Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  webhookEvent          WebhookEvent? @relation(fields: [webhookEventId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@unique([workspaceId, integrationId, channelId, threadTs, targetType, targetId])
+  @@index([workspaceId, targetType, targetId])
+  @@index([workspaceId, teamId, subscriptionOutcome])
+  @@map("slack_thread_associations")
+}
+
+model IntegrationDeliveryReceipt {
+  id                String   @id @default(uuid()) @db.Uuid
+  workspaceId       String   @map("workspace_id") @db.Uuid
+  integrationId     String   @map("integration_id") @db.Uuid
+  outboxEventId     String   @unique @map("outbox_event_id") @db.Uuid
+  provider          String
+  destinationHash   String   @map("destination_hash")
+  outcome           String
+  responseClass     String?  @map("response_class")
+  providerMessageId String?  @map("provider_message_id")
+  status            String   @default("pending")
+  attempts          Int      @default(0)
+  retryAt           DateTime? @map("retry_at")
+  deliveredAt       DateTime? @map("delivered_at")
+  deadLetterAt      DateTime? @map("dead_letter_at")
+  lastErrorClass    String?  @map("last_error_class")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+  integration       Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  outboxEvent       OutboxEvent @relation(fields: [outboxEventId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([workspaceId, provider, status, updatedAt(sort: Desc)])
+  @@index([workspaceId, integrationId, outcome, updatedAt(sort: Desc)])
+  @@map("integration_delivery_receipts")
+}
+
 model IdempotencyKey {
-  id          String @id @default(uuid()) @db.Uuid
-  workspaceId String @map("workspace_id") @db.Uuid
-  actorId     String @map("actor_id") @db.Uuid
-  keyHash     String @map("key_hash")
-  payloadHash String @map("payload_hash")
-  response    Json
-  expiresAt   DateTime @map("expires_at")
-  @@unique([workspaceId, actorId, keyHash])
+  id             String           @id @default(uuid()) @db.Uuid
+  workspaceId    String           @map("workspace_id") @db.Uuid
+  actorId        String           @map("actor_id") @db.Uuid
+  keyHash        String           @unique @map("key_hash")
+  action         String           @default("legacy")
+  resourceId     String           @default("") @map("resource_id")
+  payloadHash    String           @map("payload_hash")
+  scopePayloadHash String?        @map("scope_payload_hash")
+  responseStatus Int              @default(200) @map("response_status")
+  response       Json
+  state          IdempotencyState @default(completed)
+  createdAt      DateTime         @default(now()) @map("created_at")
+  completedAt    DateTime?        @default(now()) @map("completed_at")
+  expiresAt      DateTime         @map("expires_at")
+
+  @@index([workspaceId, actorId, expiresAt])
   @@map("idempotency_keys")
+}
+
+model KanbanPolicy {
+  id                     String              @id @default(uuid()) @db.Uuid
+  workspaceId            String              @map("workspace_id") @db.Uuid
+  workflowId             String              @map("workflow_id") @db.Uuid
+  version                Int
+  status                 KanbanPolicyStatus  @default(draft)
+  unitOfValueName        String              @default("Issue") @map("unit_of_value_name")
+  unitOfValueDescription String?             @map("unit_of_value_description")
+  commitmentStateId      String?             @map("commitment_state_id") @db.Uuid
+  deliveryStateId        String?             @map("delivery_state_id") @db.Uuid
+  workingAgreement       String              @default("") @map("working_agreement")
+  createdBy              String              @map("created_by") @db.Uuid
+  publishedBy            String?             @map("published_by") @db.Uuid
+  createdAt              DateTime            @default(now()) @map("created_at")
+  updatedAt              DateTime            @updatedAt @map("updated_at")
+  publishedAt            DateTime?           @map("published_at")
+  effectiveAt            DateTime?           @map("effective_at")
+  workspace              Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  workflow               Workflow            @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  statePolicies          KanbanStatePolicy[]
+  limits                 KanbanWipLimit[]
+  sles                   KanbanSle[]
+  classPolicies          KanbanClassPolicy[]
+  flowRuns               IssueFlowRun[]
+
+  @@unique([workflowId, version])
+  @@index([workspaceId, workflowId, status])
+  @@map("kanban_policies")
+}
+
+model KanbanStatePolicy {
+  id               String         @id @default(uuid()) @db.Uuid
+  workspaceId      String         @map("workspace_id") @db.Uuid
+  policyId         String         @map("policy_id") @db.Uuid
+  stateId          String         @map("state_id") @db.Uuid
+  flowKind         KanbanFlowKind @map("flow_kind")
+  entryPolicy      String         @default("") @map("entry_policy")
+  exitPolicy       String         @default("") @map("exit_policy")
+  pullPolicy       String         @default("") @map("pull_policy")
+  blockingPolicy   String         @default("") @map("blocking_policy")
+  completionPolicy String         @default("") @map("completion_policy")
+  policy           KanbanPolicy   @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  state            WorkflowState  @relation(fields: [stateId], references: [id], onDelete: Cascade)
+
+  @@unique([policyId, stateId])
+  @@index([workspaceId, stateId])
+  @@map("kanban_state_policies")
+}
+
+model KanbanWipLimit {
+  id             String                @id @default(uuid()) @db.Uuid
+  workspaceId    String                @map("workspace_id") @db.Uuid
+  policyId       String                @map("policy_id") @db.Uuid
+  name           String
+  maxItems       Int                   @map("max_items")
+  scope          KanbanLimitScope
+  classOfService ClassOfService?       @map("class_of_service")
+  allowOverride  Boolean               @default(true) @map("allow_override")
+  policy         KanbanPolicy          @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  states         KanbanWipLimitState[]
+  overrides      WipLimitOverride[]
+
+  @@index([workspaceId, policyId, scope])
+  @@map("kanban_wip_limits")
+}
+
+model KanbanWipLimitState {
+  workspaceId String         @map("workspace_id") @db.Uuid
+  limitId     String         @map("limit_id") @db.Uuid
+  stateId     String         @map("state_id") @db.Uuid
+  limit       KanbanWipLimit @relation(fields: [limitId], references: [id], onDelete: Cascade)
+  state       WorkflowState  @relation(fields: [stateId], references: [id], onDelete: Cascade)
+
+  @@id([limitId, stateId])
+  @@index([workspaceId, stateId])
+  @@map("kanban_wip_limit_states")
+}
+
+model KanbanSle {
+  id                String          @id @default(uuid()) @db.Uuid
+  workspaceId       String          @map("workspace_id") @db.Uuid
+  policyId          String          @map("policy_id") @db.Uuid
+  classOfService    ClassOfService? @map("class_of_service")
+  targetProbability Int             @map("target_probability")
+  targetSeconds     Int             @map("target_seconds")
+  policy            KanbanPolicy    @relation(fields: [policyId], references: [id], onDelete: Cascade)
+
+  @@unique([policyId, classOfService])
+  @@index([workspaceId, policyId])
+  @@map("kanban_sles")
+}
+
+model KanbanClassPolicy {
+  id                         String         @id @default(uuid()) @db.Uuid
+  workspaceId                String         @map("workspace_id") @db.Uuid
+  policyId                   String         @map("policy_id") @db.Uuid
+  key                        ClassOfService
+  name                       String
+  description                String         @default("")
+  color                      String
+  isEnabled                  Boolean        @default(true) @map("is_enabled")
+  managerOnly                Boolean        @default(false) @map("manager_only")
+  requiresDueDate            Boolean        @default(false) @map("requires_due_date")
+  inactivityThresholdSeconds Int?           @map("inactivity_threshold_seconds")
+  policy                     KanbanPolicy   @relation(fields: [policyId], references: [id], onDelete: Cascade)
+
+  @@unique([policyId, key])
+  @@index([workspaceId, policyId])
+  @@map("kanban_class_policies")
+}
+
+model IssueFlowRun {
+  id                   String                 @id @default(uuid()) @db.Uuid
+  workspaceId          String                 @map("workspace_id") @db.Uuid
+  issueId              String                 @map("issue_id") @db.Uuid
+  teamId               String                 @map("team_id") @db.Uuid
+  workflowId           String                 @map("workflow_id") @db.Uuid
+  policyId             String                 @map("policy_id") @db.Uuid
+  sequence             Int
+  committedAt          DateTime               @map("committed_at")
+  deliveredAt          DateTime?              @map("delivered_at")
+  cancelledAt          DateTime?              @map("cancelled_at")
+  isRework             Boolean                @default(false) @map("is_rework")
+  cycleTimeSeconds     Int?                   @map("cycle_time_seconds")
+  blockedTimeSeconds   Int                    @default(0) @map("blocked_time_seconds")
+  classOfService       ClassOfService         @map("class_of_service")
+  dataQuality          FlowDataQuality        @default(exact) @map("data_quality")
+  demandClassification String?                @map("demand_classification")
+  exitReason           String?                @map("exit_reason")
+  createdAt            DateTime               @default(now()) @map("created_at")
+  issue                Issue                  @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  team                 Team                   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  workflow             Workflow               @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  policy               KanbanPolicy           @relation(fields: [policyId], references: [id])
+  transitions          IssueStateTransition[]
+
+  @@unique([issueId, sequence])
+  @@index([workspaceId, teamId, workflowId, committedAt])
+  @@index([teamId, workflowId, deliveredAt])
+  @@map("issue_flow_runs")
+}
+
+model IssueStateTransition {
+  id              String          @id @default(uuid()) @db.Uuid
+  workspaceId     String          @map("workspace_id") @db.Uuid
+  issueId         String          @map("issue_id") @db.Uuid
+  flowRunId       String?         @map("flow_run_id") @db.Uuid
+  fromStateId     String          @map("from_state_id") @db.Uuid
+  toStateId       String          @map("to_state_id") @db.Uuid
+  actorId         String          @map("actor_id") @db.Uuid
+  occurredAt      DateTime        @default(now()) @map("occurred_at")
+  reason          String?
+  expectedVersion Int             @map("expected_version")
+  requestId       String          @map("request_id")
+  wipOverride     Boolean         @default(false) @map("wip_override")
+  dataQuality     FlowDataQuality @default(exact) @map("data_quality")
+  issue           Issue           @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  flowRun         IssueFlowRun?   @relation(fields: [flowRunId], references: [id])
+  fromState       WorkflowState   @relation("KanbanFromState", fields: [fromStateId], references: [id])
+  toState         WorkflowState   @relation("KanbanToState", fields: [toStateId], references: [id])
+
+  @@unique([workspaceId, requestId])
+  @@index([issueId, occurredAt])
+  @@index([workspaceId, occurredAt])
+  @@map("issue_state_transitions")
+}
+
+model WipLimitOverride {
+  id          String         @id @default(uuid()) @db.Uuid
+  workspaceId String         @map("workspace_id") @db.Uuid
+  limitId     String         @map("limit_id") @db.Uuid
+  issueId     String         @map("issue_id") @db.Uuid
+  actorId     String         @map("actor_id") @db.Uuid
+  reason      String
+  createdAt   DateTime       @default(now()) @map("created_at")
+  resolvedAt  DateTime?      @map("resolved_at")
+  expiresAt   DateTime?      @map("expires_at")
+  limit       KanbanWipLimit @relation(fields: [limitId], references: [id])
+  issue       Issue          @relation(fields: [issueId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, limitId, resolvedAt])
+  @@index([issueId, createdAt])
+  @@map("wip_limit_overrides")
+}
+
+model KanbanMetricDaily {
+  id                        String          @id @default(uuid()) @db.Uuid
+  workspaceId               String          @map("workspace_id") @db.Uuid
+  teamId                    String          @map("team_id") @db.Uuid
+  workflowId                String          @map("workflow_id") @db.Uuid
+  reportingDate             DateTime        @map("reporting_date") @db.Date
+  stateId                   String?         @map("state_id") @db.Uuid
+  classOfService            ClassOfService? @map("class_of_service")
+  endOfDayWip               Int             @default(0) @map("end_of_day_wip")
+  arrivals                  Int             @default(0)
+  commitments               Int             @default(0)
+  deliveries                Int             @default(0)
+  cancellations             Int             @default(0)
+  blockedItems              Int             @default(0) @map("blocked_items")
+  accumulatedBlockedSeconds Int             @default(0) @map("accumulated_blocked_seconds")
+  dataQuality               FlowDataQuality @default(exact) @map("data_quality")
+  lastObservedAt            DateTime        @default(now()) @map("last_observed_at")
+  team                      Team            @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, teamId, workflowId, reportingDate, stateId, classOfService])
+  @@index([workspaceId, teamId, workflowId, reportingDate])
+  @@map("kanban_metric_daily")
+}
+
+model OutboxEvent {
+  id               String       @id @default(uuid()) @db.Uuid
+  workspaceId      String       @map("workspace_id") @db.Uuid
+  eventType        String       @map("event_type")
+  aggregateType    String       @map("aggregate_type")
+  aggregateId      String       @map("aggregate_id")
+  payload          Json
+  status           OutboxStatus @default(pending)
+  attempts         Int          @default(0)
+  leasedUntil      DateTime?    @map("leased_until")
+  leaseOwner       String?      @map("lease_owner")
+  availableAt      DateTime     @default(now()) @map("available_at")
+  processedAt      DateTime?    @map("processed_at")
+  lastError        String?      @map("last_error")
+  deduplicationKey String       @unique @map("deduplication_key")
+  createdAt        DateTime     @default(now()) @map("created_at")
+  deliveryReceipt  IntegrationDeliveryReceipt?
+
+  @@index([status, availableAt])
+  @@index([status, leasedUntil, attempts])
+  @@index([workspaceId, createdAt])
+  @@map("outbox_events")
+}
+
+model ActionUndo {
+  id                 String           @id @default(uuid()) @db.Uuid
+  workspaceId        String           @map("workspace_id") @db.Uuid
+  actorId            String           @map("actor_id") @db.Uuid
+  actionId           String           @map("action_id")
+  commandKey         String           @map("command_key")
+  resourceId         String?          @map("resource_id")
+  resourceTeamId     String?          @map("resource_team_id")
+  compensationAction String           @map("compensation_action")
+  compensationInput  Json             @map("compensation_input")
+  status             ActionUndoStatus @default(pending)
+  createdAt          DateTime         @default(now()) @map("created_at")
+  expiresAt          DateTime         @map("expires_at")
+  consumedAt         DateTime?        @map("consumed_at")
+
+  @@index([workspaceId, actorId, status, expiresAt])
+  @@index([workspaceId, resourceId, createdAt])
+  @@unique([workspaceId, actorId, commandKey])
+  @@map("action_undos")
+}
+
+model IssueBlock {
+  id                   String    @id @default(uuid()) @db.Uuid
+  workspaceId          String    @map("workspace_id") @db.Uuid
+  issueId              String    @map("issue_id") @db.Uuid
+  category             String
+  reason               String
+  ownerId              String?   @map("owner_id") @db.Uuid
+  startedAt            DateTime  @default(now()) @map("started_at")
+  expectedResolutionAt DateTime? @map("expected_resolution_at")
+  escalationAt         DateTime? @map("escalation_at")
+  resolvedAt           DateTime? @map("resolved_at")
+  resolution           String?
+  blockingIssueId      String?   @map("blocking_issue_id") @db.Uuid
+  externalUrl          String?   @map("external_url")
+  issue                Issue     @relation(fields: [issueId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, issueId, resolvedAt])
+  @@index([workspaceId, escalationAt])
+  @@map("issue_blocks")
+}
+
+model IssueRelationship {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  sourceId    String   @map("source_id") @db.Uuid
+  targetId    String   @map("target_id") @db.Uuid
+  type        String
+  createdBy   String   @map("created_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@unique([sourceId, targetId, type])
+  @@index([workspaceId, sourceId])
+  @@index([workspaceId, targetId])
+  @@map("issue_relationships")
+}
+
+model ReplenishmentDecision {
+  id          String                    @id @default(uuid()) @db.Uuid
+  workspaceId String                    @map("workspace_id") @db.Uuid
+  teamId      String                    @map("team_id") @db.Uuid
+  workflowId  String                    @map("workflow_id") @db.Uuid
+  issueId     String                    @map("issue_id") @db.Uuid
+  decision    ReplenishmentDecisionType
+  rank        Int?
+  reason      String?
+  actorId     String                    @map("actor_id") @db.Uuid
+  decidedAt   DateTime                  @default(now()) @map("decided_at")
+
+  @@index([workspaceId, teamId, workflowId, decision, rank])
+  @@index([issueId, decidedAt])
+  @@map("replenishment_decisions")
+}
+
+model KanbanCadenceDefinition {
+  id                  String           @id @default(uuid()) @db.Uuid
+  workspaceId         String           @map("workspace_id") @db.Uuid
+  teamId              String?          @map("team_id") @db.Uuid
+  workflowId          String?          @map("workflow_id") @db.Uuid
+  type                KanbanReviewType
+  name                String
+  frequency           String
+  nextReviewAt        DateTime         @map("next_review_at")
+  requiredMetrics     Json             @default("[]") @map("required_metrics")
+  savedFilters        Json             @default("{}") @map("saved_filters")
+  defaultAgenda       Json             @default("[]") @map("default_agenda")
+  facilitatorId       String           @map("facilitator_id") @db.Uuid
+  participantIds      Json             @default("[]") @map("participant_ids")
+  slackChannelId      String?          @map("slack_channel_id")
+  reminderLeadSeconds Int              @default(3600) @map("reminder_lead_seconds")
+  createdAt           DateTime         @default(now()) @map("created_at")
+  updatedAt           DateTime         @updatedAt @map("updated_at")
+
+  @@index([workspaceId, nextReviewAt])
+  @@map("kanban_cadence_definitions")
+}
+
+model KanbanReviewSession {
+  id            String             @id @default(uuid()) @db.Uuid
+  workspaceId   String             @map("workspace_id") @db.Uuid
+  cadenceId     String             @map("cadence_id") @db.Uuid
+  title         String
+  scheduledAt   DateTime           @map("scheduled_at")
+  startedAt     DateTime?          @map("started_at")
+  completedAt   DateTime?          @map("completed_at")
+  status        KanbanReviewStatus @default(scheduled)
+  agendaNotes   Json               @default("[]") @map("agenda_notes")
+  facilitatorId String             @map("facilitator_id") @db.Uuid
+  createdAt     DateTime           @default(now()) @map("created_at")
+
+  @@index([workspaceId, scheduledAt, status])
+  @@map("kanban_review_sessions")
+}
+
+model KanbanReviewSnapshot {
+  id             String   @id @default(uuid()) @db.Uuid
+  workspaceId    String   @map("workspace_id") @db.Uuid
+  reviewId       String   @map("review_id") @db.Uuid
+  datasetVersion String   @map("dataset_version")
+  metrics        Json
+  filters        Json
+  frozenAt       DateTime @default(now()) @map("frozen_at")
+
+  @@unique([reviewId])
+  @@index([workspaceId, frozenAt])
+  @@map("kanban_review_snapshots")
+}
+
+model KanbanDecision {
+  id          String    @id @default(uuid()) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  reviewId    String    @map("review_id") @db.Uuid
+  text        String
+  ownerId     String    @map("owner_id") @db.Uuid
+  dueAt       DateTime? @map("due_at")
+  completedAt DateTime? @map("completed_at")
+  links       Json      @default("[]")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  @@index([workspaceId, reviewId])
+  @@index([ownerId, dueAt])
+  @@map("kanban_decisions")
+}
+
+model KanbanExperiment {
+  id               String                 @id @default(uuid()) @db.Uuid
+  workspaceId      String                 @map("workspace_id") @db.Uuid
+  workflowId       String                 @map("workflow_id") @db.Uuid
+  linkedPolicyId   String?                @map("linked_policy_id") @db.Uuid
+  title            String
+  problemStatement String                 @map("problem_statement")
+  hypothesis       String
+  baselineStart    DateTime               @map("baseline_start") @db.Date
+  baselineEnd      DateTime               @map("baseline_end") @db.Date
+  baselineMetrics  Json                   @map("baseline_metrics")
+  proposedChange   Json                   @map("proposed_change")
+  targetResult     String                 @map("target_result")
+  startDate        DateTime               @map("start_date") @db.Date
+  reviewDate       DateTime               @map("review_date") @db.Date
+  ownerId          String                 @map("owner_id") @db.Uuid
+  status           KanbanExperimentStatus @default(draft)
+  resultSnapshot   Json?                  @map("result_snapshot")
+  conclusion       String?
+  createdAt        DateTime               @default(now()) @map("created_at")
+  updatedAt        DateTime               @updatedAt @map("updated_at")
+
+  @@index([workspaceId, workflowId, status])
+  @@map("kanban_experiments")
+}
+
+model ForecastCache {
+  id             String          @id @default(uuid()) @db.Uuid
+  workspaceId    String          @map("workspace_id") @db.Uuid
+  teamId         String          @map("team_id") @db.Uuid
+  workflowId     String          @map("workflow_id") @db.Uuid
+  classOfService ClassOfService? @map("class_of_service")
+  datasetVersion String          @map("dataset_version")
+  inputHash      String          @map("input_hash")
+  result         Json
+  expiresAt      DateTime        @map("expires_at")
+  createdAt      DateTime        @default(now()) @map("created_at")
+
+  @@unique([workspaceId, inputHash])
+  @@index([workspaceId, teamId, workflowId, datasetVersion])
+  @@map("forecast_cache")
+}
+
+model ForecastJob {
+  id             String          @id @default(uuid()) @db.Uuid
+  workspaceId    String          @map("workspace_id") @db.Uuid
+  actorId        String          @map("actor_id") @db.Uuid
+  teamId         String          @map("team_id") @db.Uuid
+  workflowId     String          @map("workflow_id") @db.Uuid
+  classOfService ClassOfService? @map("class_of_service")
+  input          Json
+  inputHash      String          @map("input_hash")
+  datasetVersion String?         @map("dataset_version")
+  status         JobStatus       @default(pending)
+  result         Json?
+  errorCode      String?         @map("error_code")
+  errorMessage   String?         @map("error_message")
+  attempts       Int             @default(0)
+  operationBudget Int            @default(10000000) @map("operation_budget")
+  completedOperations Int        @default(0) @map("completed_operations")
+  checkpoint     Json?
+  heartbeatAt    DateTime?       @map("heartbeat_at")
+  cancelRequestedAt DateTime?    @map("cancel_requested_at")
+  createdAt      DateTime        @default(now()) @map("created_at")
+  startedAt      DateTime?       @map("started_at")
+  completedAt    DateTime?       @map("completed_at")
+  expiresAt      DateTime?       @map("expires_at")
+
+  @@unique([workspaceId, inputHash])
+  @@index([workspaceId, teamId, status, createdAt])
+  @@index([workspaceId, workflowId, createdAt])
+  @@map("forecast_jobs")
+}
+
+model ImportJob {
+  id                  String    @id @default(uuid()) @db.Uuid
+  workspaceId         String    @map("workspace_id") @db.Uuid
+  actorId             String    @map("actor_id") @db.Uuid
+  provider            String
+  input               Json
+  inputHash           String    @map("input_hash")
+  status              JobStatus @default(pending)
+  result              Json?
+  errorCode           String?   @map("error_code")
+  errorMessage        String?   @map("error_message")
+  attempts            Int       @default(0)
+  itemBudget          Int       @default(10000) @map("item_budget")
+  processedItems      Int       @default(0) @map("processed_items")
+  checkpoint          Json?
+  heartbeatAt         DateTime? @map("heartbeat_at")
+  cancelRequestedAt   DateTime? @map("cancel_requested_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  startedAt           DateTime? @map("started_at")
+  completedAt         DateTime? @map("completed_at")
+  expiresAt           DateTime? @map("expires_at")
+  workspace           Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  actor               User      @relation(fields: [actorId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([workspaceId, inputHash])
+  @@index([workspaceId, provider, status, createdAt])
+  @@map("import_jobs")
+}
+
+model RequestQuotaBucket {
+  scopeKind       String   @map("scope_kind")
+  scopeHash       String   @map("scope_hash")
+  windowStartedAt DateTime @map("window_started_at")
+  count           Int
+  expiresAt       DateTime @map("expires_at")
+
+  @@id([scopeKind, scopeHash, windowStartedAt])
+  @@index([expiresAt])
+  @@map("request_quota_buckets")
+}
+
+model ServiceRelationship {
+  id                   String   @id @default(uuid()) @db.Uuid
+  workspaceId          String   @map("workspace_id") @db.Uuid
+  upstreamWorkflowId   String   @map("upstream_workflow_id") @db.Uuid
+  downstreamWorkflowId String   @map("downstream_workflow_id") @db.Uuid
+  handoffPolicy        String   @map("handoff_policy")
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  @@unique([upstreamWorkflowId, downstreamWorkflowId])
+  @@index([workspaceId, upstreamWorkflowId])
+  @@map("service_relationships")
+}
+
+model KanbanNotification {
+  id               String    @id @default(uuid()) @db.Uuid
+  workspaceId      String    @map("workspace_id") @db.Uuid
+  teamId           String?   @map("team_id") @db.Uuid
+  issueId          String?   @map("issue_id") @db.Uuid
+  recipientId      String?   @map("recipient_id") @db.Uuid
+  correlationId    String?   @map("correlation_id")
+  type             String
+  title            String
+  body             String
+  actionUrl        String?   @map("action_url")
+  deduplicationKey String    @unique @map("deduplication_key")
+  readAt           DateTime? @map("read_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+
+  @@index([workspaceId, recipientId, readAt, createdAt(sort: Desc)])
+  @@index([workspaceId, teamId, type, createdAt(sort: Desc)])
+  @@index([workspaceId, correlationId, createdAt(sort: Desc)])
+  @@map("kanban_notifications")
+}
+
+model NotificationPreference {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  scopeType   String   @map("scope_type")
+  scopeId     String?  @map("scope_id") @db.Uuid
+  scopeKey    String   @map("scope_key")
+  outcome     String
+  channel     String
+  enabled     Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId, scopeKey, outcome, channel], map: "notification_preferences_workspace_id_user_id_scope_key_outcome")
+  @@index([workspaceId, userId, enabled])
+  @@index([workspaceId, scopeType, scopeId])
+  @@map("notification_preferences")
+}
+
+model WorkerCheckpoint {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  key         String
+  cursor      Json
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@unique([workspaceId, key])
+  @@map("worker_checkpoints")
+}
+
+model AgentProviderConnection {
+  id                     String   @id @default(uuid()) @db.Uuid
+  workspaceId            String   @map("workspace_id") @db.Uuid
+  name                   String
+  provider               String
+  credentialRef          String   @map("credential_ref")
+  allowedScopes          Json     @default("[]") @map("allowed_scopes")
+  status                 String   @default("active")
+  createdBy              String   @map("created_by") @db.Uuid
+  createdAt              DateTime @default(now()) @map("created_at")
+  updatedAt              DateTime @updatedAt @map("updated_at")
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId, provider, status])
+  @@map("agent_provider_connections")
+}
+
+model AgentEnvironment {
+  id              String   @id @default(uuid()) @db.Uuid
+  workspaceId     String   @map("workspace_id") @db.Uuid
+  name            String
+  repositoryUrl   String   @map("repository_url")
+  defaultRevision String?  @map("default_revision")
+  filesystemRoot  String   @map("filesystem_root")
+  networkPolicy   Json     @default("{}") @map("network_policy")
+  commandPolicy   Json     @default("{}") @map("command_policy")
+  maxRuntimeSec   Int      @default(3600) @map("max_runtime_sec")
+  maxBudgetCents  Int      @default(0) @map("max_budget_cents")
+  status          String   @default("active")
+  createdBy       String   @map("created_by") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId, status])
+  @@map("agent_environments")
+}
+
+model ExecutionPolicy {
+  id                    String   @id @default(uuid()) @db.Uuid
+  workspaceId           String   @map("workspace_id") @db.Uuid
+  name                  String
+  version               Int      @default(1)
+  isActive              Boolean  @default(false) @map("is_active")
+  allowedProviders      Json     @default("[]") @map("allowed_providers")
+  allowedCommands       Json     @default("[]") @map("allowed_commands")
+  deniedPaths           Json     @default("[]") @map("denied_paths")
+  approvalClasses       Json     @default("[]") @map("approval_classes")
+  allowExternalNetwork  Boolean  @default(false) @map("allow_external_network")
+  allowPullRequest      Boolean  @default(false) @map("allow_pull_request")
+  allowMerge            Boolean  @default(false) @map("allow_merge")
+  allowDeployment       Boolean  @default(false) @map("allow_deployment")
+  maxRuntimeSec         Int      @default(3600) @map("max_runtime_sec")
+  maxBudgetCents        Int      @default(0) @map("max_budget_cents")
+  createdBy             String   @map("created_by") @db.Uuid
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  @@unique([workspaceId, name, version])
+  @@index([workspaceId, isActive])
+  @@map("execution_policies")
+}
+
+model AgentRun {
+  id                    String        @id @default(uuid()) @db.Uuid
+  workspaceId           String        @map("workspace_id") @db.Uuid
+  teamId                String?       @map("team_id") @db.Uuid
+  issueId               String?       @map("issue_id") @db.Uuid
+  projectId             String?       @map("project_id") @db.Uuid
+  providerConnectionId  String        @map("provider_connection_id") @db.Uuid
+  environmentId         String        @map("environment_id") @db.Uuid
+  executionPolicyId     String        @map("execution_policy_id") @db.Uuid
+  state                 AgentRunState @default(queued)
+  accountableUserId     String        @map("accountable_user_id") @db.Uuid
+  requestedBy           String        @map("requested_by") @db.Uuid
+  sourceRevision        String        @map("source_revision")
+  taskPacket            Json          @map("task_packet")
+  taskPacketHash        String        @map("task_packet_hash")
+  budgetCents            Int           @default(0) @map("budget_cents")
+  startedAt              DateTime?     @map("started_at")
+  finishedAt             DateTime?     @map("finished_at")
+  failureReason          String?       @map("failure_reason")
+  createdAt              DateTime      @default(now()) @map("created_at")
+  updatedAt              DateTime      @updatedAt @map("updated_at")
+
+  @@index([workspaceId, state, createdAt])
+  @@index([workspaceId, issueId, createdAt])
+  @@map("agent_runs")
+}
+
+model AgentRunEvent {
+  id          String      @id @default(uuid()) @db.Uuid
+  workspaceId String      @map("workspace_id") @db.Uuid
+  runId       String      @map("run_id") @db.Uuid
+  sequence    Int
+  type        String
+  payload     Json
+  actorId     String?     @map("actor_id") @db.Uuid
+  occurredAt  DateTime    @default(now()) @map("occurred_at")
+
+  @@unique([runId, sequence])
+  @@index([workspaceId, runId, occurredAt])
+  @@map("agent_run_events")
+}
+
+model AgentArtifact {
+  id          String             @id @default(uuid()) @db.Uuid
+  workspaceId String             @map("workspace_id") @db.Uuid
+  runId       String             @map("run_id") @db.Uuid
+  kind        AgentArtifactKind
+  uri         String
+  checksum    String
+  metadata    Json               @default("{}")
+  createdAt   DateTime           @default(now()) @map("created_at")
+
+  @@index([workspaceId, runId, kind])
+  @@map("agent_artifacts")
+}
+
+model AgentApproval {
+  id          String              @id @default(uuid()) @db.Uuid
+  workspaceId String              @map("workspace_id") @db.Uuid
+  runId       String              @map("run_id") @db.Uuid
+  class       AgentApprovalClass
+  status      AgentApprovalStatus @default(pending)
+  scope       Json
+  requestedAt DateTime            @default(now()) @map("requested_at")
+  expiresAt   DateTime            @map("expires_at")
+  decidedAt   DateTime?           @map("decided_at")
+  decidedBy   String?             @map("decided_by") @db.Uuid
+  reason      String?
+
+  @@index([workspaceId, runId, status])
+  @@index([workspaceId, expiresAt, status])
+  @@map("agent_approvals")
+}
+
+model ArchitectureSnapshot {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  revision    String
+  datasetHash String   @map("dataset_hash")
+  status      String   @default("draft")
+  capturedAt  DateTime @default(now()) @map("captured_at")
+  createdBy   String   @map("created_by") @db.Uuid
+
+  @@unique([workspaceId, revision])
+  @@index([workspaceId, capturedAt])
+  @@map("architecture_snapshots")
+}
+
+model ArchitectureComponent {
+  id           String   @id @default(uuid()) @db.Uuid
+  workspaceId  String   @map("workspace_id") @db.Uuid
+  snapshotId   String   @map("snapshot_id") @db.Uuid
+  key          String
+  name         String
+  kind         String
+  description  String?
+  evidence     Json     @default("[]")
+  confidence   Int      @default(100)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@unique([snapshotId, key])
+  @@index([workspaceId, snapshotId, kind])
+  @@map("architecture_components")
+}
+
+model ArchitectureRelationship {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  snapshotId  String   @map("snapshot_id") @db.Uuid
+  sourceKey   String   @map("source_key")
+  targetKey   String   @map("target_key")
+  type        String
+  evidence    Json     @default("[]")
+  confidence  Int      @default(100)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, snapshotId, sourceKey])
+  @@map("architecture_relationships")
+}
+
+model IssueArchitectureLink {
+  id           String   @id @default(uuid()) @db.Uuid
+  workspaceId  String   @map("workspace_id") @db.Uuid
+  issueId      String   @map("issue_id") @db.Uuid
+  snapshotId   String   @map("snapshot_id") @db.Uuid
+  componentKey String   @map("component_key")
+  relation     String
+  createdBy    String   @map("created_by") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@unique([issueId, snapshotId, componentKey, relation])
+  @@index([workspaceId, issueId])
+  @@map("issue_architecture_links")
+}
+
+model ArchitectureReview {
+  id           String   @id @default(uuid()) @db.Uuid
+  workspaceId  String   @map("workspace_id") @db.Uuid
+  snapshotId   String   @map("snapshot_id") @db.Uuid
+  status       String   @default("proposed")
+  findings     Json     @default("[]")
+  reviewedBy   String?  @map("reviewed_by") @db.Uuid
+  reviewedAt   DateTime? @map("reviewed_at")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, snapshotId, status])
+  @@map("architecture_reviews")
+}
+
+model ServiceObjective {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  snapshotId  String   @map("snapshot_id") @db.Uuid
+  name        String
+  target      Json
+  ownerId     String   @map("owner_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, snapshotId])
+  @@map("service_objectives")
+}
+
+model ModelResult {
+  id             String   @id @default(uuid()) @db.Uuid
+  workspaceId    String   @map("workspace_id") @db.Uuid
+  snapshotId     String   @map("snapshot_id") @db.Uuid
+  modelType      String   @map("model_type")
+  inputs         Json
+  result         Json
+  assumptions    Json
+  confidence     Int      @default(100)
+  status         String   @default("proposed")
+  createdBy      String   @map("created_by") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, snapshotId, modelType])
+  @@map("model_results")
+}
+
+model UIEvidence {
+  id              String   @id @default(uuid()) @db.Uuid
+  workspaceId     String   @map("workspace_id") @db.Uuid
+  issueId         String?  @map("issue_id") @db.Uuid
+  route           String
+  viewport        Json
+  browser         String
+  environment     String
+  commitRevision  String   @map("commit_revision")
+  featureFlags    Json     @default("{}") @map("feature_flags")
+  actorRole       String   @map("actor_role")
+  screenshotUri   String?  @map("screenshot_uri")
+  accessibilityUri String? @map("accessibility_uri")
+  traceUri        String?  @map("trace_uri")
+  scenarioKey     String?  @map("scenario_key")
+  testRunId       String?  @map("test_run_id")
+  consoleErrors   Json     @default("[]") @map("console_errors")
+  networkFailures Json     @default("[]") @map("network_failures")
+  accessibilitySnapshot Json @default("{}") @map("accessibility_snapshot")
+  sensitiveDataClass String @default("internal") @map("sensitive_data_class")
+  redactionStatus String   @default("pending") @map("redaction_status")
+  metadata        Json     @default("{}")
+  createdBy       String   @map("created_by") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, issueId, createdAt])
+  @@index([workspaceId, scenarioKey, testRunId])
+  @@map("ui_evidence")
+}
+
+model UIAnnotation {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  evidenceId  String   @map("evidence_id") @db.Uuid
+  x           Float
+  y           Float
+  width       Float
+  height      Float
+  description String
+  severity    String
+  componentKey String? @map("component_key")
+  createdBy   String   @map("created_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, evidenceId])
+  @@map("ui_annotations")
+}
+
+model VisualComparison {
+  id                 String   @id @default(uuid()) @db.Uuid
+  workspaceId        String   @map("workspace_id") @db.Uuid
+  beforeEvidenceId   String   @map("before_evidence_id") @db.Uuid
+  afterEvidenceId    String   @map("after_evidence_id") @db.Uuid
+  diffUri            String?  @map("diff_uri")
+  pixelDifference    Int      @default(0) @map("pixel_difference")
+  thresholdPercent   Int      @default(0) @map("threshold_percent")
+  accessibilityDiff  Json     @default("{}") @map("accessibility_diff")
+  outcome            String   @default("needs_review")
+  reviewerId         String?  @map("reviewer_id") @db.Uuid
+  reviewedAt         DateTime? @map("reviewed_at")
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, beforeEvidenceId, afterEvidenceId])
+  @@map("visual_comparisons")
+}
+
+model ReportTemplate {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  name        String
+  audience    String
+  version     Int      @default(1)
+  schema      Json
+  createdBy   String   @map("created_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@unique([workspaceId, name, version])
+  @@map("report_templates")
+}
+
+model ReportSection {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  reportId    String   @map("report_id") @db.Uuid
+  heading     String
+  body        String
+  position    Int
+  citations   Json     @default("[]")
+  metrics     Json     @default("{}")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, reportId, position])
+  @@map("report_sections")
+}
+
+model ReportSource {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  reportId    String   @map("report_id") @db.Uuid
+  sourceType  String   @map("source_type")
+  sourceId    String   @map("source_id")
+  sourceUrl   String?  @map("source_url")
+  label       String
+  capturedAt  DateTime @default(now()) @map("captured_at")
+
+  @@index([workspaceId, reportId, sourceType])
+  @@map("report_sources")
+}
+
+model ReportSnapshot {
+  id             String   @id @default(uuid()) @db.Uuid
+  workspaceId    String   @map("workspace_id") @db.Uuid
+  teamId         String?  @map("team_id") @db.Uuid
+  audience       String
+  datasetVersion String   @map("dataset_version")
+  sourceData     Json     @map("source_data")
+  narrative      Json?
+  redactionStatus String  @default("pending") @map("redaction_status")
+  renderedUri    String?  @map("rendered_uri")
+  renderedHash   String?  @map("rendered_hash")
+  renderedPdfUri  String?  @map("rendered_pdf_uri")
+  renderedPdfHash String?  @map("rendered_pdf_hash")
+  status         String   @default("draft")
+  createdBy      String   @map("created_by") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, teamId, createdAt])
+  @@map("report_snapshots")
+}
+
+model ReportApproval {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  reportId    String   @map("report_id") @db.Uuid
+  status      String   @default("pending")
+  decidedBy   String?  @map("decided_by") @db.Uuid
+  reason      String?
+  decidedAt   DateTime? @map("decided_at")
+
+  @@index([workspaceId, reportId, status])
+  @@map("report_approvals")
+}
+
+model ReportDelivery {
+  id               String   @id @default(uuid()) @db.Uuid
+  workspaceId      String   @map("workspace_id") @db.Uuid
+  reportId         String   @map("report_id") @db.Uuid
+  channel          String
+  recipient        String
+  idempotencyKey   String   @unique @map("idempotency_key")
+  status           String   @default("queued")
+  providerResponse Json?     @map("provider_response")
+  deliveredAt      DateTime? @map("delivered_at")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, reportId, status])
+  @@map("report_deliveries")
+}
+
+model DemandSource {
+  id           String   @id @default(uuid()) @db.Uuid
+  workspaceId  String   @map("workspace_id") @db.Uuid
+  provider     String
+  externalId   String?  @map("external_id")
+  sourceUrl    String?  @map("source_url")
+  payload      Json
+  payloadHash  String   @map("payload_hash")
+  capturedAt   DateTime @default(now()) @map("captured_at")
+  createdBy    String?  @map("created_by") @db.Uuid
+
+  @@unique([workspaceId, provider, externalId])
+  @@index([workspaceId, capturedAt])
+  @@map("demand_sources")
+}
+
+model DemandItem {
+  id                 String           @id @default(uuid()) @db.Uuid
+  workspaceId        String           @map("workspace_id") @db.Uuid
+  teamId             String?          @map("team_id") @db.Uuid
+  sourceId           String?          @unique(map: "demand_items_source_id_key") @map("source_id") @db.Uuid
+  title              String
+  description        String?
+  status             DemandItemStatus @default(new)
+  classOfService     ClassOfService   @default(standard) @map("class_of_service")
+  expectedValue      Int?             @map("expected_value")
+  risk               Int?
+  dueDate            DateTime?        @map("due_date")
+  ownerId            String?          @map("owner_id") @db.Uuid
+  projectId          String?          @map("project_id") @db.Uuid
+  issueId            String?          @map("issue_id") @db.Uuid
+  canonicalDemandId  String?          @map("canonical_demand_id") @db.Uuid
+  snoozeUntil        DateTime?        @map("snooze_until")
+  rank               Int?
+  metadata           Json             @default("{}")
+  createdBy          String           @map("created_by") @db.Uuid
+  createdAt          DateTime         @default(now()) @map("created_at")
+  updatedAt          DateTime         @updatedAt @map("updated_at")
+
+  @@index([workspaceId, status, classOfService, rank])
+  @@index([workspaceId, teamId])
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, status, snoozeUntil])
+  @@map("demand_items")
+}
+
+model TriageDecision {
+  id             String             @id @default(uuid()) @db.Uuid
+  workspaceId    String             @map("workspace_id") @db.Uuid
+  demandItemId   String             @map("demand_item_id") @db.Uuid
+  decision       TriageDecisionType
+  reason         String
+  canonicalId    String?            @map("canonical_id") @db.Uuid
+  targetIssueId  String?            @map("target_issue_id") @db.Uuid
+  snoozeUntil    DateTime?          @map("snooze_until")
+  actorId        String             @map("actor_id") @db.Uuid
+  decidedAt      DateTime           @default(now()) @map("decided_at")
+
+  @@index([workspaceId, demandItemId, decidedAt])
+  @@map("triage_decisions")
+}
+
+model ProjectMilestone {
+  id          String    @id @default(uuid()) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  projectId   String    @map("project_id") @db.Uuid
+  name        String
+  status      String    @default("planned")
+  targetDate  DateTime? @map("target_date") @db.Date
+  completedAt DateTime? @map("completed_at")
+  ownerId     String?   @map("owner_id") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([workspaceId, projectId, targetDate])
+  @@map("project_milestones")
+}
+
+model ProjectRisk {
+  id          String    @id @default(uuid()) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  projectId   String    @map("project_id") @db.Uuid
+  title       String
+  description String
+  severity    String
+  status      String    @default("open")
+  ownerId     String?   @map("owner_id") @db.Uuid
+  dueAt       DateTime? @map("due_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([workspaceId, projectId, status])
+  @@map("project_risks")
+}
+
+model ProjectDecision {
+  id          String    @id @default(uuid()) @db.Uuid
+  workspaceId String    @map("workspace_id") @db.Uuid
+  projectId   String    @map("project_id") @db.Uuid
+  text        String
+  outcome     String?
+  ownerId     String?   @map("owner_id") @db.Uuid
+  decidedAt   DateTime? @map("decided_at")
+  createdBy   String    @map("created_by") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  @@index([workspaceId, projectId, decidedAt])
+  @@map("project_decisions")
+}
+
+model ProjectUpdate {
+  id              String   @id @default(uuid()) @db.Uuid
+  workspaceId     String   @map("workspace_id") @db.Uuid
+  projectId       String   @map("project_id") @db.Uuid
+  sourceSnapshot  Json     @map("source_snapshot")
+  health          String
+  changeSummary   String   @map("change_summary")
+  confidence      Int
+  decisionsNeeded Json     @default("[]") @map("decisions_needed")
+  ownerIds        Json     @default("[]") @map("owner_ids")
+  followUpAt      DateTime? @map("follow_up_at")
+  createdBy       String   @map("created_by") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, projectId, createdAt])
+  @@map("project_updates")
+}
+
+model DependencyAssumption {
+  id                   String   @id @default(uuid()) @db.Uuid
+  workspaceId          String   @map("workspace_id") @db.Uuid
+  snapshotId           String   @map("snapshot_id") @db.Uuid
+  dependencyKey        String   @map("dependency_key")
+  availabilityPercent  Int      @map("availability_percent")
+  redundancy            Int      @default(1)
+  commonCauseGroup     String?  @map("common_cause_group")
+  timeoutMs            Int?     @map("timeout_ms")
+  retryCount           Int      @default(0) @map("retry_count")
+  queueDurable         Boolean  @default(false) @map("queue_durable")
+  sourceEvidence       Json     @default("[]") @map("source_evidence")
+  createdBy            String   @map("created_by") @db.Uuid
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, snapshotId, dependencyKey])
+  @@map("dependency_assumptions")
+}
+
+model FailureMode {
+  id           String   @id @default(uuid()) @db.Uuid
+  workspaceId  String   @map("workspace_id") @db.Uuid
+  snapshotId   String   @map("snapshot_id") @db.Uuid
+  componentKey String   @map("component_key")
+  name         String
+  probabilityPercent Int @map("probability_percent")
+  impact       Json
+  assumptions  Json
+  mitigation  String?
+  status       String   @default("proposed")
+  ownerId      String?  @map("owner_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, snapshotId, componentKey])
+  @@map("failure_modes")
+}
+
+model RecoveryPlan {
+  id            String   @id @default(uuid()) @db.Uuid
+  workspaceId   String   @map("workspace_id") @db.Uuid
+  failureModeId String   @map("failure_mode_id") @db.Uuid
+  rtoSeconds    Int      @map("rto_seconds")
+  rpoSeconds    Int      @map("rpo_seconds")
+  steps         Json
+  ownerId       String   @map("owner_id") @db.Uuid
+  status        String   @default("proposed")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, failureModeId])
+  @@map("recovery_plans")
+}
+
+model ExecutionTrace {
+  id              String   @id @default(uuid()) @db.Uuid
+  workspaceId     String   @map("workspace_id") @db.Uuid
+  snapshotId      String?  @map("snapshot_id") @db.Uuid
+  correlationId   String   @map("correlation_id")
+  rootSpanId      String?  @map("root_span_id")
+  source          String
+  startedAt       DateTime @map("started_at")
+  finishedAt      DateTime? @map("finished_at")
+  metadata        Json     @default("{}")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@unique([workspaceId, correlationId])
+  @@index([workspaceId, startedAt])
+  @@map("execution_traces")
+}
+
+model ExecutionSpan {
+  id             String   @id @default(uuid()) @db.Uuid
+  workspaceId    String   @map("workspace_id") @db.Uuid
+  traceId        String   @map("trace_id")
+  spanId         String   @map("span_id")
+  parentSpanId   String?  @map("parent_span_id")
+  operation      String
+  kind           String
+  startedAt      DateTime @map("started_at")
+  finishedAt     DateTime @map("finished_at")
+  status         String
+  retryNumber    Int      @default(0) @map("retry_number")
+  queueName      String?  @map("queue_name")
+  lockKey        String?  @map("lock_key")
+  attributes     Json     @default("{}")
+
+  @@unique([traceId, spanId])
+  @@index([workspaceId, traceId, startedAt])
+  @@map("execution_spans")
+}
+
+model ThreatFinding {
+  id           String   @id @default(uuid()) @db.Uuid
+  workspaceId  String   @map("workspace_id") @db.Uuid
+  snapshotId   String   @map("snapshot_id") @db.Uuid
+  componentKey String   @map("component_key")
+  category     String
+  severity     String
+  title        String
+  evidence     Json
+  precondition String
+  impact       String
+  mitigation   String
+  verification String
+  status       String   @default("proposed")
+  ownerId      String?  @map("owner_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([workspaceId, snapshotId, severity, status])
+  @@map("threat_findings")
+}
+
+model Customer {
+  id               String   @id @default(uuid()) @db.Uuid
+  workspaceId      String   @map("workspace_id") @db.Uuid
+  name             String
+  segment          String?
+  consentClass     String   @map("consent_class")
+  retentionClass   String   @default("standard") @map("retention_class")
+  retentionUntil   DateTime? @map("retention_until")
+  createdBy        String   @map("created_by") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  @@index([workspaceId, consentClass, retentionClass, retentionUntil])
+  @@map("customers")
+}
+
+model CustomerRequest {
+  id                String   @id @default(uuid()) @db.Uuid
+  workspaceId       String   @map("workspace_id") @db.Uuid
+  customerId        String   @map("customer_id") @db.Uuid
+  title             String
+  quote             String?
+  sourceSystem      String   @map("source_system")
+  sourceExternalId  String?  @map("source_external_id")
+  sensitivity       String   @default("internal")
+  retentionUntil    DateTime? @map("retention_until")
+  valueScore        Int?     @map("value_score")
+  riskScore         Int?     @map("risk_score")
+  status            String   @default("new")
+  linkedIssueId     String?  @map("linked_issue_id") @db.Uuid
+  linkedProjectId   String?  @map("linked_project_id") @db.Uuid
+  createdBy         String   @map("created_by") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@index([workspaceId, customerId, status])
+  @@index([workspaceId, sourceSystem, sourceExternalId])
+  @@map("customer_requests")
+}
+
+model Evidence {
+  id                String   @id @default(uuid()) @db.Uuid
+  workspaceId       String   @map("workspace_id") @db.Uuid
+  customerId        String?  @map("customer_id") @db.Uuid
+  requestId         String?  @map("request_id") @db.Uuid
+  kind              String
+  quote             String
+  sourceUrl         String?  @map("source_url")
+  sourceSystem      String   @default("manual") @map("source_system")
+  sourceExternalId  String?  @map("source_external_id")
+  sensitivity       String   @default("internal")
+  retentionUntil    DateTime? @map("retention_until")
+  modelVersion      String?  @map("model_version")
+  extractorVersion  String?  @map("extractor_version")
+  promptReference   String?  @map("prompt_reference")
+  inputReferences   Json     @default("[]") @map("input_references")
+  confidence        Int?
+  reviewStatus      String   @default("proposed") @map("review_status")
+  reviewedBy        String?  @map("reviewed_by") @db.Uuid
+  reviewedAt        DateTime? @map("reviewed_at")
+  reviewReason      String?  @map("review_reason")
+  createdBy         String   @map("created_by") @db.Uuid
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@index([workspaceId, customerId, reviewStatus])
+  @@index([workspaceId, sourceSystem, sourceExternalId])
+  @@index([workspaceId, sensitivity, retentionUntil])
+  @@map("evidence")
+}
+
+model Opportunity {
+  id               String   @id @default(uuid()) @db.Uuid
+  workspaceId      String   @map("workspace_id") @db.Uuid
+  themeKey         String   @default("legacy") @map("theme_key")
+  title            String
+  description      String
+  expectedValue    Int?     @map("expected_value")
+  evidenceIds      Json     @default("[]") @map("evidence_ids")
+  datasetVersion   String   @default("legacy") @map("dataset_version")
+  modelVersion     String   @default("legacy") @map("model_version")
+  extractorVersion String?  @map("extractor_version")
+  promptReference  String?  @map("prompt_reference")
+  inputReferences  Json     @default("[]") @map("input_references")
+  confidence       Int?
+  reviewStatus     String   @default("proposed") @map("review_status")
+  reviewedBy       String?  @map("reviewed_by") @db.Uuid
+  reviewedAt       DateTime? @map("reviewed_at")
+  reviewReason     String?  @map("review_reason")
+  status           String   @default("proposed")
+  ownerId          String?  @map("owner_id") @db.Uuid
+  createdBy        String   @map("created_by") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  @@unique([workspaceId, datasetVersion, modelVersion, themeKey])
+  @@index([workspaceId, status, createdAt])
+  @@index([workspaceId, reviewStatus, updatedAt])
+  @@map("opportunities")
+}
+
+model EvidenceLink {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  evidenceId  String   @map("evidence_id") @db.Uuid
+  targetType  String   @map("target_type")
+  targetId    String   @map("target_id") @db.Uuid
+  createdBy   String   @map("created_by") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@unique([evidenceId, targetType, targetId])
+  @@index([workspaceId, targetType, targetId])
+  @@index([workspaceId, evidenceId])
+  @@map("evidence_links")
 }

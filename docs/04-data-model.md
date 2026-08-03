@@ -18,6 +18,12 @@ erDiagram
   ISSUE ||--o{ ISSUE_ASSIGNEE : assigns
   ISSUE ||--o{ ACTIVITY : emits
   WORKSPACE ||--o{ INTEGRATION : connects
+  WORKFLOW ||--o{ KANBAN_POLICY : versions
+  KANBAN_POLICY ||--o{ KANBAN_WIP_LIMIT : controls
+  ISSUE ||--o{ ISSUE_FLOW_RUN : traverses
+  ISSUE_FLOW_RUN ||--o{ ISSUE_STATE_TRANSITION : records
+  TEAM ||--o{ KANBAN_METRIC_DAILY : aggregates
+  KANBAN_REVIEW_SESSION ||--|| KANBAN_REVIEW_SNAPSHOT : freezes
 ```
 
 ## Tables and essential columns
@@ -40,6 +46,12 @@ erDiagram
 | `activities`, `notifications`, `notification_deliveries` | immutable event payload; recipient and delivery idempotency keys |
 | `integrations`, `webhook_events`, `sync_jobs` | encrypted credential reference, installation/repository config, provider event ID, status, retry fields |
 | `api_tokens`, `idempotency_keys`, `audit_logs` | hashes only for secrets; actor/request metadata and immutable audit payload |
+| `kanban_policies`, `kanban_state_policies`, `kanban_wip_limits`, `kanban_sles`, `kanban_class_policies` | immutable policy versions, Definition of Workflow text, overlapping capacity controls, elapsed SLEs, governed classes |
+| `issue_flow_runs`, `issue_state_transitions`, `wip_limit_overrides` | lifecycle and transition ledger, exact/estimated quality, rework, blocked/cycle seconds, audited exceptions |
+| `kanban_metric_daily`, `outbox_events`, `worker_checkpoints`, `kanban_notifications` | idempotent projections, leased jobs, alert checkpoints, user-visible signals |
+| `issue_blocks`, `issue_relationships`, `replenishment_decisions` | blocker intervals, typed dependencies, reproducible pull/defer/reject decisions |
+| `kanban_cadence_definitions`, `kanban_review_sessions`, `kanban_review_snapshots`, `kanban_decisions`, `kanban_experiments` | feedback loops, immutable review evidence, ownership, continuous-improvement lifecycle |
+| `forecast_cache`, `service_relationships` | deterministic forecast cache identity and advisory cross-team service topology |
 
 ## Invariants and indexes
 
@@ -49,6 +61,9 @@ erDiagram
 - Index every workspace foreign key and dashboard/filter paths: `issues(workspace_id, state_id)`, `(team_id, state_id, updated_at DESC)`, `(project_id, state_id)`, `(assignee user join)`, `(due_date)`, `activities(issue_id, created_at DESC)`.
 - Create GIN full-text indexes over normalized issue title/description and comments; maintain a searchable materialized document asynchronously.
 - Store rich text as a versioned JSON document plus plaintext extraction for search; sanitize on render and attachment ingestion.
+- Enforce one draft and one active observing/enforced policy per workflow with partial unique indexes; one open flow run per issue; one default SLE per policy.
+- Use expression uniqueness for nullable metric dimensions so projection retries update one row.
+- Treat transition and flow-run evidence as append-only operational history. Policy content becomes immutable after publication.
 
 ## Access model
 

@@ -44,6 +44,7 @@ export interface Issue {
   projectId?: string;
   parentId?: string;
   stateId: string;
+  version?: number;
   priority: Priority;
   assignees: Person[];
   labels: Array<{ id: string; name: string; color: string }>;
@@ -96,6 +97,7 @@ export interface Initiative {
   owner: Person;
   startDate: string;
   targetDate: string;
+  progressMode: "manual" | "automatic";
   progress: number;
   projectIds: string[];
 }

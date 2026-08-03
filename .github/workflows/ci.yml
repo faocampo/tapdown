@@ -5,9 +5,23 @@ on:
     branches: [main]
 permissions:
   contents: read
+  security-events: write
 jobs:
   validate:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: curve_test_password
+          POSTGRES_DB: curve_migration_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d curve_migration_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -15,9 +29,92 @@ jobs:
       - run: npm ci
       - run: npm run prisma:generate
         env: { DATABASE_URL: "postgresql://curve:curve@localhost:5432/curve" }
+      - run: npm run prisma:validate
+      - run: npm run env:validate
+      - run: npm run db:migrations:verify
+      - run: npm run auth:matrix:verify
+      - run: npm run db:migrations:test
+        env:
+          MIGRATION_TEST_DATABASE_URL: postgresql://postgres:curve_test_password@127.0.0.1:5432/curve_migration_test
+      - run: npm run worker:integration:test
+        env:
+          MIGRATION_TEST_DATABASE_URL: postgresql://postgres:curve_test_password@127.0.0.1:5432/curve_migration_test
+      - name: Verify webhook receipt, processing, replay, and isolation
+        run: npm run webhooks:integration:test
+        env:
+          MIGRATION_TEST_DATABASE_URL: postgresql://postgres:curve_test_password@127.0.0.1:5432/curve_migration_test
+      - name: Enforce 10,000-issue performance budgets
+        run: npm run performance:gates
+        env:
+          MIGRATION_TEST_DATABASE_URL: postgresql://postgres:curve_test_password@127.0.0.1:5432/curve_migration_test
       - run: npm run typecheck
+      - run: npx tsc --noEmit -p tsconfig.worker.json
       - run: npm run lint
       - run: npm test
       - run: npm run build
+      - name: Install Chromium for UI evidence scenarios
+        run: npx playwright install --with-deps chromium
+      - name: Run Playwright E2E, axe, keyboard, and semantic accessibility gates
+        run: npm run test:e2e
       - name: Scan committed content for common secret formats
-        run: git grep -nE '(BEGIN (RSA|OPENSSH|EC) PRIVATE KEY|sk-[A-Za-z0-9]{20,}|xox[baprs]-)' -- ':!package-lock.json' && exit 1 || exit 0
+        run: |
+          if git grep -nE '(BEGIN (RSA|OPENSSH|EC) PRIVATE KEY|sk-[A-Za-z0-9]{20,}|xox[baprs]-)' -- ':!package-lock.json'; then
+            echo "Potential secret material found in tracked content."
+            exit 1
+          fi
+      - name: Dependency audit
+        run: npm audit --omit=dev --audit-level=high
+
+  security-gates:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Build web image for release scanning
+        run: docker build --file Dockerfile --tag curve-web:ci .
+      - name: Build worker image for release scanning
+        run: docker build --file Dockerfile.worker --tag curve-worker:ci .
+      - uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: curve-web:ci
+          scan-type: image
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: curve-worker:ci
+          scan-type: image
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: anchore/sbom-action@v0.17.0
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: curve-sbom.cdx.json
+          artifact-name: curve-sbom.cdx.json
+
+  codeql:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with: { languages: javascript-typescript }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - uses: github/codeql-action/analyze@v3

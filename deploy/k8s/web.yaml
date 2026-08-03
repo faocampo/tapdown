@@ -8,12 +8,23 @@ spec:
   template:
     metadata: { labels: { app: curve-web } }
     spec:
+      serviceAccountName: curve-web
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 1001, runAsGroup: 1001, fsGroup: 1001, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: web
-          image: curve-web:latest
+          image: curve-web:release
+          imagePullPolicy: Always
           ports: [{ containerPort: 3000 }]
-          envFrom: [{ secretRef: { name: curve-runtime } }]
-          readinessProbe: { httpGet: { path: /api/health, port: 3000 }, initialDelaySeconds: 5, periodSeconds: 5 }
+          envFrom: [{ secretRef: { name: curve-web-runtime } }]
+          env:
+            - { name: CURVE_RUNTIME_ROLE, value: web }
+            - { name: CURVE_DEMO_MODE, value: "false" }
+            - { name: KANBAN_PERSISTENCE_MODE, value: postgres }
+            - { name: DB_POOL_SATURATION_PERCENT, value: "90" }
+            - { name: DB_TELEMETRY_INTERVAL_MS, value: "60000" }
+          securityContext: { runAsNonRoot: true, runAsUser: 1001, runAsGroup: 1001, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          readinessProbe: { httpGet: { path: /api/health/ready, port: 3000 }, initialDelaySeconds: 5, periodSeconds: 5 }
           livenessProbe: { httpGet: { path: /api/health, port: 3000 }, initialDelaySeconds: 15, periodSeconds: 10 }
           resources:
             requests: { cpu: 250m, memory: 256Mi }
